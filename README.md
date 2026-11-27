@@ -2910,7 +2910,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     AND key_id <> '<first 8 hex of sha256 of the new key>'`). An Item that is not syncing (needs reconnect) keeps its
     old key until it does, so keep the old key in `_OLD` until that count is 0, then `_OLD` may take the new value.
 - **Receipt photos.** The Receipts page has an "Add a receipt photo" card (Take photo, Choose image), shown with or
-  without Gmail. The browser re-encodes the picked image to JPEG (long edge at most 1568 px, at most 2,000,000 bytes,
+  without Gmail. The browser re-encodes the picked image to JPEG (long edge at most 2576 px, at most 2,000,000 bytes,
   which drops EXIF and GPS; `src/lib/budget/receiptImage.ts`), sends it to `POST /api/budget/uploads`, then polls
   `GET /api/budget/uploads/<id>` every 2 s for up to 40 s. The review list tags each row Photo or Email; "View photo"
   shows only when the server sends `imageUrl`, and Delete only on the viewer's own photo receipts. Images only (no PDF).
