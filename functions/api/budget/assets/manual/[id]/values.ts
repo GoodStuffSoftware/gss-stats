@@ -7,7 +7,7 @@
 
 import { budgetJson } from '../../../../../_lib/budgetAccess'
 import { BudgetHttpError, badRequest, defineRoute, isIsoDate, notFound, readJsonObject } from '../../../../../_lib/budgetDb'
-import { MAX_MANUAL_BODY, isManualId, parseAsOf, parseCents } from '../index'
+import { MAX_MANUAL_BODY, isManualId, parseAsOf, parseCents } from '../../../../../_lib/assetsValidate'
 
 const MAX_VALUES = 200
 

@@ -6,8 +6,8 @@
 // 404 for an unknown or malformed id.
 
 import { budgetJson } from '../../../../_lib/budgetAccess'
+import { MAX_MANUAL_BODY, PROPERTY_KINDS, TAX_TYPES, checkKinds, checkPerson, isManualId, parseEnum, parseLabel } from '../../../../_lib/assetsValidate'
 import { badRequest, defineRoute, notFound, readJsonObject } from '../../../../_lib/budgetDb'
-import { MAX_MANUAL_BODY, PROPERTY_KINDS, TAX_TYPES, checkKinds, checkPerson, isManualId, parseEnum, parseLabel } from './index'
 
 interface AssetRow { asset_type: string; property_kind: string | null; tax_type: string | null }
 
