@@ -4,7 +4,9 @@
 //  - order: applied -> suggested -> unmatched -> no_total -> dismissed, each newest first; never skipped, pending or error rows
 //  - cursor: KV `mailfill/<connection>` {stage, emailDate, id, doneAt?, defer?}; once a pass is done it rescans a week later
 //  - every outcome is bounded: a copy, a `gone` marker (Gmail 404/410), a `none` marker (nothing readable, an unreadable message,
-//    or a message that kept failing: MAX_DEFERRALS strikes), or "expired" (created_at older than the retention)
+//    or a message that kept failing with a server error: MAX_DEFERRALS strikes), or "expired" (created_at older than the retention)
+//  - a message that keeps ending a run on a rate limit, a network error or a reconnect request is skipped after MAX_STOPS runs, with
+//    no marker (the weekly rescan tries it again), so one such message cannot hold the backfill back for good
 //  - before every write the connection is checked again, so a disconnect during a run leaves no copy behind
 // Nothing here logs except through ./log (counts and one code); no id, address or message text ever reaches a log or an error.
 import { readSecret } from './disconnect'
@@ -23,7 +25,10 @@ export const MAX_PER_RUN = 50
 export const RESCAN_MS = 7 * DAY_MS
 /** A message whose fetch keeps failing with a server error gets a `none` marker on this strike. */
 export const MAX_DEFERRALS = 3
+/** A message that ended this many runs in a row on a rate-limit, network or reconnect stop is skipped past, with no marker. */
+export const MAX_STOPS = 6
 const MAX_DEFER_ENTRIES = 50
+const STOP_PREFIX = 's:'
 const START = { emailDate: '9999-12-31', id: '~' } // after every real (email_date, id): ids start with "r"
 
 export interface BackfillEnv extends ReceiptsSecretsEnv, OriginalsEnv {}
@@ -145,11 +150,30 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
       return false
     }
     const clearStrike = (id: string): void => {
-      if (state.defer && id in state.defer) {
-        delete state.defer[id]
-        if (Object.keys(state.defer).length === 0) delete state.defer
-        dirty = true
+      for (const k of [id, STOP_PREFIX + id]) {
+        if (state.defer && k in state.defer) {
+          delete state.defer[k]
+          if (Object.keys(state.defer).length === 0) delete state.defer
+          dirty = true
+        }
       }
+    }
+    /** A run-ending stop (rate limit, network, reconnect) on one message: 'stop' ends the run with the cursor on it, until it has
+     *  ended MAX_STOPS runs; then 'go' moves past it with no marker (the weekly rescan retries). Counted in the cursor under `s:<id>`. */
+    const stopOn = (id: string, code: string): 'go' | 'stop' => {
+      const defer = (state.defer ??= {})
+      const key = STOP_PREFIX + id
+      const n = (defer[key] ?? 0) + 1
+      if (n >= MAX_STOPS || (!(key in defer) && Object.keys(defer).length >= MAX_DEFER_ENTRIES)) {
+        delete defer[key]
+        if (Object.keys(defer).length === 0) delete state.defer
+        dirty = true
+        return 'go'
+      }
+      defer[key] = n
+      dirty = true
+      result.code = code
+      return 'stop'
     }
 
     /** One candidate. 'go' = handled, move the cursor past it; 'stop' = end this run with the cursor still on it. */
@@ -170,7 +194,7 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
           clearStrike(row.id)
           return 'go'
         }
-        if (code === 'needs_reconnect' || code === 'rate_limited' || code === 'network_error') { result.code = code; return 'stop' }
+        if (code === 'needs_reconnect' || code === 'rate_limited' || code === 'network_error') return stopOn(row.id, code)
         if (code === 'server_error') {
           if (!strike(row.id)) { result.code = code; return 'stop' }
         }
@@ -183,7 +207,7 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
       if (outcome === 'blocked') { result.code = 'not_active'; return 'stop' }
       if (outcome === 'deferred') {
         const code = report.deferredCode ?? 'server_error'
-        if (code !== 'server_error') { result.code = code; return 'stop' }
+        if (code !== 'server_error') return stopOn(row.id, code)
         if (!strike(row.id)) { result.code = code; return 'stop' }
         if (!(await marker('none', row))) { result.code = 'not_active'; return 'stop' }
         return 'go'

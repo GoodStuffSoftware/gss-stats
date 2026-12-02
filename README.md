@@ -2860,7 +2860,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   - **Who sees what.** See [ADR 0008](docs/adr/0008-email-receipts.md) (`RECEIPTS_SHARE` is a var in `wrangler.toml`).
   - **Cleaned copies.** A sanitized copy of each receipt email is kept in private KV for 183 days, owner-only by
     default, and older receipts are backfilled hourly. See [ADR 0011](docs/adr/0011-receipt-originals.md). Vars: Worker
-    `RECEIPTS_ORIGINALS` (`"1"` = on, the kill switch); Pages `RECEIPTS_ORIGINAL_SHARE` (`owner` default, or `both`).
+    `RECEIPTS_ORIGINALS` (`"1"` = on, the kill switch), `RECEIPTS_ORIGINALS_PER_RUN` (backfill messages per hourly run, default 20); Pages `RECEIPTS_ORIGINAL_SHARE` (`owner` default, or `both`).
   - **Names (values never in the repo).** Secrets Store, read by the Worker `gss-budget-receipts` only:
     `RECEIPTS_GMAIL_CLIENT_ID`, `RECEIPTS_GMAIL_CLIENT_SECRET`, `RECEIPTS_TOKEN_KEY`, `RECEIPTS_TOKEN_KEY_OLD`,
     `RECEIPTS_ANTHROPIC_KEY`, `RECEIPTS_ALLOWED_EMAILS`. Pages secret: `RECEIPTS_GMAIL_CLIENT_ID`. Worker vars

@@ -76,13 +76,15 @@ export async function getOriginal(kv: KVNamespace, connectionId: string, receipt
   return null
 }
 
-export const ORIGINAL_ROW_SQL = `SELECT connection_id, created_at, source, status FROM receipts WHERE id = ?1`
-export interface OriginalRow { connectionId: string | null; createdAt: string; source: string; status: string }
+/** The receipt row and its connection's status in one statement (a primary-key read plus a primary-key subselect). */
+export const ORIGINAL_ROW_SQL = `SELECT r.connection_id, r.created_at, r.source, r.status,
+ (SELECT c.status FROM email_connections c WHERE c.id = r.connection_id) AS connection_status FROM receipts r WHERE r.id = ?1`
+export interface OriginalRow { connectionId: string | null; createdAt: string; source: string; status: string; connectionStatus: string | null }
 
-/** One primary-key read. */
+/** One primary-key read; `connectionStatus` is null when the connection row is gone. */
 export async function loadOriginalRow(db: D1Database, id: string): Promise<OriginalRow | null> {
-  const r = await db.prepare(ORIGINAL_ROW_SQL).bind(id).first<{ connection_id: string | null; created_at: string; source: string; status: string }>()
-  return r ? { connectionId: r.connection_id, createdAt: r.created_at, source: r.source, status: r.status } : null
+  const r = await db.prepare(ORIGINAL_ROW_SQL).bind(id).first<{ connection_id: string | null; created_at: string; source: string; status: string; connection_status: string | null }>()
+  return r ? { connectionId: r.connection_id, createdAt: r.created_at, source: r.source, status: r.status, connectionStatus: r.connection_status } : null
 }
 
 export type IngestOutcome = 'stored' | 'marker' | 'skipped' | 'nothing' | 'deferred' | 'blocked'

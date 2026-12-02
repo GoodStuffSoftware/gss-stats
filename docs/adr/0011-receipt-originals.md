@@ -26,6 +26,14 @@ months. Until now the receipts Worker discarded the email text once the fields w
 4. **Automatic backfill.** Older email receipts get their copy in small hourly batches (20 messages per mailbox per
    run), newest first, applied matches before suggested before unmatched, by reading the message again from Gmail. The
    scope stays read-only. Nobody re-runs anything.
+   The stages run in the order applied, suggested, unmatched, no_total, dismissed (never skipped, pending or error rows),
+   each newest first, with a keyset cursor kept in KV. A message gone from Gmail (404 or 410) or unreadable gets a `gone`
+   or `none` marker, so it is never read again; one that keeps failing with a server error gets a `none` marker on the third
+   strike, and one that keeps ending runs on a rate limit, a network error or a reconnect request is skipped past after six
+   runs with no marker. A finished pass starts over a week later, to catch any copy an ingest could not store. The
+   backfill writes to KV only (no D1 write), and checks the connection is still active before every write. A disconnect
+   purges the mailbox's copies and cursor in pages, and an hourly sweep finishes the purge of any revoked connection,
+   also with the kill switch off.
 5. **Kill switch.** The Worker var `RECEIPTS_ORIGINALS` (`"1"` = on).
 
 ## Consequences

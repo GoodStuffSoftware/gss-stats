@@ -2,7 +2,7 @@
 // fake KV. Every value is made up. The backfill reads Gmail and writes KV only: no Claude call, no D1 write.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
-import { backfillMayFollow, backfillOriginals, MAX_DEFERRALS, RESCAN_MS } from '../src/backfill'
+import { backfillMayFollow, backfillOriginals, MAX_DEFERRALS, MAX_STOPS, RESCAN_MS } from '../src/backfill'
 import { handleDisconnect } from '../src/disconnect'
 import { handleFetch, handleScheduled, purgeRevoked } from '../src/index'
 import { fillKey, originalKey, PURGE_MAX_OPS, purgeOriginals } from '../src/originalStore'
@@ -348,7 +348,7 @@ describe('backfill markers and bounded outcomes', () => {
     expect(stateOf(m)?.stage).toBe(S.BACKFILL_STATUSES.length)
   })
 
-  it('a rate limit or a network error ends the run with no marker and no strike', async () => {
+  it('a rate limit or a network error ends the run with no marker and no server-error strike', async () => {
     const m = memKv()
     const r = addRcpt({ emailDate: '2026-11-20' })
     addRcpt({ emailDate: '2026-11-10' })
@@ -357,8 +357,33 @@ describe('backfill markers and bounded outcomes', () => {
     const out = await fill(makeEnv(m), net)
     expect(out).toMatchObject({ examined: 0, markers: 0, code: 'rate_limited' })
     expect(net.gets).toHaveLength(1) // it did not go on to the next message
-    expect(m.puts).toHaveLength(0)
-    expect(stateOf(m)).toBeNull()
+    expect(copyOf(m, r.id)).toBeNull()
+    expect(m.puts.map((p) => p.key)).toEqual([fillKey(CONN)]) // only the cursor, which carries the stop count
+    expect(stateOf(m)).toMatchObject({ stage: 0, emailDate: '9999-12-31', defer: { [`s:${r.id}`]: 1 } })
+  })
+
+  it.each([[429, 'rate_limited'], [401, 'needs_reconnect']])('a message that ends %i runs in a row is skipped past after MAX_STOPS, with no marker; the weekly rescan retries it', async (status, code) => {
+    expect(MAX_STOPS).toBe(6)
+    const m = memKv()
+    const stuck = addRcpt({ emailDate: '2026-11-20' })
+    const fine = addRcpt({ emailDate: '2026-11-10' })
+    const net = makeNet()
+    net.plan.set(stuck.gmail, status)
+    for (let i = 0; i < MAX_STOPS - 1; i++) {
+      const out = await fill(makeEnv(m), net, new Date(NOW.getTime() + i * 3_600_000))
+      expect(out.code).toBe(code)
+      expect(copyOf(m, fine.id)).toBeNull() // still held behind the stuck message
+      expect(stateOf(m)?.defer).toEqual({ [`s:${stuck.id}`]: i + 1 })
+    }
+    const last = await fill(makeEnv(m), net, new Date(NOW.getTime() + (MAX_STOPS - 1) * 3_600_000))
+    expect(last.code).toBeNull()
+    expect(copyOf(m, fine.id)?.kind).toBe('text') // the backfill moved on
+    expect(copyOf(m, stuck.id)).toBeNull() // no marker: the weekly rescan may still copy it
+    expect(stateOf(m)?.stage).toBe(S.BACKFILL_STATUSES.length)
+    expect(stateOf(m)?.defer).toBeUndefined()
+    net.plan.delete(stuck.gmail)
+    await fill(makeEnv(m), net, new Date(NOW.getTime() + RESCAN_MS + 7 * 3_600_000))
+    expect(copyOf(m, stuck.id)?.kind).toBe('text')
   })
 
   it('stops with a code and no marker when the connection token cannot be used', async () => {
@@ -454,7 +479,8 @@ describe('backfill guarantees', () => {
 
   it('reads one bounded page per stage through idx_rcpt_review: seek on the index, no sort, no table scan', () => {
     const plan = db.explain(S.BACKFILL_CANDIDATES_SQL, [CONN, 'applied', '9999-12-31', '~', '2026-01-01T00:00:00.000Z', 20]).join('\n')
-    expect(plan).toMatch(/SEARCH receipts USING INDEX idx_rcpt_review \(connection_id=\? AND status=\?/)
+    // the whole keyset position (email_date and id) is in the index range, so the page starts at the cursor
+    expect(plan.trim()).toBe('SEARCH receipts USING INDEX idx_rcpt_review (connection_id=? AND status=? AND (email_date,id)<(?,?))')
     expect(plan).not.toMatch(/TEMP B-TREE/)
     expect(plan).not.toMatch(/SCAN receipts/)
   })
@@ -646,5 +672,22 @@ describe('GET /original for a receipt without a copy', () => {
       const res = await get(m, r.id)
       expect([status, res.status, await res.json()]).toEqual([status, 404, { code: 'not_found' }])
     }
+  })
+
+  it('answers not_found, with no KV read, for a receipt on a revoked connection (copy or no copy); a paused one still answers pending', async () => {
+    const m = memKv()
+    const none = addRcpt({ status: 'applied' })
+    const kept = addRcpt({ status: 'applied' })
+    m.map.set(originalKey(CONN, kept.id), JSON.stringify({ v: 1, kind: 'html', body: '<p>kept</p>', at: NOW.toISOString() }))
+    setStatus(CONN, 'paused')
+    const res0 = await get(m, none.id)
+    expect([res0.status, await res0.json()]).toEqual([404, { code: 'pending' }])
+    setStatus(CONN, 'revoked')
+    const spy = vi.spyOn(m.kv, 'get')
+    for (const r of [none, kept]) {
+      const res = await get(m, r.id)
+      expect([res.status, await res.json()]).toEqual([404, { code: 'not_found' }])
+    }
+    expect(spy).not.toHaveBeenCalled() // refused from the row query alone, before KV
   })
 })

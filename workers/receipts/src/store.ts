@@ -761,7 +761,7 @@ export type BackfillStatus = (typeof BACKFILL_STATUSES)[number]
 /** One keyset page of one stage (?1 connection, ?2 status, ?3/?4 the (email_date, id) cursor, ?5 created_at floor, ?6 limit). Served by
  *  idx_rcpt_review (connection_id, status, email_date, id) scanned backward: a seek, no sort, never a table scan (pinned by an EXPLAIN test). */
 export const BACKFILL_CANDIDATES_SQL = `SELECT id, gmail_msg_id, email_date, created_at FROM receipts
- WHERE connection_id = ?1 AND status = ?2 AND (email_date < ?3 OR (email_date = ?3 AND id < ?4)) AND created_at > ?5
+ WHERE connection_id = ?1 AND status = ?2 AND (email_date, id) < (?3, ?4) AND created_at > ?5
  ORDER BY email_date DESC, id DESC LIMIT ?6`
 
 export interface BackfillCandidate { id: string; gmailMsgId: string; emailDate: string; createdAt: string }

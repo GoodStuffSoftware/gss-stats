@@ -65,6 +65,8 @@ export const handleOriginal: Handler = async (request, env) => {
   if (!originalsOn(env) || !env.RECEIPT_IMAGES_KV) return missing('pending') // kill switch or no store: 404 pending before any read
   const row = await loadOriginalRow(env.BUDGET_DB, id)
   if (!row || row.source !== 'email' || !row.connectionId) return missing('not_found')
+  // A disconnected (revoked or removed) connection keeps no copies and gets none: not_found before any KV read, never `pending`.
+  if (row.connectionStatus === null || row.connectionStatus === 'revoked') return missing('not_found')
   const days = keepDays(env.RECEIPTS_IMAGE_KEEP_DAYS)
   if (isExpired(row.createdAt, days, Date.now())) return missing('expired')
   const stored = await getOriginal(env.RECEIPT_IMAGES_KV, row.connectionId, id)

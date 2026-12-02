@@ -6,7 +6,7 @@ import type { GmailPart } from '../src/bodyText'
 import { GmailError } from '../src/gmail'
 import { handleFetch, ROUTES } from '../src/index'
 import { HTML_MAX_BYTES } from '../src/originalHtml'
-import { expirationOf, getOriginal, ingestOriginal, isExpired, originalKey, putOriginal, type StoredOriginal } from '../src/originalStore'
+import { expirationOf, getOriginal, ingestOriginal, isExpired, ORIGINAL_ROW_SQL, originalKey, putOriginal, type StoredOriginal } from '../src/originalStore'
 import type { Env } from '../src/run'
 import * as S from '../src/store'
 
@@ -311,6 +311,7 @@ describe('GET /original', () => {
     const spied = { ...d1, prepare: (sql: string) => { sqls.push(sql); return d1.prepare(sql) } } as unknown as D1Database
     await get({ ...routeEnv(mem), BUDGET_DB: spied }, a)
     expect(sqls.filter((s) => /^\s*SELECT/i.test(s)).length).toBe(sqls.length)
-    expect(sqls.filter((s) => s.includes('FROM receipts WHERE id = ?1')).length).toBe(1)
+    expect(sqls.filter((s) => s === ORIGINAL_ROW_SQL).length).toBe(1)
+    expect(db.explain(ORIGINAL_ROW_SQL, [a]).join(' | ')).toBe('SEARCH r USING INDEX sqlite_autoindex_receipts_1 (id=?) | CORRELATED SCALAR SUBQUERY 1 | SEARCH c USING INDEX sqlite_autoindex_email_connections_1 (id=?)')
   })
 })
