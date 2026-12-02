@@ -61,7 +61,7 @@
   <li>The photo is re-encoded on your device, which strips its location and camera data, and it is stripped again on the server. Photos are resized on your device and are at most 2 MB.</li>
   <li>It is sent to Anthropic's API, which reads the merchant, date, total and items from it. We send it for this purpose only.</li>
   <li>It is stored in private Cloudflare storage and kept for 90 days. It is never public. Only you can view it. Once the receipt is applied to a transaction, the other person on the Budget can view it too, after signing in, unless photo sharing is set to the uploader only, in which case they never can.</li>
-  <li>It is deleted automatically after 90 days, or sooner when you delete it in the app (Receipts, My photos tab).</li>
+  <li>The photo is deleted automatically after 90 days, or sooner when you delete it in the app (Receipts, My photos tab), which also removes the receipt. After 90 days only the photo goes: the fields read from it stay with the receipt until you delete it.</li>
   <li>The fields read from a deleted receipt can stay in the database's 30-day point-in-time backup.</li>
 </ul>
 
@@ -69,7 +69,7 @@
 <p>The people signed in to this household's budget can see the receipt fields on a transaction, including receipts from your mailbox. Only you get the link that opens the original email in Gmail. We do not sell your data, share it with anyone else, or use it for advertising.</p>
 
 <h2>Where it is stored</h2>
-<p>The data is stored and processed on Cloudflare: a D1 database and Workers.</p>
+<p>The data is stored and processed on Cloudflare: a D1 database, Workers, and a private Workers KV store for receipt photos.</p>
 
 <h2>Disconnecting and deleting your data</h2>
 <p>In the app, open Budget, then Receipts, and choose Disconnect. You can also tick the option to delete your extracted receipts. When you disconnect:</p>
