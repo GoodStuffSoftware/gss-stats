@@ -1,10 +1,13 @@
 // GET /api/budget/loans on the node:sqlite D1 fake (synthetic data).
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LoansResponse } from '../../../src/lib/budget/types'
 import { lastFullMonths } from '../../_lib/budgetDb'
 import { addPersonB, callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb } from '../../_lib/testing/budgetDb'
 import { onRequest } from './loans'
 
+// The seed's statements and payments sit in Nov/Dec 2026; pin the clock so the 3-month window does not drift.
+beforeAll(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-27T12:00:00Z')) })
+afterAll(() => { vi.useRealTimers() })
 let db: FakeBudgetDb
 beforeEach(async () => { db = await createBudgetDb() })
 const get = (query: Record<string, string | undefined> = {}) => callRoute(onRequest, db, '/api/budget/loans', { query })
