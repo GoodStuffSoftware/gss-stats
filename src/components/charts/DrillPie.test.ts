@@ -132,7 +132,7 @@ describe('DrillPie config', () => {
       const folded: PieSlice[] = [{ key: 'a', label: 'Alpha', value: 500, color: '#E0722C' }, { key: 'bucket', label: '1 smaller', value: 500, color: '#C9C3B8', members }]
       const w = mountPie({ slices: folded })
       const before = configOf(w)
-      await w.get('[data-testid="pie-row-bucket"]').trigger('click')
+      await w.get('[data-testid="pie-caret-bucket"]').trigger('click')
       expect(w.find('[data-testid="pie-members-bucket"]').exists()).toBe(true)
       expect(configOf(w)).toBe(before)
       await w.setProps({ slices: level2 })
@@ -202,26 +202,45 @@ describe('DrillPie picks', () => {
     expect(w.emitted('select')).toBeUndefined()
   })
 
-  it('a slice with members opens a list of them (chart or row), is not reported itself, and a member is', async () => {
+  it('expandFold: picking the bucket (row or chart) opens its list instead of reporting it, and a member is still reported', async () => {
+    const members: PieSlice[] = [{ key: 'm1', label: 'Mem One', value: 600, color: '#111111' }, { key: 'm2', label: 'Mem Two', value: 400, color: '#222222' }]
+    const w = mountPie({ slices: [SLICES[0], { key: 'bucket', label: '2 smaller things', value: 1000, color: '#C9C3B8', members }], expandFold: true })
+    await w.get('[data-testid="pie-row-bucket"]').trigger('click')
+    expect(w.emitted('select')).toBeUndefined()
+    expect(w.find('[data-testid="pie-members-bucket"]').exists()).toBe(true)
+    w.findComponent(ChartStub).vm.$emit('point', { index: 1, datasetIndex: 0, x: 0, y: 0 })
+    await w.vm.$nextTick()
+    expect(w.find('[data-testid="pie-members-bucket"]').exists()).toBe(false)
+    await w.get('[data-testid="pie-caret-bucket"]').trigger('click')
+    await w.get('[data-testid="pie-member-m1"]').trigger('click')
+    expect(w.emitted('select')).toEqual([['m1']])
+  })
+
+  it('a slice with members is reported like any other (chart or row); only its arrow opens the list, and a member is reported', async () => {
     const members: PieSlice[] = [
       { key: 'm1', label: 'Mem One', value: 600, color: '#111111' },
       { key: 'm2', label: 'Mem Two', value: 400, color: '#222222' },
     ]
     const w = mountPie({ slices: [SLICES[0], { key: 'bucket', label: '2 smaller things', value: 1000, color: '#C9C3B8', members }] })
     const row = w.get('[data-testid="pie-row-bucket"]')
+    const caret = w.get('[data-testid="pie-caret-bucket"]')
     expect(row.element.tagName).toBe('BUTTON')
-    expect(row.attributes('aria-expanded')).toBe('false')
+    expect(caret.attributes('aria-expanded')).toBe('false')
     expect(w.find('[data-testid="pie-members-bucket"]').exists()).toBe(false)
-    await row.trigger('click')
-    expect(row.attributes('aria-expanded')).toBe('true')
-    expect(w.findAll('[data-testid^="pie-member-"]').map((m) => m.get('.dp-label').text())).toEqual(['Mem One', 'Mem Two'])
-    expect(w.emitted('select')).toBeUndefined()
-    await w.get('[data-testid="pie-member-m2"]').trigger('click')
-    expect(w.emitted('select')).toEqual([['m2']])
-    w.findComponent(ChartStub).vm.$emit('point', { index: 1, datasetIndex: 0, x: 0, y: 0 }) // the bucket's own arc closes it
+    await row.trigger('click') // the row drills; it does not expand the key
+    expect(w.emitted('select')).toEqual([['bucket']])
+    expect(w.find('[data-testid="pie-members-bucket"]').exists()).toBe(false)
+    w.findComponent(ChartStub).vm.$emit('point', { index: 1, datasetIndex: 0, x: 0, y: 0 }) // so does the bucket's own arc
     await w.vm.$nextTick()
+    expect(w.emitted('select')).toEqual([['bucket'], ['bucket']])
     expect(w.find('[data-testid="pie-members-bucket"]').exists()).toBe(false)
-    expect(w.emitted('select')).toEqual([['m2']])
+    await caret.trigger('click') // only the arrow expands
+    expect(caret.attributes('aria-expanded')).toBe('true')
+    expect(w.findAll('[data-testid^="pie-member-"]').map((m) => m.get('.dp-label').text())).toEqual(['Mem One', 'Mem Two'])
+    await w.get('[data-testid="pie-member-m2"]').trigger('click')
+    expect(w.emitted('select')?.[2]).toEqual(['m2'])
+    await caret.trigger('click')
+    expect(w.find('[data-testid="pie-members-bucket"]').exists()).toBe(false)
   })
 
   it('the list repeats every drawn slice as a button with its value and share; clicking one reports it', async () => {
@@ -417,17 +436,13 @@ describe('DrillPie deliberate picking', () => {
     expect(w.emitted('select')).toEqual([['a']])
   })
 
-  it('the folded bucket opens its list by the gesture, and is not reported', async () => {
+  it('the folded bucket is reported by the gesture like any slice, and does not open its list', async () => {
     const members = [{ key: 'm1', label: 'M1', value: 500, color: '#111111' }, { key: 'm2', label: 'M2', value: 500, color: '#222222' }]
     const w = mountDeliberate({ slices: [SLICES[0], { key: '__b__', label: '2 smaller', value: 1000, color: '#C9C3B8', members }] })
     mouseClick(w, 150)
     await w.vm.$nextTick()
-    expect(w.emitted('select')).toBeUndefined()
-    expect(w.find('[data-testid="pie-members-__b__"]').exists()).toBe(true)
-    // a double-click's second click does not close it again
-    mouseClick(w, 150)
-    await w.vm.$nextTick()
-    expect(w.find('[data-testid="pie-members-__b__"]').exists()).toBe(true)
+    expect(w.emitted('select')).toEqual([['__b__']])
+    expect(w.find('[data-testid="pie-members-__b__"]').exists()).toBe(false)
   })
 
   it('the list rows still pick with one click, and turning deliberate off brings back the one-click chart', async () => {

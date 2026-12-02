@@ -52,7 +52,15 @@ export interface BudgetViewState {
 
 /** The server refuses a range longer than this (functions/api/budget/summary.ts). */
 export const MAX_RANGE_DAYS = 400
+/** The key of a drill step that is the pie's folded bucket ("9 smaller categories"): it shows the slices the bucket
+ * holds, and asks the server for nothing of its own (the answer is its parent level's). Same as pieModel's OTHER_KEY. */
+export const FOLD_STEP_KEY = '__other__'
 export const PATH_LEVELS: ReadonlyArray<DrillStep['level']> = ['category', 'merchant']
+/** The path without its folded-bucket steps: the levels the server is asked about (a fold step is a view of its parent
+ * level's answer, so it adds a crumb and a history entry but no level). */
+export function realSteps(path: readonly DrillStep[]): DrillStep[] {
+  return path.filter((s) => s.key !== FOLD_STEP_KEY)
+}
 
 // ── Dates (YYYY-MM-DD strings; UTC arithmetic on the calendar date, so no time zone or DST drift) ────────
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -173,14 +181,18 @@ export function parseLoanSteps(raw: unknown): LoanStep[] | null {
 /** Drill steps read back from history.state (anything can be in there): the steps when they are a valid path
  * (levels in order, at most PATH_LEVELS.length, plain strings), else null. */
 export function parseDrillSteps(raw: unknown): DrillStep[] | null {
-  if (!Array.isArray(raw) || raw.length > PATH_LEVELS.length) return null
+  if (!Array.isArray(raw) || raw.length > PATH_LEVELS.length * 2) return null
   const out: DrillStep[] = []
+  let real = 0
   for (let i = 0; i < raw.length; i++) {
     const t = raw[i] as unknown
     if (!t || typeof t !== 'object') return null
     const { level, key, label } = t as Record<string, unknown>
-    if (level !== PATH_LEVELS[i] || typeof key !== 'string' || !key || key.length > STEP_TEXT_MAX) return null
-    out.push({ level: PATH_LEVELS[i], key, label: typeof label === 'string' && label ? label.slice(0, STEP_TEXT_MAX) : key })
+    const fold = key === FOLD_STEP_KEY
+    if (real >= PATH_LEVELS.length || level !== PATH_LEVELS[real] || typeof key !== 'string' || !key || key.length > STEP_TEXT_MAX) return null
+    if (fold && out[out.length - 1]?.key === FOLD_STEP_KEY) return null
+    out.push({ level: PATH_LEVELS[real], key, label: typeof label === 'string' && label ? label.slice(0, STEP_TEXT_MAX) : key })
+    if (!fold) real++
   }
   return out
 }
@@ -251,7 +263,7 @@ export function hasExplicitViewState(search: string, historyState: unknown): boo
 /** The state as a saved view. A path that cannot be saved (a key over the cap) is dropped; the whole block is kept under
  * the byte cap. */
 export function savedViewOfState(state: BudgetViewState, today: IsoDate): SavedView {
-  const steps = state.path.slice(0, PATH_LEVELS.length)
+  const steps = realSteps(state.path).slice(0, PATH_LEVELS.length)
   const pathOk = steps.every((s) => s.key.length > 0 && s.key.length <= VIEW_STEP_KEY_MAX)
   const preset = presetOf(state.from, state.to, today)
   return fitSavedView({
@@ -309,9 +321,10 @@ export function restorePatch(view: SavedView, ctx: { today: IsoDate; categoryIds
 // are grouped by account. Each goes in its own field (`merchant` / `account`) of BOTH queries, so the pie
 // and the table always show the same slice.
 function levelKeys(state: BudgetViewState): { category?: string; merchant?: string; account?: string } {
-  const second = state.path[1]?.key
+  const steps = realSteps(state.path)
+  const second = steps[1]?.key
   return {
-    category: state.path[0]?.key,
+    category: steps[0]?.key,
     merchant: state.groupBy === 'merchant' ? second : undefined,
     account: state.groupBy === 'account' ? second : undefined,
   }
@@ -649,7 +662,10 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   }
   /** Drill one level down; ignored at the bottom (purchases are not drillable) or for the wrong level. */
   function pushStep(step: DrillStep) {
-    if (state.path.length >= PATH_LEVELS.length || step.level !== PATH_LEVELS[state.path.length]) return
+    const last = state.path[state.path.length - 1]
+    // a folded bucket stays in the path (crumb and Back step); the slice picked inside it goes on after it
+    const depth = realSteps(state.path).length
+    if (depth >= PATH_LEVELS.length || step.level !== PATH_LEVELS[depth] || (last?.key === FOLD_STEP_KEY && step.key === FOLD_STEP_KEY)) return
     state.path.push({ level: step.level, key: step.key, label: step.label })
   }
   /** Back to `depth` steps (0 = the top). */
@@ -664,7 +680,8 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   function setGroupBy(g: GroupBy) {
     if (state.groupBy === g) return
     state.groupBy = g
-    popTo(1)
+    // keep down to the first real level (a fold step before it stays); the store/account level below it goes
+    popTo(state.path.findIndex((x) => x.key !== FOLD_STEP_KEY) + 1 || 1)
   }
   function setReviewOnly(on: boolean) {
     state.reviewOnly = on

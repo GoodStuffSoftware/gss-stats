@@ -210,6 +210,9 @@ export type ArcLabelMeasure = (font: string, text: string) => number
 const TAU = 2 * Math.PI
 const FIT_MARGIN = 4 // px kept clear inside every edge of the slice (the 2 px border and the hover nudge)
 const LINE_GAP = 2 // px between the boxes of two lines
+/** A slice whose arc, at the middle of the ring, is narrower than this many px holds a one-line label at most: a longer
+ * label (a wrapped name, a name with its amount) is cramped there, so the slice gets the outside callout instead. */
+export const THIN_ARC_PX = 44
 const normAngle = (a: number) => ((a % TAU) + TAU) % TAU
 const fontPx = (font: string): number => Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 12)
 
@@ -340,7 +343,9 @@ export function fitArcLabel(g: ArcGeom, item: ArcItem, fonts: { name: string; su
   // closer to horizontal: along the arc near 12 and 6 o'clock, across it near 3 and 9
   const alongFirst = Math.abs(Math.sin(mid)) >= Math.abs(Math.cos(mid))
   const layouts = alongFirst ? [layoutAlongArc, layoutAcrossArc] : [layoutAcrossArc, layoutAlongArc]
+  const arcPx = (g.endAngle - g.startAngle) * ((g.innerRadius + g.outerRadius) / 2)
   for (const form of labelForms(item.name, subs, fonts.name, fonts.sub, measure)) {
+    if (form.length > 1 && arcPx < THIN_ARC_PX) continue
     for (const layout of layouts) {
       const placed = layout(g, form, measure)
       if (placed.length && placed.every((p) => placementInSlice(g, p, FIT_MARGIN))) return placed

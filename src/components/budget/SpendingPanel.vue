@@ -27,10 +27,10 @@
 //   jump-to-list           the "Transactions ↓" link under the Total (shown while `jump` is on).
 import { computed, ref, watch } from 'vue'
 import { donutSizeKey, readLegendSide, writeLegendSide, type LegendSide } from '../../lib/budget/panelVisibility'
-import { spendingSlices } from '../../lib/budget/pieModel'
+import { OTHER_KEY, spendingSlices } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
 import type { Category, SummaryResponse } from '../../lib/budget/types'
-import type { DrillStep, GroupBy } from '../../lib/budget/viewState'
+import { FOLD_STEP_KEY, realSteps, type DrillStep, type GroupBy } from '../../lib/budget/viewState'
 import DrillPie, { type PieTransition } from '../charts/DrillPie.vue'
 import Crumbs from '../nav/Crumbs.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
@@ -73,19 +73,27 @@ function onLegendSide(side: LegendSide) {
 
 const TOP_LABEL = 'All spending'
 const crumbItems = computed(() => [{ key: '', label: TOP_LABEL }, ...props.path.map((s) => ({ key: s.key, label: s.label }))])
-const slices = computed(() => spendingSlices(props.summary, props.categories, props.path, undefined, props.groupBy))
+// Inside a folded bucket (the last step is the bucket's own): the pie is the slices the bucket holds, each of them
+// drillable like any other. The answer is the parent level's, so nothing is fetched for it.
+const inFold = computed(() => props.path[props.path.length - 1]?.key === FOLD_STEP_KEY)
+const slices = computed(() => {
+  const all = spendingSlices(props.summary, props.categories, realSteps(props.path), undefined, props.groupBy)
+  if (!inFold.value) return all
+  return all.find((s) => s.key === OTHER_KEY)?.members ?? all
+})
 const where = computed(() => (props.path.length ? props.path[props.path.length - 1].label : TOP_LABEL))
 const NEXT_LEVEL: Record<string, DrillStep['level'] | undefined> = { category: 'category', merchant: 'merchant' }
 
 function onSelect(key: string) {
   const level = props.summary.level
   if (level === 'purchase') {
-    emit('select-purchase', key)
+    if (key !== OTHER_KEY) emit('select-purchase', key) // the folded bucket holds purchases: its arrow lists them
     return
   }
   const stepLevel = NEXT_LEVEL[level]
   if (!stepLevel) return
-  const label = props.summary.slices.find((s) => s.key === key)?.label ?? key
+  // the folded bucket opens its own pie of the slices it holds
+  const label = key === OTHER_KEY ? (slices.value.find((s) => s.key === key)?.label ?? key) : (props.summary.slices.find((s) => s.key === key)?.label ?? key)
   emit('drill', { level: stepLevel, key, label })
 }
 
@@ -116,7 +124,7 @@ watch(
         <Crumbs :items="crumbItems" label="Spending path" @go="(i) => emit('crumb', i)" />
         <div class="sp-controls">
           <SegmentedControl
-            v-if="path.length >= 1"
+            v-if="realSteps(path).length >= 1"
             :options="GROUP_OPTIONS"
             :model-value="groupBy"
             label="Group by"

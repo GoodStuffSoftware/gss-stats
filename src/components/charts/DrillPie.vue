@@ -13,8 +13,8 @@ export interface PieSlice {
   detail?: string
   /** A folded slice (a bucket of small ones): drawn, listed, never reported by `select`. */
   inert?: boolean
-  /** The slices a bucket holds. A slice with members is not inert: picking it opens or closes a list of them under
-   * its row (a member picked from that list is reported by `select`), instead of being reported itself. */
+  /** The slices a bucket holds. A slice with members is picked like any other (reported by `select`); its arrow in the key
+   * (and nothing else) opens or closes the list of them under its row (a member picked there is reported by `select`). */
   members?: PieSlice[]
 }
 
@@ -187,6 +187,8 @@ export function releaseSelectionLock(): void {
 //   transition: PieTransition              where the next set of slices comes from (see above)
 //   deliberate: boolean (false)            picking a slice on the chart follows the input: click (mouse), or
 //                                          double-tap / hold (touch, pen)
+//   expandFold: boolean (false)           a pick of the folded bucket opens its member list (like its arrow) instead of
+//                                          reporting it: for a pie with no level to drill into for the bucket
 //   format:  (value: number) => string     text for a value (default: String)
 //   label:   string                        accessible name of the chart and its list
 //   resizable: boolean (false)             a handle in the donut's corner: drag it, or press the arrow keys (16 px a
@@ -222,6 +224,7 @@ const props = withDefaults(
     animate?: boolean
     transition?: PieTransition
     deliberate?: boolean
+    expandFold?: boolean
     format?: (value: number) => string
     label?: string
     resizable?: boolean
@@ -233,6 +236,7 @@ const props = withDefaults(
   {
     animate: true,
     deliberate: false,
+    expandFold: false,
     format: (v: number) => String(v),
     label: 'Pie chart',
     resizable: false,
@@ -417,9 +421,11 @@ function toggleMembers(key: string) {
   opened.value = next
 }
 const isOpen = (s: PieSlice) => !!s.members?.length && opened.value.has(s.key)
+// A pick (a click on the chart or on a row of the key) always reports the slice, a folded bucket included; only the
+// bucket's arrow opens or closes the list of its members (a member picked there is reported too).
 function pick(s: PieSlice) {
-  if (s.members?.length) toggleMembers(s.key)
-  else if (!s.inert) emit('select', s.key)
+  if (props.expandFold && s.members?.length) return toggleMembers(s.key)
+  if (!s.inert) emit('select', s.key)
 }
 
 function onPoint(p: { index: number }) {
@@ -455,7 +461,7 @@ onMounted(() => {
     open: (i) => {
       const s = drawn.value[i]
       if (!s) return
-      if (!s.members?.length && !s.inert) startWaiting() // a new level is on its way: see blocked
+      if (!s.inert) startWaiting() // a new level is on its way: see blocked
       pick(s)
     },
   })
@@ -754,11 +760,12 @@ onBeforeUnmount(() => {
         </span>
       </li>
       <li v-for="s in drawn" :key="s.key" class="dp-item">
+        <div class="dp-line">
         <component
           :is="s.inert ? 'div' : 'button'"
           class="dp-row"
           :class="{ 'dp-static': s.inert }"
-          v-bind="s.inert ? {} : s.members?.length ? { type: 'button', 'aria-expanded': isOpen(s) } : { type: 'button' }"
+          v-bind="s.inert ? {} : { type: 'button' }"
           :data-testid="`pie-row-${s.key}`"
           @click="pick(s)"
         >
@@ -769,8 +776,17 @@ onBeforeUnmount(() => {
           </span>
           <span class="dp-value">{{ format(s.value) }}</span>
           <span class="dp-share">{{ share(s.value) }}%</span>
-          <span v-if="s.members?.length" class="dp-caret" aria-hidden="true">{{ isOpen(s) ? '▴' : '▾' }}</span>
         </component>
+        <button
+          v-if="s.members?.length"
+          type="button"
+          class="dp-caret"
+          :aria-expanded="isOpen(s)"
+          :aria-label="`${isOpen(s) ? 'Hide' : 'Show'} ${s.label}`"
+          :data-testid="`pie-caret-${s.key}`"
+          @click="toggleMembers(s.key)"
+        >{{ isOpen(s) ? '▲' : '▼' }}</button>
+        </div>
         <ul v-if="isOpen(s)" class="dp-members" :aria-label="`${s.label}: what it holds`" :data-testid="`pie-members-${s.key}`">
           <li v-for="m in s.members" :key="m.key">
             <button type="button" class="dp-row dp-member" :data-testid="`pie-member-${m.key}`" @click="emit('select', m.key)">
@@ -1023,11 +1039,34 @@ button.dp-row:focus-visible {
   /* a pale slice colour (the folded bucket's grey, a light shade) still shows against the page */
   box-shadow: inset 0 0 0 1px rgb(var(--ink-3) / 0.55);
 }
+.dp-line {
+  display: flex;
+  align-items: center;
+}
+.dp-line > .dp-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+}
 .dp-caret {
   flex: none;
-  width: 1em;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
   text-align: center;
-  color: rgb(var(--ink-3));
+  color: rgb(var(--ink-2));
+  cursor: pointer;
+}
+.dp-caret:hover {
+  background: rgb(var(--sunken));
+}
+.dp-caret:focus-visible {
+  outline: 2px solid rgb(var(--amber));
+  outline-offset: -2px;
 }
 .dp-members {
   list-style: none;

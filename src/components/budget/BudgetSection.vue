@@ -16,7 +16,7 @@ import { fetchDebtDetail, fetchDebts, fetchMeta, fetchSummary, probeAccess, rese
 import { migrateLegacyTab, type LegacyChoice } from '../../lib/budget/panelVisibility'
 import type { Account, Category, DebtDetail, DebtSlice, IsoDate, MetaResponse, SummaryResponse } from '../../lib/budget/types'
 import type { BudgetPage } from '../../lib/budget/sectionLink'
-import { defaultTabFor, savedViewOfState, useBudgetViewState, type BudgetTab, type DrillStep, type GroupBy } from '../../lib/budget/viewState'
+import { defaultTabFor, realSteps, savedViewOfState, useBudgetViewState, type BudgetTab, type DrillStep, type GroupBy } from '../../lib/budget/viewState'
 import { sameSavedView, type SavedView } from '../../lib/budget/savedView'
 import { createPrefsSaver, fetchServerView, putServerView, VIEW_SAVE_DELAY_MS } from '../../lib/budget/txnPrefsStore'
 import BudgetFilters from './BudgetFilters.vue'
@@ -164,9 +164,22 @@ const pieIsStale = computed(() => !!shown.value && shapeKey(shown.value.path, sh
 function onDrill(step: DrillStep) {
   if (!pieIsStale.value) pushStep(step)
 }
+// Opening or leaving a folded bucket changes the path but not the question: the answer on screen is reused, so the
+// pie follows the path without a fetch.
+let askedQuery = ''
+watch(
+  () => state.path.map((s) => s.key).join('/'),
+  () => {
+    if (summary.value && !summaryLoading.value && JSON.stringify(summaryQuery.value) === askedQuery) {
+      shown.value = { path: state.path.map((s) => ({ ...s })), groupBy: state.groupBy }
+    }
+  },
+  { flush: 'sync' },
+)
 async function loadSummary() {
   const seq = ++summarySeq
   const asked = { path: state.path.map((s) => ({ ...s })), groupBy: state.groupBy }
+  askedQuery = JSON.stringify(summaryQuery.value)
   summaryLoading.value = true
   summaryError.value = false
   try {
@@ -303,7 +316,8 @@ function onDebtSaved() {
 // no review rows in the drill, the list says so and offers the one way back; the other filters (Filters, search) are the
 // table toolbar's own and keep its Clear.
 const listHeading = computed(() => {
-  const where = state.path.length ? state.path.map((s) => s.label).join(' › ') : 'All spending'
+  const named = realSteps(state.path).length ? realSteps(state.path) : state.path // a bucket step is named only when nothing real is open
+  const where = named.length ? named.map((s) => s.label).join(' › ') : 'All spending'
   return `Transactions · ${where}${state.reviewOnly ? ' · needs review' : ''}`
 })
 const reviewEmpty = computed(() => state.reviewOnly && !!summary.value && !summaryLoading.value && !pieIsStale.value && summary.value.reviewCount === 0)

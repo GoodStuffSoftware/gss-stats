@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import type { Category, SummaryResponse } from '../../lib/budget/types'
-import type { DrillStep } from '../../lib/budget/viewState'
+import { FOLD_STEP_KEY, type DrillStep } from '../../lib/budget/viewState'
 import DrillPie from '../charts/DrillPie.vue'
 import Crumbs from '../nav/Crumbs.vue'
 import SpendingPanel from './SpendingPanel.vue'
@@ -28,6 +28,12 @@ const PURCHASE_LEVEL: SummaryResponse = {
   level: 'purchase',
   slices: [{ key: 'txn-1', label: 'Nov 5', netCents: 2500, count: 1 }, { key: 'txn-2', label: 'Nov 9', netCents: 500, count: 1 }],
   totalCents: 3000,
+  reviewCount: 0,
+}
+const MANY_CATEGORIES: SummaryResponse = {
+  level: 'category',
+  slices: Array.from({ length: 14 }, (_, i) => ({ key: `c${i}`, label: `C${i}`, netCents: 1000 - i, count: 1 })),
+  totalCents: 14000,
   reviewCount: 0,
 }
 const FUEL: DrillStep = { level: 'category', key: 'fuel', label: 'Fuel' }
@@ -123,7 +129,7 @@ describe('SpendingPanel: drilling', () => {
     expect(w.emitted('crumb')).toEqual([[1], [0]])
   })
 
-  it('the folded bucket is not called "Other"; picking it lists what it holds, and a member drills', async () => {
+  it('the folded bucket is not called "Other"; its arrow lists what it holds, a member drills, and picking it drills into its own pie', async () => {
     const many: SummaryResponse = {
       level: 'merchant',
       slices: Array.from({ length: 14 }, (_, i) => ({ key: `m${i}`, label: `M${i}`, netCents: 1000 - i, count: 1 })),
@@ -134,12 +140,45 @@ describe('SpendingPanel: drilling', () => {
     const bucket = w.findComponent(DrillPie).props('slices').find((s: { members?: unknown[] }) => s.members)
     expect(bucket).toMatchObject({ label: '3 smaller stores' })
     expect(w.text()).not.toMatch(/Other/)
-    await w.get(`[data-testid="pie-row-${bucket!.key}"]`).trigger('click')
-    expect(w.emitted('drill')).toBeUndefined() // the bucket itself never drills
+    await w.get(`[data-testid="pie-caret-${bucket!.key}"]`).trigger('click')
+    expect(w.emitted('drill')).toBeUndefined() // the arrow only expands the key
     const members = w.findAll('[data-testid^="pie-member-"]')
     expect(members.map((m) => m.get('.dp-label').text())).toEqual(['M11', 'M12', 'M13'])
     await members[0].trigger('click')
     expect(w.emitted('drill')).toEqual([[{ level: 'merchant', key: 'm11', label: 'M11' }]])
+    await w.get(`[data-testid="pie-row-${bucket!.key}"]`).trigger('click') // the row (and the chart slice) drill into the bucket
+    expect(w.emitted('drill')?.[1]).toEqual([{ level: 'merchant', key: FOLD_STEP_KEY, label: '3 smaller stores' }])
+  })
+
+  it('a chart slice drills a category at the top level, and the chart tap on the bucket drills into it', () => {
+    const w = mountPanel({ summary: MANY_CATEGORIES })
+    const slices = w.findComponent(DrillPie).props('slices')
+    w.findComponent(ChartStub).vm.$emit('point', { index: 0, datasetIndex: 0, x: 0, y: 0 })
+    expect(w.emitted('drill')).toBeUndefined() // deliberate: a tap alone only shows the tooltip
+    expect(slices[slices.length - 1].label).toBe('3 smaller categories')
+  })
+
+  it('inside the bucket the pie holds only its members, each drills, the group switch is hidden and the crumb goes back', async () => {
+    const FOLD: DrillStep = { level: 'category', key: FOLD_STEP_KEY, label: '3 smaller categories' }
+    const w = mountPanel({ summary: MANY_CATEGORIES, path: [FOLD] })
+    const slices = w.findComponent(DrillPie).props('slices')
+    expect(slices.map((s: { key: string }) => s.key)).toEqual(['c11', 'c12', 'c13'])
+    expect(w.find('[data-testid="group-merchant"]').exists()).toBe(false)
+    expect(w.findComponent(Crumbs).text()).toContain('3 smaller categories')
+    await w.get('[data-testid="pie-row-c12"]').trigger('click')
+    expect(w.emitted('drill')).toEqual([[{ level: 'category', key: 'c12', label: 'C12' }]])
+    await w.get('[data-testid="crumb-0"]').trigger('click')
+    expect(w.emitted('crumb')).toEqual([[0]])
+  })
+
+  it('after a member of the bucket is opened the crumbs keep the bucket step, and crumbing to it goes back to its pie', async () => {
+    const FOLD: DrillStep = { level: 'category', key: FOLD_STEP_KEY, label: '3 smaller categories' }
+    const C12: DrillStep = { level: 'category', key: 'c12', label: 'C12' }
+    const w = mountPanel({ summary: MERCHANT_LEVEL, path: [FOLD, C12] })
+    expect(w.findComponent(Crumbs).text()).toMatch(/All spending.*3 smaller categories.*C12/s)
+    expect(w.find('[data-testid="group-merchant"]').exists()).toBe(true) // a real category is open: the group switch is back
+    await w.get('[data-testid="crumb-1"]').trigger('click')
+    expect(w.emitted('crumb')).toEqual([[1]])
   })
 })
 

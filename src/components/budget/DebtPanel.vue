@@ -98,6 +98,7 @@ const asOf = (d: DebtSlice) => (d.asOf ? `as of ${d.asOf}` : '')
       v-if="model.slices.length"
       :slices="model.slices"
       :dark="dark"
+      expand-fold
       :format="formatAmount"
       label="Debt balances"
       resizable

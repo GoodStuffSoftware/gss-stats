@@ -4,6 +4,7 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { MARK_KEY, readMark, readSteps } from './drillHistory'
 import {
+  FOLD_STEP_KEY,
   DEBT_MARK_KEY, LOAN_MARK_KEY, defaultTabFor, defaultViewState, parseDebtSteps, parseDrillSteps, parseLoanSteps, monthsLabel, presetOf, rangeForPreset, rangeMonths, rangeValid, searchWithoutPath, searchWithState, stateFromSearch, summaryQueryOf, todayIso, txnQueryOf,
   hasExplicitViewState, restorePatch, savedViewOfState, useBudgetViewState, type BudgetViewState,
 } from './viewState'
@@ -213,6 +214,40 @@ describe('useBudgetViewState', () => {
     expect(v.state).toMatchObject({ from: '2026-01-01', to: '2026-02-01', person: 'p2', tab: 'debts' })
   })
 
+  it('a folded bucket step asks the server nothing of its own and stays in the path; the slice picked inside it goes on after it', () => {
+    const v = useBudgetViewState(TODAY)
+    v.pushStep({ level: 'category', key: FOLD_STEP_KEY, label: '9 smaller categories' })
+    expect(v.state.path).toHaveLength(1)
+    expect(v.summaryQuery.value.category).toBeUndefined()
+    expect(v.txnQuery.value.category).toBeUndefined()
+    v.pushStep({ level: 'category', key: FOLD_STEP_KEY, label: 'again' }) // a fold inside a fold: ignored
+    expect(v.state.path).toHaveLength(1)
+    v.pushStep({ level: 'category', key: 'dining', label: 'Dining' })
+    expect(v.state.path.map((s) => s.key)).toEqual([FOLD_STEP_KEY, 'dining'])
+    expect(v.summaryQuery.value).toMatchObject({ category: 'dining' })
+    v.pushStep({ level: 'merchant', key: FOLD_STEP_KEY, label: '3 smaller stores' })
+    expect(v.summaryQuery.value).toMatchObject({ category: 'dining' })
+    expect(v.summaryQuery.value.merchant).toBeUndefined()
+    v.pushStep({ level: 'merchant', key: 'chain-x', label: 'Chain X' })
+    expect(v.state.path.map((s) => s.key)).toEqual([FOLD_STEP_KEY, 'dining', FOLD_STEP_KEY, 'chain-x'])
+    expect(v.summaryQuery.value).toMatchObject({ category: 'dining', merchant: 'chain-x' })
+    v.popTo(1) // the fold's own pie again, asking for the top level
+    expect(v.state.path.map((s) => s.key)).toEqual([FOLD_STEP_KEY])
+    expect(v.summaryQuery.value.category).toBeUndefined()
+    v.popTo(0)
+    expect(v.state.path).toEqual([])
+  })
+
+  it('parseDrillSteps accepts fold steps between levels, not two in a row or past the levels', () => {
+    const F = (level: string) => ({ level, key: FOLD_STEP_KEY, label: 'f' })
+    const C = { level: 'category', key: 'dining', label: 'Dining' }
+    const M = { level: 'merchant', key: 'chain-x', label: 'Chain X' }
+    expect(parseDrillSteps([F('category'), C])?.map((s) => s.key)).toEqual([FOLD_STEP_KEY, 'dining'])
+    expect(parseDrillSteps([F('category'), C, F('merchant'), M])).toHaveLength(4)
+    expect(parseDrillSteps([F('category'), F('category')])).toBeNull()
+    expect(parseDrillSteps([C, M, F('merchant')])).toBeNull()
+  })
+
   it('pushStep follows the level order; popTo goes back; groupBy change drops the second step', () => {
     const v = useBudgetViewState(TODAY)
     v.pushStep({ level: 'merchant', key: 'x', label: 'X' }) // wrong level first: ignored
@@ -354,6 +389,24 @@ describe('useBudgetViewState: browser Back and Forward over the drill levels', (
     const again = mountSection()
     expect(again.view.state.path).toEqual([])
     again.w.unmount()
+  })
+
+  it('a member opened from the folded bucket keeps the bucket step: Back returns to the bucket, Back again to the top', async () => {
+    const { view, w } = mountSection()
+    await nextTick()
+    view.pushStep({ level: 'category', key: FOLD_STEP_KEY, label: '3 smaller categories' })
+    view.pushStep(FUEL)
+    await nextTick()
+    expect(view.state.path.map((s) => s.key)).toEqual([FOLD_STEP_KEY, 'fuel'])
+    expect(readMark(history.state)).toMatchObject({ d: 2 })
+    const s = session()
+    pop({ [MARK_KEY]: { s, d: 1 } })
+    await nextTick()
+    expect(view.state.path.map((x) => x.key)).toEqual([FOLD_STEP_KEY])
+    pop({ [MARK_KEY]: { s, d: 0 } })
+    await nextTick()
+    expect(view.state.path).toEqual([])
+    w.unmount()
   })
 
   it('Back (a popstate onto the entry below) cuts the path one level and leaves the range and person alone', async () => {

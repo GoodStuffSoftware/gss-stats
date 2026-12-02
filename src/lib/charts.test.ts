@@ -183,6 +183,13 @@ describe('fitArcLabel', () => {
     expect(upright(placed)).toBe(true)
   })
 
+  it('a slice narrower than THIN_ARC_PX at mid ring holds a one-line label at most: a long name goes outside instead', () => {
+    const g = geom(TOP, 0.33) // 110 px mid radius: about 36 px of arc
+    expect(fitArcLabel(g, { name: '9 smaller categories', sub: SUBS }, FONTS, measure)).toBeNull()
+    const short = fitArcLabel(g, { name: 'Gas', sub: SUBS }, FONTS, measure)
+    if (short) expect(short.length).toBe(3)
+  })
+
   it('a thin slice gets no label, and none that pokes out', () => {
     expect(fitArcLabel(geom(TOP, 0.1), { name: 'Rent', sub: SUBS }, FONTS, measure)).toBeNull()
     // a thin slice that fits only a short name: the name alone, inside
