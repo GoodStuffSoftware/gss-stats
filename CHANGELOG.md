@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **One tap drills a Budget donut on a phone** — a single tap on a slice of the spending or debt donut now opens it, as a click does on a desktop, and the hint under the donut says "Tap a slice to open it".
+
 ## [0.93.1] — 2026-12-02
 
 ### Fixed

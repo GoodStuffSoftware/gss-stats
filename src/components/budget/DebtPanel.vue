@@ -99,6 +99,7 @@ const asOf = (d: DebtSlice) => (d.asOf ? `as of ${d.asOf}` : '')
       :slices="model.slices"
       :dark="dark"
       expand-fold
+      single-tap
       :format="formatAmount"
       label="Debt balances"
       resizable

@@ -18,6 +18,8 @@
 //   - A double-tap is two quick taps on the same slice. The browser's own `dblclick` after it (or after a hold)
 //     is ignored, as is one that follows an open within DEDUPE_MS, so one gesture opens once. A mouse `dblclick`
 //     never opens: its first click already did.
+//   - `singleTap` (a pie that asks for it): touch and pen behave like the mouse: a tap opens on its click, with
+//     no hold and no double-tap, and the same guard against a second open while the level arrives.
 export const HOLD_MS = 500
 export const SLOP_PX = 10
 export const DOUBLE_TAP_MS = 350
@@ -48,6 +50,8 @@ export interface PieGestureOptions {
   open: (index: number) => void
   /** True while the level that was just opened is still arriving or moving: a mouse click then does nothing. */
   blocked?: () => boolean
+  /** True: a touch or pen tap opens on its click, like a mouse (no hold, no double-tap needed). */
+  singleTap?: () => boolean
   holdMs?: number
   slopPx?: number
   /** Test hooks. */
@@ -81,7 +85,8 @@ export function createPieGesture(opts: PieGestureOptions): PieGesture {
   let lastOpenAt = -Infinity
   let lastType = '' // the pointerType of the latest press: a click event may not say
 
-  const isMouse = (e: { pointerType?: string }) => (e.pointerType || lastType) === 'mouse'
+  // "Clicks open": a mouse always; a touch or pen too when the caller asks for single taps.
+  const isMouse = (e: { pointerType?: string }) => (e.pointerType || lastType) === 'mouse' || !!opts.singleTap?.()
 
   function open(index: number) {
     lastOpenAt = now()
@@ -101,7 +106,7 @@ export function createPieGesture(opts: PieGestureOptions): PieGesture {
     pointerdown(e) {
       swallowClick = false // a new press: whatever was left of the last one is over
       lastType = e.pointerType
-      if (e.pointerType === 'mouse') return // a mouse opens on click, not on a hold
+      if (e.pointerType === 'mouse' || opts.singleTap?.()) return // a mouse (or a single-tap pie) opens on click, not on a hold
       if (press && !press.fired && e.pointerId !== press.id) {
         endPress() // a second finger: not a hold
         tap = null

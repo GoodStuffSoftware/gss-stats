@@ -155,6 +155,7 @@ watch(
         :dark="dark"
         :transition="transition"
         :deliberate="summary.level !== 'purchase'"
+        :single-tap="summary.level !== 'purchase'"
         :format="formatAmount"
         :label="pieLabel"
         resizable
