@@ -7,7 +7,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
-- **Synced bank rows are categorized for you** — a new bank or imported row takes your rule, then the category you gave the same merchant before, then Plaid's own category when Plaid is confident, then the keyword list, and otherwise waits in Needs review.
+- **Synced bank rows are categorized for you** — a new bank row takes your rule, then the category you gave the same merchant before, then Plaid's own category when Plaid is confident, then the keyword list, and otherwise waits in Needs review.
 - **Waiting rows are re-checked every hour** — synced rows still uncategorized or in Needs review for low confidence or a hidden merchant are categorized automatically, and a row you edited, noted, matched to a receipt or that may be a duplicate is never touched.
 - **Existing synced rows get Plaid's category too** — each bank link is filled in once, read-only, so rows synced earlier can be categorized as well.
 - **Receipts are matched right after a bank sync** — new bank rows are offered to your open receipts as soon as they arrive (suggestions only).

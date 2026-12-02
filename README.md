@@ -2901,8 +2901,8 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     completes); a row Plaid removes after a person edited it waits under "Removed by the bank" for Delete or Keep. A Budget account that a
     synced bank account feeds cannot be deleted (no delete route exists; a future one must answer 409 `account_synced`,
     ADR 0009 decision 12).
-  - **Categories for synced rows.** Synced and imported rows are categorized in this order (the one place it is written):
-    your merchant rules; then past manual or rule-categorized purchases of the same merchant (matched by merchant key, then by
+  - **Categories for synced rows.** Synced rows are categorized in this order (the one place it is written; statement imports
+    take your rules and the keyword map only, not past purchases or Plaid's category): your merchant rules; then past manual or rule-categorized purchases of the same merchant (matched by merchant key, then by
     the shown merchant name across statement and synced rows), only when that history is unambiguous (at least 2 such rows that
     agree on 80% or more, or a single manual pick); then Plaid's own category for the transaction, only when Plaid reports HIGH
     or VERY_HIGH confidence and the category maps to a Budget category (never for income, transfers or loans); then the keyword

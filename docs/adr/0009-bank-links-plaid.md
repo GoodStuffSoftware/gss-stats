@@ -172,8 +172,9 @@ ambiguous key evidence is not overridden by the name tier. A category is used on
 evidence rows, or when the evidence is a single manual pick: with 2 rows both must agree, with 5 one stray row is tolerated
 but a 3-2 split is not, a lone rule row is not enough (a rule can be broad), and a lone manual pick is a deliberate choice. A
 wrong silent category costs more than one more row to review. Non-category kinds and hidden-merchant rows do not use history.
-Plaid's `merchant_name` is tried as a second wording (never stored); statement imports get the same history through
-`PlanContext.history`. A sync that inserts rows pays one indexed read by merchant key.
+Plaid's `merchant_name` is tried as a second wording (never stored). History applies to synced rows and to the hourly
+re-check pass; statement imports do not use it yet (`PlanContext.history` exists, but the import script does not fill it: a
+follow-up, which would add one bounded read to the load). A sync that inserts rows pays one indexed read by merchant key.
 
 **Evidence rule.** Only rows a person or a rule categorized (`category_source` `manual` or `rule`) count, never `auto`;
 otherwise a history-made category would reinforce itself row after row.
@@ -182,8 +183,11 @@ otherwise a history-made category would reinforce itself row after row.
 confidence or a hidden merchant. It never touches a row a person touched (manual category or kind, category edits, receipt
 matches, notes, excluded rows, rows edited by a signed-in person) nor rows in review as a possible duplicate or a transfer to
 an unknown account. Writes are compare-and-set on `updated_at`, with the guards repeated in the UPDATE. It runs in the sync
-tick after inserts, or in the first 10 minutes of each UTC hour; an idle run costs one read; each run is capped at 2000 rows
-read and 500 writes.
+tick after inserts, or in the first 10 minutes of each UTC hour. The candidate read is driven by the partial index
+`idx_txn_recat` (migration 0007), so it reads rows in proportion to the unsettled ones, not to the table; a run with no
+candidates costs that one read, and rows nothing can settle stay candidates and add the accounts, rules and history reads. Each
+run is capped at 2000 rows read and 500 writes. The row keeps Needs review, with its reason, while the fresh classification
+still raises one; it never sets `possible_duplicate`.
 
 **Receipt re-match.** After a sync inserts rows, the banks Worker asks the receipts Worker to re-match receipts
 (`RECEIPTS` service binding, `POST /rematch`, fire-and-forget; a missing binding or failed call only skips it).
