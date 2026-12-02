@@ -108,6 +108,17 @@ describe('remote images', () => {
     expect(out).toContain('Fake Store logo')
   })
 
+  it('keeps the text that follows a dropped image in the same parent', async () => {
+    const a = await htmlOf('<p>Hello <img src="https://cdn.example.test/l.png" alt="Logo"> world <img alt="">!</p>')
+    expect(a).toContain('Hello')
+    expect(a).toContain('Logo')
+    expect(a).toContain('world')
+    expect(a).toContain('!')
+    const b = await htmlOf('<table><tr><td><img src="https://cdn.example.test/l.png" alt="L"><b>Total</b> $5 Order #1234</td></tr></table>')
+    expect(b).toContain('<b>Total</b>')
+    expect(b).toContain('$5 Order #1234')
+  })
+
   it('removes a 1x1 tracking pixel (attribute size and style size), remote or inline', async () => {
     const out = await htmlOf(
       '<p>Body<img src="https://track.example.test/p.gif" width="1" height="1" alt="">' +
@@ -187,6 +198,15 @@ describe('cid images', () => {
       expect(r?.body).not.toContain('<img')
       expect(r?.body).toContain('Total $1.00')
     }
+  })
+
+  it('enforces the per-image cap on the real bytes when the declared size is missing or small', async () => {
+    const big = bytesOf(300 * 1024)
+    const inline: GmailPart = { mimeType: 'image/png', headers: [hdr('Content-ID', '<a@example.test>')], body: { size: 10, data: b64url(big) } }
+    const viaResolver: GmailPart = { mimeType: 'image/png', headers: [hdr('Content-ID', '<b@example.test>')], body: { attachmentId: 'A' } }
+    const r = await buildOriginal(related('<p>t<img src="cid:a@example.test"><img src="cid:b@example.test"></p>', inline, viaResolver), async () => big)
+    expect(r?.kind).toBe('html')
+    expect(r?.body).not.toContain('<img')
   })
 
   it('does not call the resolver for a part declared larger than the per-image cap', async () => {
@@ -348,6 +368,7 @@ describe('output hygiene', () => {
       '<div style="x:y" onfocus=alert(4) autofocus tabindex=1>d</div><math><mtext><table><mglyph><style><img src=x onerror=alert(5)>' +
       '<textarea></textarea><img src="data:text/html,<script>alert(6)</script>">'
     const r = await buildOriginal(html(hostile))
+    expect(r?.kind).toBe('html')
     const out = r?.body ?? ''
     expect(out).not.toMatch(/<\s*(?:script|style|iframe|svg|math|link|meta|base|form|a)\b/i)
     expect(out).not.toMatch(/\son\w+\s*=/i)

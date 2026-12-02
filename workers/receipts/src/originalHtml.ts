@@ -94,7 +94,7 @@ function walkParts(root: GmailPart): Found {
     }
     if (isAttachment(part)) return
     if (mime === 'text/html') {
-      if (!found.html && part.body?.data) found.html = part
+      if (!found.html && part.body?.data && partText(part).trim()) found.html = part
     } else if (mime === 'text/plain' || (!mime && part.body?.data)) {
       if (part.body?.data) found.plain.push(part)
     }
@@ -231,7 +231,6 @@ function isTinyImage(attribs: Record<string, string>): boolean {
   return attribs.style ? TINY_STYLE.test(attribs.style) : false
 }
 
-const REMOVED_IMG = 'x-removed-img' // not an allowed tag: sanitize-html discards it and keeps the text we hand it
 
 /** Allowlist sanitizer. `images` maps normalized cid -> bytes already resolved and size-checked; pass an empty map
  *  to drop every image. Counts and byte budgets apply per call. */
@@ -256,7 +255,9 @@ export function sanitizeOriginalHtml(
       a: () => ({ tagName: 'span', attribs: {} }),
       img: (_tag, attribs) => {
         const alt = (attribs.alt ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_ALT_CHARS)
-        const drop = { tagName: REMOVED_IMG, attribs: {}, text: alt }
+        // An allowed tag (span) carrying the alt text: a skipped tag would set sanitize-html's addedText flag and
+        // swallow the text that follows the image in the same parent.
+        const drop = { tagName: 'span', attribs: {}, text: alt }
         const cid = cidFromSrc(attribs.src ?? '')
         const img = cid ? images.get(cid) : undefined
         if (!img || isTinyImage(attribs) || used >= IMAGE_MAX_COUNT || usedBytes + img.bytes > IMAGES_TOTAL_MAX_BYTES) {
