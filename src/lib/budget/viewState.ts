@@ -259,7 +259,7 @@ export function savedViewOfState(state: BudgetViewState, today: IsoDate): SavedV
     page: state.page === 'loans' ? 'loans' : 'overview', // Receipts is not part of the saved view (the page is remembered by lastPage.ts)
     path: pathOk ? steps.map((s) => ({ level: s.level, key: s.key, label: s.label.slice(0, VIEW_STEP_LABEL_MAX) })) : [],
     groupBy: state.groupBy,
-    review: state.reviewOnly,
+    review: false, // Needs review is never remembered per login: a review-only list that returns on its own looks like missing rows
     debt: state.debt,
     range: preset === 'custom' ? { preset, from: state.from, to: state.to } : { preset },
     person: state.person,
@@ -295,7 +295,7 @@ export function restorePatch(view: SavedView, ctx: { today: IsoDate; categoryIds
     to: r?.to ?? def.to,
     person: view.person === 'all' || ctx.personIds.includes(view.person) ? view.person : 'all',
     groupBy: view.groupBy,
-    reviewOnly: view.review,
+    reviewOnly: false, // an older saved block may carry review: true; the toggle starts off on every open
     tab: view.tab,
     page: view.page,
     path: categoryOk ? [{ level: 'category', key: first.key, label: first.label || first.key }] : [],

@@ -2814,7 +2814,10 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
 - **Layout.** Three tabs at every width: Spending, Debts and Both (`b_tab=spending|debts|both`, always written to
   the address; with none, 1024 px and wider opens on Both and narrower on Spending, `defaultTabFor` in
   `lib/budget/viewState.ts`). Both shows the two panels on shared grid rows (header, donut, hint, list) from 1024 px
-  and stacked below that; the transactions table follows Spending and Both, not Debts. There are no Show toggles and no
+  and stacked below that (the table then follows the spending pane, the debts pane last); the transactions table follows
+  Spending and Both, not Debts. Its heading names the view ("Transactions · All spending", "… · Category › Store"); with Needs
+  review on and nothing to review the list shows a note with "Show all transactions"; and when the list starts below the
+  first screen a "Transactions ↓" link under the Total scrolls to it. There are no Show toggles and no
   layout picker. The pre-0.83.0 choices are read once by `lib/budget/panelVisibility.ts` (`migrateLegacyTab`) and
   removed: a hidden chart is the other chart's tab, "Side by side" is Both (over a saved 0.82.0 view that hid nothing,
   which the prefs `GET` flags `viewLegacy: true`; a saved view that did hide a chart already folded into its single
@@ -2822,14 +2825,15 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   Tabs and nothing saved, lands on Both (a missing key means side by side, as 0.82.0 read it); a narrow one lands on
   Spending.
 - **Remembered view.** The tab (Spending, Debts or Both), page, date range (a preset moves with the calendar; "custom" keeps its
-  dates), person, review filter, the spending drill (category, then merchant or account) and the open debt are saved
+  dates), person, the spending drill (category, then merchant or account) and the open debt are saved
   per login in KV under `budget:prefs-view:<hash>` (`PUT /api/budget/prefs`, body `{ view }`, written two seconds after
   the last change and on page hide or leaving the section; at most 4 KB) and put back on a plain open of Budget, on
   any device. The `GET` is raced against a 3 s timeout, so a slow server never holds the page. A link with `b_*`
   parameters, or Back/Forward, always wins over the saved view (a link with no `b_tab` opens on the width's default tab);
   a part that no longer exists (a deleted category, person or debt, a merchant that left the list) falls back
   quietly to the top, "All" or the pie. A device's old Show choice (mapped to a tab, see Layout) is sent once when the
-  server holds nothing yet. Donut sizes stay per device.
+  server holds nothing yet. Donut sizes stay per device. Needs review is never remembered: it starts off on every open
+  (only a link's `b_review=1` turns it on), so the list is never narrowed by a toggle the person did not set this visit.
 - **Debt drill.** A debt picked in the Debts pie opens in place: the crumb reads "All debts › name", the panel
   shows the balance and its history line, and Back, the crumb or the browser Back return to the pie. "Loan details"
   opens the Loans page for it. The debt id lives in `history.state` only (never the URL), the history is fetched

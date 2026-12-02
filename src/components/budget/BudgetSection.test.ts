@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 
 vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}) }))
@@ -918,6 +919,20 @@ describe('BudgetSection: remembers where you left off (saved view per login)', (
     expect(puts).toHaveLength(0) // nothing changed: nothing to save
   })
 
+  it('a plain open does not put Needs review back (a block that saved it is ignored), and the rest of the saved view still comes back', async () => {
+    stored = saved({ tab: 'spending', person: 'p1', review: true, path: [{ level: 'category', key: 'groceries', label: 'Groceries' }] })
+    route({ prefs, summary: byLevel })
+    const w = await mountSection()
+    expect(w.findComponent(BudgetTable).props('query')).toMatchObject({ person: 'p1', category: 'groceries' })
+    expect(w.findComponent(BudgetTable).props('query')).not.toHaveProperty('review')
+    expect(w.get('[data-testid="txn-heading"]').text()).toBe('Transactions · Groceries')
+    // turning it on this visit is never written to the saved view
+    w.findComponent(SpendingPanel).vm.$emit('review-only', true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(puts.every((x) => x.view.review === false)).toBe(true)
+  })
+
   it('the toolbar waits for the saved view, so a choice made while it is pending cannot be overwritten', async () => {
     stored = saved({ tab: 'spending', person: 'p1' })
     let release: (r: Response) => void = () => {}
@@ -1347,5 +1362,113 @@ describe('BudgetSection: one breadcrumb trail, in the drill and on the loan page
     await go(() => (document.activeElement as HTMLButtonElement).click())
     expect(w.findComponent(LoansPage).exists()).toBe(false)
     expect(w.findComponent(DebtPanel).props('selected')).toMatchObject({ accountId: 'acct-1' })
+  })
+})
+
+describe('BudgetSection: the transactions list (heading, empty state, jump link)', () => {
+  const MERCHANTS: SummaryResponse = { level: 'merchant', slices: [{ key: 'store-one', label: 'Store One', netCents: 9000, count: 2 }], totalCents: 9000, reviewCount: 1 }
+  const byLevel = (u: URL) => json(u.searchParams.has('category') ? MERCHANTS : SUMMARY)
+
+  it('the heading names the view at every level: all, a category, a store, and a needs-review view', async () => {
+    route({ summary: byLevel })
+    const w = await mountSection()
+    const heading = () => w.get('[data-testid="txn-heading"]').text()
+    expect(heading()).toBe('Transactions · All spending')
+    w.findComponent(SpendingPanel).vm.$emit('drill', { level: 'category', key: 'groceries', label: 'Groceries' })
+    await flushPromises()
+    expect(heading()).toBe('Transactions · Groceries')
+    w.findComponent(SpendingPanel).vm.$emit('drill', { level: 'merchant', key: 'store-one', label: 'Store One' })
+    await flushPromises()
+    expect(heading()).toBe('Transactions · Groceries › Store One')
+    w.findComponent(SpendingPanel).vm.$emit('review-only', true)
+    await flushPromises()
+    expect(heading()).toBe('Transactions · Groceries › Store One · needs review')
+    w.findComponent(SpendingPanel).vm.$emit('crumb', 0)
+    await flushPromises()
+    expect(heading()).toBe('Transactions · All spending · needs review')
+  })
+
+  it('Needs review with nothing to review: an empty state names the filter, and its one action brings the rows back', async () => {
+    route({ summary: () => json({ ...SUMMARY, reviewCount: 0 }) })
+    const w = await mountSection()
+    expect(w.find('[data-testid="txn-empty"]').exists()).toBe(false)
+    w.findComponent(SpendingPanel).vm.$emit('review-only', true)
+    await flushPromises()
+    const empty = w.get('[data-testid="txn-empty"]')
+    expect(empty.text()).toContain('Needs review')
+    expect(w.findComponent(BudgetTable).exists()).toBe(false)
+    await w.get('[data-testid="txn-empty-clear"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="txn-empty"]').exists()).toBe(false)
+    expect(w.findComponent(BudgetTable).props('query')).not.toHaveProperty('review')
+    expect(new URLSearchParams(location.search).has('b_review')).toBe(false)
+  })
+
+  it('Needs review with review rows to show keeps the table (no empty state)', async () => {
+    route()
+    const w = await mountSection()
+    w.findComponent(SpendingPanel).vm.$emit('review-only', true)
+    await flushPromises()
+    expect(w.find('[data-testid="txn-empty"]').exists()).toBe(false)
+    expect(w.findComponent(BudgetTable).props('query')).toMatchObject({ review: true })
+  })
+
+  describe('jump link', () => {
+    const scrollIntoView = vi.fn()
+    let top = 0
+    beforeEach(() => {
+      scrollIntoView.mockReset()
+      top = 0
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        return { top: this.classList.contains('b-table') ? top : 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+      })
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+
+    it('shown under the Total only when the list starts below the first screen; one tap scrolls to the list', async () => {
+      top = 5000
+      route()
+      const w = await mountSection()
+      const link = w.get('[data-testid="jump-to-list"]')
+      expect(link.text()).toBe('Transactions ↓')
+      expect(w.get('[data-testid="spending-total"]').element.contains(link.element)).toBe(true)
+      await link.trigger('click')
+      expect(scrollIntoView).toHaveBeenCalledTimes(1)
+      expect(scrollIntoView.mock.instances[0]).toBe(w.get('[data-pane="table"]').element)
+    })
+
+    it('hidden when the list already starts on the first screen', async () => {
+      top = 100
+      route()
+      const w = await mountSection()
+      expect(w.find('[data-testid="jump-to-list"]').exists()).toBe(false)
+    })
+
+    it('follows the layout: the link goes away when a resize brings the list onto the first screen', async () => {
+      top = 5000
+      route()
+      const w = await mountSection()
+      expect(w.find('[data-testid="jump-to-list"]').exists()).toBe(true)
+      top = 100
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      expect(w.find('[data-testid="jump-to-list"]').exists()).toBe(false)
+    })
+  })
+
+  it('Both stacked: the list is ordered right after the spending pane, before the debts pane (CSS order under 1024 px)', async () => {
+    route()
+    const w = await mountSection('/?section=budget&b_tab=both')
+    expect(w.get('[data-testid="budget-section"]').classes()).toContain('is-both')
+    const src = readFileSync('src/components/budget/BudgetSection.vue', 'utf8')
+    const narrow = src.slice(src.indexOf('@media (max-width: 1023.98px)'), src.indexOf('@media (min-width: 1024px)'))
+    expect(narrow).toMatch(/\.is-both \.b-grid \{\s*display: contents/)
+    expect(narrow).toMatch(/data-pane='spending'\] \{\s*order: 1/)
+    expect(narrow).toMatch(/\.is-both \.b-table \{\s*order: 2/)
+    expect(narrow).toMatch(/data-pane='debts'\] \{\s*order: 3/)
   })
 })

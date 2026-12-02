@@ -10,6 +10,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Searchable Merchant and Category filters** — type to narrow the list and pick several, shown as chips, with every merchant and category in the period offered, small ones included, not just the rows already loaded, and not narrowed by Needs review. Set Filters dates and the lists offer every one in those dates. A merchant shows once however its statement lines are worded, and picking it keeps all of its rows. On a phone, a tap anywhere on the field opens the keyboard.
 - **Clear dates in Transactions Filters** — a Clear dates button appears beside the Dates field while a date is set, and removes the date filter in one click.
 
+### Fixed
+- **Budget transactions list on a drill** — the Transactions heading now names the view, Needs review no longer comes back on its own at the next visit, an empty review list explains itself with a one-tap way back, and a "Transactions ↓" link under the Total jumps to the list on a phone.
+
 ### Removed
 - **Range dropdown on the Budget top row** — the smart Dates field is now the one range control; old links with dates still open on the same range.
 
