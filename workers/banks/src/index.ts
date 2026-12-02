@@ -7,7 +7,7 @@ import { handleLinkToken } from './linkToken'
 import { handleExchange } from './exchange'
 import { handleWebhook } from './webhook'
 import { syncTick, type QueryBudget } from './apply'
-import { recategorize, statementsDue } from './recategorize'
+import { RECAT_MAX_WRITES, recategorize, recategorizeStatements, statementsDue } from './recategorize'
 import { pfcBackfillTick } from './pfcBackfill'
 import { reconnectCheck } from './reconnectCheck'
 import { handleUnlink } from './unlink'
@@ -137,13 +137,22 @@ export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}, ct
     log('scheduled_failed', {}, 'pfc_backfill')
   }
   // The re-categorize pass: after a sync that inserted rows or a backfill that filled some, and otherwise once an hour (the first tick of the hour, 1 read when idle).
-  // Statement-imported rows ride the hourly slot only (statementsDue: UTC minute under 10), never a pass that runs just because rows were inserted or filled.
+  // Statement-imported rows are a separate, capped part (recategorizeStatements): one window per hourly slot (statementsDue: UTC minute under 10),
+  // production only, never run just because rows were inserted or filled. Each part has its own try/catch: a throw from one never leaves scheduled.
   const passAt = d.now()
   if (inserted > 0 || backfilled > 0 || statementsDue(passAt)) {
+    let written = 0
     try {
-      await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget, { statements: statementsDue(passAt) })
+      written = await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget)
     } catch {
       log('scheduled_failed', {}, 'recategorize')
+    }
+    if (statementsDue(passAt)) {
+      try {
+        await recategorizeStatements(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget, RECAT_MAX_WRITES - written)
+      } catch {
+        log('scheduled_failed', {}, 'recategorize_statements')
+      }
     }
   }
   // New rows may match an open receipt: ask the receipts Worker to re-match (fire and forget; a missing binding, a 404 from a

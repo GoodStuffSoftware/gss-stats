@@ -3,42 +3,42 @@
 // give them today. It is the backfill for rows synced before the history layer existed, and it keeps working: a new rule or a new
 // hand-categorized purchase reaches the older rows on the next pass.
 //
-// Whose rows: (1) synced rows: bank_txns.role 'inserted', live, in THIS Worker's Plaid environment (so a Worker that is off for an
+// Two parts, each with a hard cap on the D1 rows it reads (D1 bills rows read; the free read limit once took the site down):
+// (1) `recategorize`: synced rows: bank_txns.role 'inserted', live, in THIS Worker's Plaid environment (so a Worker that is off for an
 // environment never writes that environment's rows), a spending kind, and either no category or a review for low_confidence or
-// hidden_merchant. (2) statement rows (statement-imports-use-past-purchases): a transaction with no bank_txns row, or a 'matched' one
-// (a statement row the bank confirmed), under the same kind and review conditions. Statement rows are included only when
-// `opts.statements` is true AND the Worker's environment is RECAT_STMT_ENV ('production'): the caller passes statementsDue(now), the
-// hourly slot (UTC minute under 10), never a pass that runs only because a sync inserted rows or a backfill filled some; and a
-// sandbox Worker pointed at the shared database never writes real statement rows. Same order for both kinds (rules, then unambiguous
-// manual/rule-filed history, then keywords, then Needs review); Plaid's category is a synced row's hint only, never a statement row's,
-// not even a 'matched' row's stored pfc_*.
+// hidden_merchant. Its candidate read walks idx_txn_recat_sync (migration 0010), which holds only rows with statement_end NULL (what
+// the sync inserts), so it never walks statement rows.
+// (2) `recategorizeStatements`: statement rows (statement_end set; no bank_txns row, or a 'matched' one the bank confirmed). Only in the
+// RECAT_STMT_ENV ('production') Worker, only on the hourly slot (statementsDue: UTC minute under 10; 24 runs a day), never a pass that
+// runs just because a sync inserted rows. It handles ONE window of STMT_WINDOW rows a run, from a cursor in recat_state (migration 0010)
+// along idx_txn_recat_stmt, newest first, and wraps to the newest when the window comes back short; so every stuck row is retried, the
+// older ones too, within the bound in docs/adr/0009 (a few dozen runs), and one run reads at most STMT_ROWS_READ_MAX rows (stmtRowsReadMax).
+// A merchant with more than STMT_MERCHANT_ROWS_MAX rows of history is "too big this run": its rows get the rules only (never history,
+// never keywords, so a keyword cannot override what history might have said), and the cursor still moves past them.
+// A sandbox Worker pointed at the shared database never writes real statement rows. Plaid's category is a synced row's hint only,
+// never a statement row's, not even a 'matched' row's stored pfc_*.
+//
+// Same order for both kinds (rules, then unambiguous manual/rule-filed history, then keywords, then Needs review).
 // Never: possible_duplicate, transfer_to_unknown_account or any other review reason (those wait for a person), and never a row a
-// person touched (CANDIDATES below, repeated in the UPDATE). A person's manual edit always wins: the write is compare-and-set on
-// updated_at with every guard repeated, so an edit made after the read makes the UPDATE match 0 rows.
-// Review: a row leaves Needs review only when the fresh classification no longer raises one (a history, rule or Plaid hit lifts the
-// confidence past the low_confidence line, or a rule names a hidden merchant). While the fresh classification still raises a review
-// the row keeps it, with that reason. The pass never invents a reason it is not resolving: it skips a row whose fresh reason is a
-// person-only one. Nothing here can set possible_duplicate: the same-day set is empty, because the candidates are only a slice of
-// the day's rows (two genuine identical purchases synced apart must not be flagged by the order they happen to be read in).
+// person touched (RECAT_GUARD, in the reads and repeated in the UPDATE). A person's manual edit always wins: the write is compare-and-set
+// on updated_at with every guard repeated, so an edit made after the read makes the UPDATE match 0 rows.
+// Review: a row leaves Needs review only when the fresh classification no longer raises one. While it still raises one the row keeps it,
+// with that reason. The pass never invents a reason it is not resolving: it skips a row whose fresh reason is a person-only one. Nothing
+// here can set possible_duplicate: the same-day set is empty (the candidates are only a slice of the day's rows).
 //
-// Plaid's category (stage 2): CANDIDATES also reads the stored pfc_* of the mapping (the join it already makes, no extra read). It is
-// the hint after the rules and the history, before the keyword map, for synced rows only; a row it categorizes is saved 'auto'
-// (PFC_CONFIDENCE), so it is never history evidence. All the guards, the compare-and-set and the caps below are unchanged by it.
-//
-// Cost: ONE read when there is nothing to do (the candidate read). That read is driven by the partial index idx_txn_recat
-// (migration 0007), so it reads rows in proportion to the UNSETTLED rows, not to the size of the transactions table; the statement
-// rows are already in that index, so including them adds the keyed bank_txns probe and the history read for their merchants, once an
-// hour. With candidates: accounts + rules (parallel), one history read,
-// one categories read (only when a synced candidate has a usable Plaid category), and one batch per RECAT_BATCH writes, at most RECAT_MAX_WRITES writes per pass (the rest wait for the next pass). RECAT_MAX_QUERIES
-// is the worst case and is pinned by a test against the tick's reserve. Idempotent: a row whose new classification equals its
-// stored one is not written, and a written row leaves the candidate set (or is re-read and left alone).
-// Stuck rows (no category from rules or history) stay candidates, so the read is bounded: at most RECAT_READ_LIMIT newest rows.
+// Cost of the synced part: ONE read when there is nothing to do (the candidate read, proportional to the unsettled synced rows, not the
+// table). With candidates: accounts + rules (parallel), one history read, one categories read (only when a candidate has a usable
+// Plaid category), one batch per RECAT_BATCH writes, at most RECAT_MAX_WRITES per pass. RECAT_MAX_QUERIES is the worst case and is
+// pinned by a test against the tick's reserve. Idempotent: a row whose new classification equals its stored one is not written.
 import type { Account, MerchantRule } from '../../../src/lib/budget/types'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import { classifyRow } from '../../../src/lib/budget/classifyRow'
+import { historyKeysFor, historyNamesFor } from '../../../src/lib/budget/history'
 import { pfcCategoryName, resolvePfcCategory } from '../../../src/lib/budget/plaidCategory'
+import { RULES_SQL } from '../../../src/lib/budget/historyRead'
 import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, readsOf, rulesOf, type QueryBudget } from './apply'
 import { log } from './log'
+import { OTHER_TICK_QUERIES } from './sync'
 
 /** The one Worker environment whose statement rows the pass may write (a sandbox Worker on the shared database never does). */
 export const RECAT_STMT_ENV = 'production'
@@ -51,10 +51,27 @@ export const RECAT_MAX_WRITES = 500
 /** Candidate read + accounts + rules + history + categories + ceil(RECAT_MAX_WRITES / RECAT_BATCH) batches. */
 export const RECAT_MAX_QUERIES = 1 + 2 + 1 + 1 + RECAT_MAX_WRITES / RECAT_BATCH
 
+/** Statement part caps (see the header and docs/adr/0009 "Amended 0.94.0"); each is test-pinned. */
+export const STMT_WINDOW = 40 // statement candidates per run
+export const STMT_ACCOUNTS_MAX = 100 // accounts read cap (LIMIT +1; more => skip the statement part)
+export const STMT_RULES_MAX = 400 // active rules read cap (LIMIT +1; more => skip)
+export const STMT_LOOKUPS_MAX = 12 // distinct history lookups (merchant keys + shown names) per run
+export const STMT_ROW_LOOKUPS_MAX = 4 // lookups one row may need; more => that row gets rules only
+export const STMT_MERCHANT_ROWS_MAX = 50 // history rows one lookup may walk; more => "too big this run"
+export const STMT_START: readonly [string, number] = ['9999-99-99', 0] // the cursor "before the newest"
+/** Queries one statement run makes at most: cursor, window, accounts + rules, size check, history, cursor write, batch. */
+export const STMT_MAX_QUERIES = 8
+/** Rows read per run, worst case, from the caps (index entry 1, table row 1, an empty probe 1; see ADR 0009): cursor 2; window 80 index entries + 5 per row; accounts, rules (2 per rule); size check and history, 2 index+table rows per walked row. */
+export const stmtRowsReadMax = (): number => 2 + (2 * STMT_WINDOW + 5 * STMT_WINDOW + 1) + (STMT_ACCOUNTS_MAX + 1) + 2 * (STMT_RULES_MAX + 1)
+  + (STMT_LOOKUPS_MAX * 2 * (STMT_MERCHANT_ROWS_MAX + 1) + STMT_LOOKUPS_MAX) + (STMT_LOOKUPS_MAX * 2 * STMT_MERCHANT_ROWS_MAX + 2 * STMT_LOOKUPS_MAX) + 2 + 6 * STMT_WINDOW
+export const STMT_ROWS_READ_MAX = 3888
+
 const KINDS = SPENDING_KINDS.map((k) => `'${k}'`).join(',')
 /** The review reasons a category settles. Every other reason (possible_duplicate, transfer_to_unknown_account, ...) waits for a person. */
 const SETTLED_BY_CATEGORY = ['low_confidence', 'hidden_merchant']
 const REASONS = SETTLED_BY_CATEGORY.map((r) => `'${r}'`).join(',')
+/** The unsettled-row terms: the same text as the WHERE of idx_txn_recat, idx_txn_recat_sync and idx_txn_recat_stmt (migrations 0007, 0010). */
+const UNSETTLED = (t: string): string => `${t}kind IN (${KINDS}) AND (${t}category_id IS NULL OR (${t}needs_review = 1 AND ${t}review_reason IN (${REASONS})))`
 
 /** The row `t` is one no person has touched and may still be re-categorized (used by the read and, with p = the id parameter, the write). */
 export const RECAT_GUARD = (t: string, p: string): string => `${t}category_source IN ('none','auto') AND ${t}kind_source <> 'manual'
@@ -64,21 +81,21 @@ export const RECAT_GUARD = (t: string, p: string): string => `${t}category_sourc
   AND NOT EXISTS (SELECT 1 FROM receipt_matches m WHERE m.txn_id = ${p})`
 
 /**
- * The unsettled rows. The partial index idx_txn_recat (migration 0007) holds exactly the rows the first two WHERE terms select (same
- * kinds, same expression), so the read is proportional to them, not to the table. `INDEXED BY` + `LEFT JOIN` pin the plan
- * (SQLite never reorders a LEFT JOIN): transactions is the outer table, driven by that index, then one keyed lookup of bank_txns by
- * txn_id; the environment's accounts (a few rows) are read once as a list, not once per candidate. Whatever the planner statistics say.
- * ?1 = the Worker's environment; ?2 = 1 to include statement rows (no bank_txns row, or a role other than 'inserted'), else 0. A database without the index fails
- * the read loudly (the pass is wrapped in its own try/catch: the sync is not affected).
+ * The unsettled SYNCED rows. The partial index idx_txn_recat_sync (migration 0010) holds exactly the rows the first WHERE terms select
+ * (statement_end NULL, same kinds, same expression), so the read is proportional to them, not to the table, and never walks a statement
+ * row. `INDEXED BY` + `CROSS JOIN` pin the plan: transactions is the outer table, driven by that index, then one keyed lookup of bank_txns
+ * by txn_id; the environment's accounts (a few rows) are read once as a list. ?1 = the Worker's environment. The statement_end term is
+ * implied by the role term for every row that can match (the sync inserts statement_end NULL, nothing sets it later): it is there so the
+ * query implies the partial index's WHERE. The output set equals 0.93.0's (workers/banks/test/recategorize.test.ts parity). A database
+ * without the index fails the read loudly (the pass is wrapped in its own try/catch: the sync is not affected).
  */
 export const CANDIDATES = `SELECT t.id, t.account_id, t.posted_date, t.amount_cents, t.description, t.kind, t.category_id, t.category_source,
-    t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at, b.role AS bank_role,
+    t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at,
     b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version
-  FROM transactions t INDEXED BY idx_txn_recat LEFT JOIN bank_txns b ON b.txn_id = t.id
-  WHERE t.kind IN (${KINDS}) AND (t.category_id IS NULL OR (t.needs_review = 1 AND t.review_reason IN (${REASONS})))
-    AND ((b.role = 'inserted' AND b.state = 'live'
-          AND b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1))
-      OR (?2 = 1 AND (b.txn_id IS NULL OR b.role <> 'inserted')))
+  FROM transactions t INDEXED BY idx_txn_recat_sync CROSS JOIN bank_txns b ON b.txn_id = t.id
+  WHERE t.statement_end IS NULL AND ${UNSETTLED('t.')}
+    AND b.role = 'inserted' AND b.state = 'live'
+    AND b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)
     AND ${RECAT_GUARD('t.', 't.id')}
   ORDER BY t.posted_date DESC, t.id LIMIT ${RECAT_READ_LIMIT}`
 
@@ -90,13 +107,72 @@ export const RECAT_UPDATE = `UPDATE transactions SET category_id = ?3, category_
     review_reason = ?8, updated_at = ?9, updated_by = '${RECAT_WRITER}'
   WHERE id = ?1 AND updated_at = ?2 AND kind = ?10 AND ${RECAT_GUARD('', '?1')}`
 
+// ---- the statement part's queries (each names its index; every LIMIT is a bound on rows read) ---------------------------------------
+/** The cursor: one row, by primary key. */
+export const STMT_CURSOR_SQL = `SELECT posted_date, rid FROM recat_state WHERE name = 'statements'`
+/** The cursor write (NULL, NULL = wrap to the newest). */
+export const STMT_CURSOR_WRITE = `INSERT INTO recat_state (name, posted_date, rid, updated_at) VALUES ('statements', ?1, ?2, ?3)
+  ON CONFLICT(name) DO UPDATE SET posted_date = excluded.posted_date, rid = excluded.rid, updated_at = excluded.updated_at`
+const STMT_WALK = (extra: string, order: string): string => `SELECT t.rowid AS rid, t.posted_date AS posted_date FROM transactions t INDEXED BY idx_txn_recat_stmt
+      WHERE t.statement_end IS NOT NULL AND ${UNSETTLED('t.')} AND ${extra} ORDER BY ${order} LIMIT ${STMT_WINDOW}`
+/**
+ * One window of statement candidates strictly older than the cursor (?1 posted_date, ?2 rowid; STMT_START = from the newest), newest
+ * first. Two index-served branches (the row-value form `(posted_date, rowid) < (?, ?)` would walk and discard the cursor's own day), each
+ * LIMIT STMT_WINDOW over the covering partial index, then the outer LIMIT STMT_WINDOW before any table row, bank_txns or guard probe is read.
+ * `eligible` = a statement row (no bank_txns row, or a role other than 'inserted') that RECAT_GUARD allows; an ineligible row is only
+ * passed over (the cursor moves on). The role term never excludes a row today; it keeps a matched statement row a statement row.
+ */
+export const STMT_WINDOW_SQL = `SELECT w.rid, t.id, t.account_id, t.posted_date, t.amount_cents, t.description, t.kind, t.category_id, t.category_source,
+    t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at,
+    CASE WHEN (b.txn_id IS NULL OR b.role <> 'inserted') AND ${RECAT_GUARD('t.', 't.id')} THEN 1 ELSE 0 END AS eligible
+  FROM (SELECT rid, posted_date FROM (${STMT_WALK('t.posted_date = ?1 AND t.rowid < ?2', 't.rowid DESC')})
+        UNION ALL SELECT rid, posted_date FROM (${STMT_WALK('t.posted_date < ?1', 't.posted_date DESC, t.rowid DESC')})
+        ORDER BY posted_date DESC, rid DESC LIMIT ${STMT_WINDOW}) w
+  JOIN transactions t ON t.rowid = w.rid LEFT JOIN bank_txns b ON b.txn_id = t.id
+  ORDER BY w.posted_date DESC, w.rid DESC`
+/** The accounts for the statement part: SQL.accounts with a cap (no WHERE, so the scan stops at the LIMIT). More than STMT_ACCOUNTS_MAX rows skips the part. */
+export const STMT_ACCOUNTS_SQL = `${SQL.accounts} LIMIT ${STMT_ACCOUNTS_MAX + 1}`
+/** The active rules for the statement part: RULES_SQL walking the partial index of active rules, capped. More than STMT_RULES_MAX rows skips the part. */
+export const STMT_RULES_SQL = `${RULES_SQL.replace('FROM merchant_rules WHERE', 'FROM merchant_rules INDEXED BY idx_rules_merchant WHERE')} LIMIT ${STMT_RULES_MAX + 1}`
+/** The size check: for each history lookup HISTORY_SQL will make (?1 keys by idx_txn_merchant, ?2 shown names by idx_txn_mname), how many rows its range holds, capped at STMT_MERCHANT_ROWS_MAX + 1. */
+export const STMT_SIZE_SQL = `SELECT 1 AS by_key, k.value AS v, (SELECT count(*) FROM (SELECT 1 FROM transactions x INDEXED BY idx_txn_merchant
+      WHERE x.merchant_key = k.value LIMIT ${STMT_MERCHANT_ROWS_MAX + 1})) AS n FROM json_each(?1) k
+  UNION ALL
+  SELECT 0, m.value, (SELECT count(*) FROM (SELECT 1 FROM transactions y INDEXED BY idx_txn_mname
+      WHERE lower(y.merchant_name) = m.value LIMIT ${STMT_MERCHANT_ROWS_MAX + 1})) FROM json_each(?2) m`
+
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
 
-/** Re-categorize this Worker's candidate rows (and, with opts.statements in the production environment, statement rows). Returns the number of rows written. */
-export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }, opts: { statements?: boolean } = {}): Promise<number> {
-  const stmt = opts.statements === true && environment === RECAT_STMT_ENV
-  const cand0 = await db.prepare(CANDIDATES).bind(environment, stmt ? 1 : 0).all<Row>()
+interface Ctx { accounts: Account[]; byId: Map<string, Account>; rules: MerchantRule[]; at: number; history: import('../../../src/lib/budget/history').History | null; categories: Array<{ id: string; label: string }>; plaid: boolean }
+
+/** The guarded compare-and-set UPDATE for one candidate row, or null when the fresh classification would not change it (or is not this pass's call). */
+function planUpdate(db: D1Database, r: Row, c: Ctx, rulesOnly = false): D1PreparedStatement | null {
+  const acct = c.byId.get(str(r.account_id))
+  if (!acct) return null
+  // An empty same-day set: the candidates are a slice of the day's rows, so a "duplicate" found among them would be an artifact of
+  // the read order, and possible_duplicate is a reason only a person clears.
+  const k = classifyRow({ description: str(r.description), amountCents: Number(r.amount_cents), postedDate: str(r.posted_date) },
+    acct, c.accounts, c.rules, new Set<string>(), { history: c.history, plaidCategoryId: c.plaid ? resolvePfcCategory(pfcOf(r), c.categories) : null })
+  // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
+  if (k.cat.kind !== str(r.kind) || !k.cat.categoryId) return null
+  // A "too big this run" row takes a rule's category or nothing: never a keyword guess (history was not read for it).
+  if (rulesOnly && k.cat.categorySource !== 'rule') return null
+  // The review follows the fresh classification: kept, with its reason, while it still raises one; cleared only when it no longer does.
+  const reason = k.flags.needsReview ? k.flags.reason : null
+  const stored = r.review_reason === null || r.review_reason === undefined ? null : str(r.review_reason)
+  if (reason !== null && !SETTLED_BY_CATEGORY.includes(reason) && reason !== stored) return null // a reason this pass does not resolve: leave the row
+  const review = reason !== null
+  const unchanged = k.cat.categoryId === (r.category_id === null ? null : str(r.category_id)) && k.cat.categorySource === str(r.category_source)
+    && Number(r.needs_review) === (review ? 1 : 0) && stored === reason
+  if (unchanged) return null
+  return db.prepare(RECAT_UPDATE).bind(str(r.id), str(r.updated_at), k.cat.categoryId, k.cat.categorySource, k.cat.ruleId, k.confidence,
+    review ? 1 : 0, reason, nextStamp(str(r.updated_at), c.at), str(r.kind))
+}
+
+/** Re-categorize this Worker's synced candidate rows. Returns the number of rows written. The statement rows are `recategorizeStatements`'. */
+export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }): Promise<number> {
+  const cand0 = await db.prepare(CANDIDATES).bind(environment).all<Row>()
   const cand = cand0.results ?? []
   budget.used += 1
   let rowsRead = readsOf(cand0)
@@ -109,39 +185,20 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
   budget.used += 2 + h.queries
   rowsRead += h.rowsRead
   // Plaid's category as stored on each candidate's mapping (the same join, no extra read): the hint after rules and history. The
-  // categories it resolves against are read once, and only when some SYNCED candidate has a category the classifier may use. A statement
-  // row never uses Plaid's category (even a 'matched' one's stored pfc_*), so it neither asks for nor receives the hint.
-  const synced = (r: Row): boolean => r.bank_role === 'inserted'
+  // categories it resolves against are read once, and only when some candidate has a category the classifier may use.
   let categories: Array<{ id: string; label: string }> = []
-  if (cand.some((r) => synced(r) && pfcCategoryName(pfcOf(r)) !== null)) {
+  if (cand.some((r) => pfcCategoryName(pfcOf(r)) !== null)) {
     const cr = await db.prepare(SQL.categories).all<Row>()
     rowsRead += readsOf(cr)
     categories = (cr.results ?? []).map((x) => ({ id: str(x.id), label: str(x.label) }))
     budget.used += 1
   }
-  const byId = new Map(accounts.map((a) => [a.id, a]))
+  const ctx: Ctx = { accounts, byId: new Map(accounts.map((a) => [a.id, a])), rules, at: now.getTime(), history: h.history, categories, plaid: true }
   const stmts: D1PreparedStatement[] = []
-  const at = now.getTime()
   for (const r of cand) {
     if (stmts.length >= RECAT_MAX_WRITES) break
-    const acct = byId.get(str(r.account_id))
-    if (!acct) continue
-    // An empty same-day set: the candidates are a slice of the day's rows, so a "duplicate" found among them would be an artifact of
-    // the read order, and possible_duplicate is a reason only a person clears.
-    const c = classifyRow({ description: str(r.description), amountCents: Number(r.amount_cents), postedDate: str(r.posted_date) },
-      acct, accounts, rules, new Set<string>(), { history: h.history, plaidCategoryId: synced(r) ? resolvePfcCategory(pfcOf(r), categories) : null })
-    // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
-    if (c.cat.kind !== str(r.kind) || !c.cat.categoryId) continue
-    // The review follows the fresh classification: kept, with its reason, while it still raises one; cleared only when it no longer does.
-    const reason = c.flags.needsReview ? c.flags.reason : null
-    const stored = r.review_reason === null || r.review_reason === undefined ? null : str(r.review_reason)
-    if (reason !== null && !SETTLED_BY_CATEGORY.includes(reason) && reason !== stored) continue // a reason this pass does not resolve: leave the row
-    const review = reason !== null
-    const unchanged = c.cat.categoryId === (r.category_id === null ? null : str(r.category_id)) && c.cat.categorySource === str(r.category_source)
-      && Number(r.needs_review) === (review ? 1 : 0) && stored === reason
-    if (unchanged) continue
-    stmts.push(db.prepare(RECAT_UPDATE).bind(str(r.id), str(r.updated_at), c.cat.categoryId, c.cat.categorySource, c.cat.ruleId, c.confidence,
-      review ? 1 : 0, reason, nextStamp(str(r.updated_at), at), str(r.kind)))
+    const u = planUpdate(db, r, ctx)
+    if (u) stmts.push(u)
   }
   let written = 0
   for (let i = 0; i < stmts.length; i += RECAT_BATCH) {
@@ -150,6 +207,111 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
     for (const x of res) { written += x.meta?.changes ?? 0; rowsRead += readsOf(x) }
   }
   // Counts only. rows_read: the D1 rows this pass read (meta.rows_read summed over its queries).
-  log('recategorize', { candidates: cand.length, statements: cand.filter((r) => !synced(r)).length, planned: stmts.length, written, rows_read: rowsRead })
+  log('recategorize', { candidates: cand.length, planned: stmts.length, written, rows_read: rowsRead })
+  return written
+}
+
+const skip = (code: string, counts: Record<string, number> = {}): number => { log('recategorize_statements', { skipped: 1, ...counts }, code); return 0 }
+
+/**
+ * The statement part: one window of statement rows from the cursor (see the header). `writesLeft` = what the synced pass left of
+ * RECAT_MAX_WRITES. Production Worker only. Never throws for a missing recat_state table (migration 0010 not applied yet): it skips and logs.
+ * Returns the number of rows written.
+ */
+export async function recategorizeStatements(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }, writesLeft = RECAT_MAX_WRITES): Promise<number> {
+  if (environment !== RECAT_STMT_ENV) return 0
+  if (writesLeft < STMT_WINDOW + 1) return skip('writes')
+  if (budget.used + STMT_MAX_QUERIES > 1000 - OTHER_TICK_QUERIES) return skip('queries')
+  let rowsRead = 0
+  // 1. the cursor
+  let cursor: [string, number] | null = null
+  try {
+    const c0 = await db.prepare(STMT_CURSOR_SQL).all<Row>()
+    budget.used += 1
+    rowsRead += readsOf(c0)
+    const c = (c0.results ?? [])[0]
+    if (c && c.posted_date !== null && c.posted_date !== undefined && c.rid !== null && c.rid !== undefined) cursor = [str(c.posted_date), Number(c.rid)]
+  } catch (e) {
+    if (/no such table/i.test(e instanceof Error ? e.message : String(e))) return skip('no_state') // migration 0010 not applied yet
+    throw e
+  }
+  const [cd, cr] = cursor ?? STMT_START
+  const saveCursor = async (to: [string, number] | null): Promise<void> => {
+    if (to === null && cursor === null) return // already at the start: nothing to write
+    await db.prepare(STMT_CURSOR_WRITE).bind(to === null ? null : to[0], to === null ? null : to[1], now.toISOString()).run()
+    budget.used += 1
+  }
+  // 2. the window
+  const w0 = await db.prepare(STMT_WINDOW_SQL).bind(cd, cr).all<Row>()
+  budget.used += 1
+  rowsRead += readsOf(w0)
+  const win = w0.results ?? []
+  if (win.length === 0) { await saveCursor(null); log('recategorize_statements', { window: 0, wrapped: cursor === null ? 0 : 1, rows_read: rowsRead }); return 0 }
+  // 3. accounts and rules, capped: more than the caps skips the part, the cursor stays
+  const [ac, ru] = await Promise.all([db.prepare(STMT_ACCOUNTS_SQL).all<Row>(), db.prepare(STMT_RULES_SQL).all<Row>()])
+  budget.used += 2
+  rowsRead += readsOf(ac) + readsOf(ru)
+  if ((ac.results ?? []).length > STMT_ACCOUNTS_MAX) return skip('accounts_cap', { rows_read: rowsRead })
+  if ((ru.results ?? []).length > STMT_RULES_MAX) return skip('rules_cap', { rows_read: rowsRead })
+  const accounts = accountsOf(ac.results ?? [])
+  const rules = rulesOf(ru.results ?? [])
+  // 4. which rows this run takes, in window order: ineligible rows only pass; an eligible row needs its history lookups, at most
+  // STMT_ROW_LOOKUPS_MAX for itself (else it is a rules-only "big" row) and STMT_LOOKUPS_MAX distinct ones for the run (else the run stops here).
+  const keysOf = (r: Row): string[] => historyKeysFor([str(r.description)], rules)
+  const namesOf = (r: Row): string[] => historyNamesFor([str(r.description)])
+  const checkedKeys = new Set<string>()
+  const checkedNames = new Set<string>()
+  const taken: Row[] = []
+  const bigRow = new Set<Row>()
+  let stopped = false
+  for (const r of win) {
+    if (Number(r.eligible) !== 1) { taken.push(r); continue }
+    const ks = keysOf(r)
+    const ns = namesOf(r)
+    if (ks.length + ns.length > STMT_ROW_LOOKUPS_MAX) { taken.push(r); bigRow.add(r); continue }
+    const nk = ks.filter((k) => !checkedKeys.has(k)).length
+    const nn = ns.filter((n) => !checkedNames.has(n)).length
+    if (checkedKeys.size + checkedNames.size + nk + nn > STMT_LOOKUPS_MAX) { stopped = true; break }
+    ks.forEach((k) => checkedKeys.add(k))
+    ns.forEach((n) => checkedNames.add(n))
+    taken.push(r)
+  }
+  // 5. the size check: one capped read of the ranges HISTORY_SQL would walk
+  const bigKeys = new Set<string>()
+  const bigNames = new Set<string>()
+  if (checkedKeys.size + checkedNames.size > 0) {
+    const s0 = await db.prepare(STMT_SIZE_SQL).bind(JSON.stringify([...checkedKeys]), JSON.stringify([...checkedNames])).all<Row>()
+    budget.used += 1
+    rowsRead += readsOf(s0)
+    for (const x of s0.results ?? []) if (Number(x.n) > STMT_MERCHANT_ROWS_MAX) (Number(x.by_key) === 1 ? bigKeys : bigNames).add(str(x.v))
+  }
+  for (const r of taken) {
+    if (Number(r.eligible) === 1 && (keysOf(r).some((k) => bigKeys.has(k)) || namesOf(r).some((n) => bigNames.has(n)))) bigRow.add(r)
+  }
+  // 6. history for the rows that are not big (HISTORY_SQL unchanged; every one of their lookups was size-checked)
+  const small = taken.filter((r) => Number(r.eligible) === 1 && !bigRow.has(r))
+  const h = await loadHistory(db, small.map((r) => str(r.description)), rules)
+  budget.used += h.queries
+  rowsRead += h.rowsRead
+  // 7. classify as the synced pass does (no Plaid category, ever; a big row takes a rule or nothing)
+  const ctx: Ctx = { accounts, byId: new Map(accounts.map((a) => [a.id, a])), rules, at: now.getTime(), history: h.history, categories: [], plaid: false }
+  const bigCtx: Ctx = { ...ctx, history: null }
+  const stmts: D1PreparedStatement[] = []
+  for (const r of taken) {
+    if (Number(r.eligible) !== 1) continue
+    const u = bigRow.has(r) ? planUpdate(db, r, bigCtx, true) : planUpdate(db, r, ctx)
+    if (u) stmts.push(u)
+  }
+  // 8. the cursor moves BEFORE the writes (a row that cannot be written cannot hold the walk): to the last row taken, or back to the newest when the window was short
+  const last = taken[taken.length - 1]
+  const wrapped = !stopped && win.length < STMT_WINDOW
+  await saveCursor(wrapped || !last ? null : [str(last.posted_date), Number(last.rid)])
+  let written = 0
+  if (stmts.length > 0) {
+    const res = await db.batch(stmts)
+    budget.used += 1
+    for (const x of res) { written += x.meta?.changes ?? 0; rowsRead += readsOf(x) }
+  }
+  log('recategorize_statements', { window: win.length, taken: taken.length, stopped: stopped ? 1 : 0, big_rows: bigRow.size, big_lookups: bigKeys.size + bigNames.size, planned: stmts.length, written, wrapped: wrapped ? 1 : 0, rows_read: rowsRead })
   return written
 }
