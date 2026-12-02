@@ -70,10 +70,10 @@ describe('ReceiptsReview', () => {
     expect(text()).not.toContain('92')
   })
 
-  it('says up front that a person-set category will be kept, and only then', async () => {
+  it('labels a person-set category "(set by you)" up front, and only then', async () => {
     await mountList([receipt(1, [match(1, { categoryProtectedBy: 'manual', proposedCategoryId: null })]), receipt(2)])
     expect(all('rr-kept')).toHaveLength(1)
-    expect(byId('rr-kept').text()).toContain('Category will be kept')
+    expect(byId('rr-kept').text()).toContain('(set by you)')
   })
 
   it('never shows a Gmail message id as text', async () => {
@@ -178,6 +178,123 @@ describe('ReceiptsReview', () => {
     expect(text()).toContain('Store 3')
     expect(byId('rr-dismiss').exists()).toBe(true)
     expect(byId('rr-apply').exists()).toBe(false)
+  })
+})
+
+describe('Suggested rows: both categories, the picker and the default', () => {
+  // A bank row whose category is Home; the receipt proposes Groceries.
+  const bankHome = (over: Record<string, unknown> = {}) => match(1, { txn: { ...match(1).txn, categoryId: 'home' }, ...over })
+  const okReply = { body: { applied: [{ matchId: 1, txnId: 't1', categorySet: true, categoryKept: null, updatedAt: 'x' }], rejected: [], skipped: [] } }
+  const combo = () => wrapper!.get('input[role="combobox"]')
+  const optionTexts = () => wrapper!.findAll('[role="option"]').map((o) => o.text())
+  const pick = async (label: string) => {
+    await combo().trigger('click')
+    await wrapper!.findAll('[role="option"]').find((o) => o.text() === label)!.trigger('click')
+  }
+
+  it('shows the current and the suggested category when they differ', async () => {
+    await mountList([receipt(1, [bankHome()])])
+    expect(byId('rr-cat-current').text()).toContain('Home')
+    expect(byId('rr-cat-suggested').text()).toContain('Groceries')
+    expect(byId('rr-cat-suggested').text()).toContain('Receipt suggests')
+    expect(all('rr-agrees')).toHaveLength(0)
+  })
+
+  it('shows one line when the suggestion equals the current category or there is none', async () => {
+    await mountList([
+      receipt(1, [match(1, { proposedCategoryId: 'home', txn: { ...match(1).txn, categoryId: 'home' } })]),
+      receipt(2, [match(2, { proposedCategoryId: null, txn: { ...match(2).txn, categoryId: 'home' } })]),
+    ])
+    expect(all('rr-cat-suggested')).toHaveLength(0)
+    expect(all('rr-cat-current')).toHaveLength(2)
+    expect(all('rr-cat-current')[0].text()).toContain('Receipt agrees')
+    expect(all('rr-cat-current')[1].text()).not.toContain('Receipt agrees')
+    expect(all('rr-cat-current')[1].text()).toContain('Home')
+  })
+
+  it('an unprotected row defaults to the suggested category and sends it', async () => {
+    await mountList([receipt(1, [bankHome()])])
+    expect((combo().element as HTMLInputElement).value).toBe('Groceries')
+    expect(all('rr-kept')).toHaveLength(0)
+    routes['POST /api/budget/email/apply'] = [okReply]
+    await byId('rr-apply').trigger('click')
+    await flushPromises()
+    expect(applyCalls()[0].body.items[0].categoryId).toBe('groceries')
+  })
+
+  it('a protected row defaults to keep, is labelled "(set by you)", and sends no category', async () => {
+    await mountList([receipt(1, [bankHome({ categoryProtectedBy: 'person_edit' })])])
+    expect((combo().element as HTMLInputElement).value).toBe('Keep current category (set by you)')
+    expect(byId('rr-cat-current').text()).toContain('Home')
+    expect(byId('rr-cat-current').text()).toContain('(set by you)')
+    expect(byId('rr-cat-suggested').text()).toContain('Groceries')
+    expect(all('rr-kept-note')).toHaveLength(0)
+    routes['POST /api/budget/email/apply'] = [okReply]
+    await byId('rr-apply').trigger('click')
+    await flushPromises()
+    expect(applyCalls()[0].body).toEqual({ items: [{ matchId: 1, expectedUpdatedAt: '2026-11-11T00:00:01Z' }] })
+  })
+
+  it('the picker is the shared searchable select: Keep is listed, typing filters, one pick is applied', async () => {
+    await mountList([receipt(1, [bankHome()])])
+    await combo().trigger('click')
+    expect(optionTexts()).toEqual(['Keep current category', 'Groceries', 'Home'])
+    await combo().setValue('hom')
+    expect(optionTexts()).toEqual(['Home'])
+    await wrapper!.findAll('[role="option"]')[0].trigger('click')
+    expect((combo().element as HTMLInputElement).value).toBe('Home')
+    routes['POST /api/budget/email/apply'] = [okReply]
+    await byId('rr-apply').trigger('click')
+    await flushPromises()
+    expect(applyCalls()[0].body.items[0].categoryId).toBe('home')
+  })
+
+  it('choosing Keep on an unprotected row sends no category', async () => {
+    await mountList([receipt(1, [bankHome()])])
+    await pick('Keep current category')
+    routes['POST /api/budget/email/apply'] = [okReply]
+    await byId('rr-apply').trigger('click')
+    await flushPromises()
+    expect(applyCalls()[0].body.items[0]).not.toHaveProperty('categoryId')
+  })
+
+  it('a pick on a protected row is sent, with a note that a category you set is not changed', async () => {
+    await mountList([receipt(1, [bankHome({ categoryProtectedBy: 'manual' })])])
+    await pick('Groceries')
+    expect(byId('rr-kept-note').text()).toContain('not changed')
+    routes['POST /api/budget/email/apply'] = [{ body: { applied: [{ matchId: 1, txnId: 't1', categorySet: false, categoryKept: 'manual', updatedAt: 'x' }], rejected: [], skipped: [] } }]
+    await byId('rr-apply').trigger('click')
+    await flushPromises()
+    expect(applyCalls()[0].body.items[0].categoryId).toBe('groceries')
+    expect(byId('rr-results').text()).toContain('your category was kept')
+  })
+})
+
+describe('Suggested rows on a phone', () => {
+  const widthBefore = window.innerWidth
+  afterEach(() => {
+    window.innerWidth = widthBefore
+  })
+  const photoMatch = () => receipt(1, [match(1)], { source: 'upload', mine: true, hasImage: true, imageUrl: '/api/budget/uploads/r1/image', gmailMsgId: undefined })
+
+  it.each([390, 320])('at %i the rows are cards, with the bank row and categories in the card', async (w) => {
+    window.innerWidth = w
+    await mountList([receipt(1)])
+    expect(wrapper!.find('.et-cards').exists()).toBe(true)
+    expect(wrapper!.find('table').exists()).toBe(false)
+    const card = wrapper!.get('.et-card')
+    expect(card.find('[data-testid="rr-bank"]').exists()).toBe(true)
+    expect(card.find('[data-testid="rr-cats"]').exists()).toBe(true)
+    expect(card.find('input[role="combobox"]').exists()).toBe(true)
+  })
+
+  it('the actions are two groups so no button wraps alone: Apply / Reject, then View photo / Dismiss / Delete', async () => {
+    window.innerWidth = 390
+    await mountList([photoMatch()])
+    const main = byId('rr-act-main')
+    const more = byId('rr-act-more')
+    expect(main.findAll('button').map((b) => b.text())).toEqual(['Apply', 'Reject'])
+    expect(more.findAll('button').map((b) => b.text())).toEqual(['View photo', 'Dismiss', 'Delete'])
   })
 })
 

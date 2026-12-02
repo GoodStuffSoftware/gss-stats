@@ -7,6 +7,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Clearer Suggested receipts** — each Suggested row shows the transaction's current category beside the receipt's suggestion in a searchable picker, a category you set defaults to Keep, and on a phone the rows are cards with the tabs and buttons fitting the screen.
 - **Receipt button and viewer** — a transaction with a matched receipt now has a button that opens the receipt, the photo or the saved email, with Previous and Next to step through the other receipts in the list.
 
 ## [0.89.0] — 2026-12-02
