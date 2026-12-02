@@ -17,6 +17,7 @@ regexes = [
   '''keyAlgorithm: 'KEY_ALG_RSA_2048'(?:\W|$)''', # an IAM API enum
   '''const ids = \['bsk\.pageviews',''',      # metric ids in a test
   '''const TOKEN_CT = 'Q0lQSEVSVEVYVC1BLVNFQ1JFVA=='$''',  # a made-up ciphertext (base64 of a placeholder phrase) in the receipts tests
+  '''^\s*tokenCt: 'Q0lQSEVSVEVYVEZPUlRFU1RT',$''',  # a made-up ciphertext (base64 of a placeholder phrase) in the banks test fake
 ]
 
 [[rules]]
