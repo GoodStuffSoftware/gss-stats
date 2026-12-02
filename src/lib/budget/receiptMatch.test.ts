@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  AUTO_APPLY_DEFAULT, AUTO_MIN_SCORE, candidateWindow, chargedCents, dominantHint, isStale, matchReceipt, matchReceipts,
+  AUTO_APPLY_DEFAULT, AUTO_MIN_SCORE, SHOW_MIN_SCORE, candidateWindow, chargedCents, dominantHint, isStale, matchReceipt, matchReceipts,
   normalizeDate, toCents, type MatchBankRow, type MatchReceipt,
 } from './receiptMatch'
 
@@ -39,9 +39,13 @@ describe('exact match and score', () => {
     expect(matchReceipt(rcpt({ cardLast4: '1111' }), [row()]).winner?.score).toBe(100)
     expect(matchReceipt(rcpt({ cardLast4: '2222' }), [row()]).winner?.score).toBe(95)
   })
-  it('rejects a near amount (one cent off)', () => {
-    expect(matchReceipt(rcpt(), [row({ amountCents: -2600 })]).status).toBe('unmatched')
-    expect(matchReceipt(rcpt(), [row({ amountCents: -2598 })]).status).toBe('unmatched')
+  it('a near amount (one cent off) is never an exact match: at most a suggest-only near proposal', () => {
+    for (const amountCents of [-2600, -2598]) {
+      const res = matchReceipt(rcpt(), [row({ amountCents })], { autoApply: true })
+      expect(res.proposals.map((p) => p.rule)).toEqual(['near'])
+      expect(res.proposals[0].autoEligible).toBe(false)
+      expect(res.winner).toBeNull()
+    }
   })
   it('without a family match the score is 80 and still shown', () => {
     const res = matchReceipt(rcpt(), [row({ merchantKey: 'zzz-other', merchantName: 'ZZZ OTHER' })])
@@ -461,6 +465,156 @@ describe('payment services and declines', () => {
     expect(res.proposals[0].proposedCategoryId).toBeNull()
     expect(res.proposals[0].explainsTxnIds).toEqual(['fee'])
     expect(res.winner).toBeNull()
+  })
+})
+
+describe('near match (suggest-only)', () => {
+  // The default receipt totals 2599, so the 15% share bound is round(389.85) = 390 cents.
+  const near = (amountCents: number, over: Partial<MatchBankRow> = {}) => row({ id: 'n1', amountCents, ...over })
+
+  it('an Amazon.com order whose merchant is a third-party seller is still Amazon family by its sender domain', () => {
+    const r = rcpt({ merchant: 'Quill Seller Co', senderDomain: 'amazon.com', cardLast4: '1111' })
+    const amzn = { merchantKey: 'amzn-mktp', merchantName: 'AMZN MKTP US AB12CD34E' }
+    expect(matchReceipt(r, [near(-2800, amzn)]).proposals.map((p) => p.rule)).toEqual(['near'])
+    expect(matchReceipt({ ...r, senderDomain: 'mail.amazon.com' }, [near(-2800, amzn)]).proposals.map((p) => p.rule)).toEqual(['near'])
+    // a look-alike domain does not count
+    expect(matchReceipt({ ...r, senderDomain: 'notamazon.com' }, [near(-2800, amzn)]).proposals).toEqual([])
+  })
+
+  it('offers a same-family row inside the amount bound as rule near, never the winner, never auto-eligible', () => {
+    const res = matchReceipt(rcpt({ cardLast4: '1111' }), [near(-2800)], { autoApply: true })
+    expect(res.status).toBe('suggested')
+    expect(res.proposals).toHaveLength(1)
+    const p = res.proposals[0]
+    expect(p.rule).toBe('near')
+    expect(p.parts).toMatchObject([{ txnId: 'n1', shareCents: 2800 }])
+    expect(p.score).toBeGreaterThanOrEqual(SHOW_MIN_SCORE)
+    expect(p.score).toBeLessThan(AUTO_MIN_SCORE)
+    expect(p.autoEligible).toBe(false)
+    expect(res.winner).toBeNull()
+  })
+  it('a same-day, last4-matching, unique candidate still stays below the auto and Strong line', () => {
+    const p = matchReceipt(rcpt({ cardLast4: '1111' }), [near(-2600, { postedDate: '2026-03-10' })]).proposals[0]
+    expect(p.rule).toBe('near')
+    expect(p.score).toBeLessThan(AUTO_MIN_SCORE)
+  })
+  it('stays below the auto line even when the caller lowers autoMinScore', () => {
+    const p = matchReceipt(rcpt(), [near(-2600)], { autoApply: true, autoMinScore: 70 }).proposals[0]
+    expect(p.score).toBeLessThan(70)
+    expect(p.autoEligible).toBe(false)
+  })
+  it('the share bound is inclusive at 15% of the total and exclusive one cent beyond it', () => {
+    expect(ids(matchReceipt(rcpt(), [near(-(2599 + 390))]))).toEqual(['n1'])
+    expect(matchReceipt(rcpt(), [near(-(2599 + 391))]).status).toBe('unmatched')
+    expect(ids(matchReceipt(rcpt(), [near(-(2599 - 390))]))).toEqual(['n1'])
+    expect(matchReceipt(rcpt(), [near(-(2599 - 391))]).status).toBe('unmatched')
+  })
+  it('a parsed tax plus shipping widens the bound when it is larger than 15%', () => {
+    const r = rcpt({ taxCents: 300, shippingCents: 600 })
+    expect(ids(matchReceipt(r, [near(-(2599 + 900))]))).toEqual(['n1'])
+    expect(matchReceipt(r, [near(-(2599 + 901))]).status).toBe('unmatched')
+    expect(matchReceipt(rcpt(), [near(-(2599 + 900))]).status).toBe('unmatched')
+    // null and non-positive parts count as 0
+    expect(matchReceipt(rcpt({ taxCents: null, shippingCents: -50 }), [near(-(2599 + 900))]).status).toBe('unmatched')
+  })
+  it('needs the same family or merchant, the same direction and the window', () => {
+    expect(matchReceipt(rcpt(), [near(-2800, { merchantKey: 'zzz-other', merchantName: 'ZZZ OTHER' })]).status).toBe('unmatched')
+    expect(matchReceipt(rcpt(), [near(2800, { kind: 'refund' })]).status).toBe('unmatched')
+    expect(matchReceipt(rcpt(), [near(-2800, { postedDate: '2026-03-30' })]).status).toBe('unmatched')
+    expect(matchReceipt(rcpt(), [near(-2800, { postedDate: '2026-03-05' })]).status).toBe('unmatched')
+  })
+  it('the same merchant key counts even when the name shares no token with the receipt merchant', () => {
+    const r = rcpt({ merchant: 'Zqkx Cafe' })
+    expect(matchReceipt(r, [near(-2800, { merchantKey: 'zqkxcafe', merchantName: 'POS 99887' })]).proposals[0]?.rule).toBe('near')
+  })
+  it('is offered only when no exact candidate exists', () => {
+    const res = matchReceipt(rcpt(), [row(), near(-2800)])
+    expect(res.proposals.map((p) => p.rule)).toEqual(['exact'])
+  })
+  it('is offered only when no split candidate exists', () => {
+    const r = rcpt({ totalCents: 5000, charges: [{ amountCents: 3000, last4: null }, { amountCents: 2000, last4: null }] })
+    const a = row({ id: 's1', amountCents: -3000 })
+    const b = row({ id: 's2', amountCents: -2000, postedDate: '2026-03-14' })
+    const res = matchReceipt(r, [a, b, near(-5200)])
+    expect(res.proposals.length).toBeGreaterThan(0)
+    expect(res.proposals.map((p) => p.rule)).not.toContain('near')
+  })
+  it('never takes a row another receipt matches exactly', () => {
+    const out = matchReceipts([rcpt({ id: 'r1' }), rcpt({ id: 'r2', totalCents: 2700 })], [row({ id: 't1' })])
+    expect(out[0].winner?.rule).toBe('exact')
+    expect(out[1].status).toBe('unmatched')
+    expect(out[1].proposals).toEqual([])
+  })
+  it('is offered only for purchase, subscription and payment_sent receipts', () => {
+    for (const kind of ['purchase', 'subscription'] as const) {
+      expect(matchReceipt(rcpt({ kind }), [near(-2800)]).proposals[0]?.rule).toBe('near')
+    }
+    const sent = rcpt({ kind: 'payment_sent', merchant: 'Pat Example', paymentVia: 'venmo' })
+    expect(matchReceipt(sent, [near(-2800, { merchantKey: 'venmo', merchantName: 'VENMO PAYMENT', kind: 'transfer_external' })]).proposals[0]?.rule).toBe('near')
+    expect(matchReceipt(rcpt({ kind: 'refund' }), [near(2800, { kind: 'refund' })]).status).toBe('unmatched')
+    expect(matchReceipt(rcpt({ kind: 'payment_received' }), [near(2800, { kind: 'transfer_external' })]).status).toBe('unmatched')
+    expect(matchReceipt(rcpt({ kind: 'decline', relatedDate: '2026-03-08' }), [near(-2800, { postedDate: '2026-03-12' })]).proposals.map((p) => p.rule)).not.toContain('near')
+    expect(matchReceipt(rcpt({ kind: 'other' }), [near(-2800)]).status).toBe('unmatched')
+  })
+  it('never takes a row another receipt holds as a split candidate', () => {
+    const a = rcpt({ id: 'sp', totalCents: 5000, charges: [{ amountCents: 3000, last4: null }, { amountCents: 2000, last4: null }] })
+    const s1 = row({ id: 's1', amountCents: -3000 })
+    const s2 = row({ id: 's2', amountCents: -2000, postedDate: '2026-03-14' })
+    const b = rcpt({ id: 'nr', totalCents: 3100 })
+    const out = matchReceipts([a, b], [s1, s2])
+    expect(out[0].proposals.map((p) => p.rule)).not.toContain('near')
+    expect(out[1].status).toBe('unmatched')
+    expect(out[1].proposals).toEqual([])
+  })
+  it('two near receipts for one row are both offered as a competing pair: lower score, not unique, no winner', () => {
+    const solo = matchReceipt(rcpt({ id: 'r1' }), [near(-2800)]).proposals[0]
+    const out = matchReceipts([rcpt({ id: 'r1' }), rcpt({ id: 'r2', totalCents: 2650 })], [near(-2800)])
+    expect(out.map((o) => o.proposals[0].rule)).toEqual(['near', 'near'])
+    expect(out.every((o) => o.proposals[0].unique === false && o.winner === null)).toBe(true)
+    expect(out[0].proposals[0].score).toBeLessThan(solo.score)
+  })
+  it('a row an applied match already holds is never offered', () => {
+    expect(matchReceipt(rcpt(), [near(-2800)], {}, { takenTxnIds: ['n1'] }).status).toBe('unmatched')
+  })
+  it('proposes no category for a person-edited row, and the hinted one otherwise', () => {
+    const items = [{ description: 'Gas', amountCents: 2599, quantity: 1, categoryHint: 'fuel' }]
+    expect(matchReceipt(rcpt({ items }), [near(-2800, { personEdited: true })]).proposals[0].proposedCategoryId).toBeNull()
+    expect(matchReceipt(rcpt({ items }), [near(-2800)]).proposals[0].proposedCategoryId).toBe('fuel')
+  })
+  it('a decline never gets a near proposal', () => {
+    const d = rcpt({ id: 'rd', kind: 'decline', receiptDate: '2026-03-10', relatedDate: '2026-03-08' })
+    expect(matchReceipt(d, [near(-2800)]).proposals.map((p) => p.rule)).not.toContain('near')
+  })
+})
+
+describe('PayPal payment_sent and the AMZN alias', () => {
+  const ppRow = (over: Partial<MatchBankRow> = {}) => row({ id: 'p1', merchantKey: 'paypal', merchantName: 'PAYPAL INST XFER', kind: 'transfer_external', ...over })
+  const sent = (over: Partial<MatchReceipt> = {}) => rcpt({ kind: 'payment_sent', merchant: 'Pat Example', paymentVia: null, ...over })
+  it('a payment_sent paid through PayPal (sender domain) matches a PayPal-named debit', () => {
+    const res = matchReceipt(sent({ senderDomain: 'paypal.com' }), [ppRow()])
+    expect(res.status).toBe('suggested')
+    expect(ids(res)).toEqual(['p1'])
+  })
+  it('paymentVia paypal matches too, and a subdomain of the sender counts', () => {
+    expect(matchReceipt(sent({ paymentVia: 'paypal' }), [ppRow()]).status).toBe('suggested')
+    expect(matchReceipt(sent({ senderDomain: 'mail.paypal.com' }), [ppRow()]).status).toBe('suggested')
+  })
+  it('a payment_sent not paid through PayPal does not match a PayPal row, and a look-alike domain does not count', () => {
+    expect(matchReceipt(sent({ paymentVia: 'card', senderDomain: 'example.com' }), [ppRow()]).status).toBe('unmatched')
+    expect(matchReceipt(sent({ senderDomain: 'notpaypal.com' }), [ppRow()]).status).toBe('unmatched')
+  })
+  it('Venmo is unchanged: a venmo payment_sent needs a venmo debit, and a PayPal row is not one', () => {
+    const r = sent({ paymentVia: 'venmo' })
+    expect(matchReceipt(r, [ppRow()]).status).toBe('unmatched')
+    expect(matchReceipt(r, [row({ merchantKey: 'venmo', merchantName: 'VENMO PAYMENT', kind: 'transfer_external' })]).status).toBe('suggested')
+  })
+  it('an AMZN bank row is in the Amazon family, and only the alias prefix counts', () => {
+    const r = rcpt({ merchant: 'Amazon' })
+    const res = matchReceipt(r, [row({ id: 'a1', merchantKey: 'amzn-mktp', merchantName: 'AMZN MKTP US AB12CD34E' })])
+    expect(res.winner?.rule).toBe('exact')
+    expect(res.winner?.score).toBe(95)
+    expect(matchReceipt(r, [row({ id: 'a2', merchantKey: 'zzz-other', merchantName: 'ZZZ OTHER' })]).winner?.score).toBe(80)
+    expect(matchReceipt(r, [row({ id: 'a3', merchantKey: 'xamznx', merchantName: 'XAMZNX 42' })]).winner?.score).toBe(80)
   })
 })
 

@@ -16,8 +16,12 @@ const master = (d: DatabaseSync): unknown[] => d.prepare(`SELECT type, name, sql
 const cols = (d: DatabaseSync, t: string): string[] => (d.prepare(`SELECT name FROM pragma_table_info('${t}')`).all() as { name: string }[]).map((r) => r.name)
 
 describe('0007 bank_txn_category', () => {
-  it('is the last migration and applies over 0001-0006', () => {
-    expect(files.at(-1)).toBe(FILE)
+  it('is the next number after 0006, sorts before anything newer, and applies over 0001-0006', () => {
+    // Later migrations may follow it (0008 does); it must still sit right after 0006.
+    const i = files.indexOf(FILE)
+    expect(i).toBeGreaterThan(0)
+    expect(files[i - 1]).toBe('0006_receipt_uploads.sql')
+    expect(files.slice(i + 1).every((f) => f > FILE)).toBe(true)
     const d = through6()
     d.exec(SQL_0007)
     expect(cols(d, 'bank_txns').slice(-4)).toEqual(['pfc_primary', 'pfc_detailed', 'pfc_confidence', 'pfc_version'])

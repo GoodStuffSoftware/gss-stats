@@ -189,10 +189,10 @@ async function addConn(): Promise<void> {
     VALUES (?, ?, '1234567890', 'active', 'QUFBQUFBQUFBQUFBQUFBQQ==', 'QUFBQUFBQUFBQUFB', '0a1b2c3d', 'gmail.readonly', 1, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`).run(CONN, OWNER)
 }
 let n = 0
-/** A made-up email receipt row created at `at`; returns its id. */
+/** A made-up email receipt row dated (and created) at `at`; returns its id. */
 async function addReceipt(at: Date): Promise<string> {
   n++
-  const r = await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: (0x18c3f2a9b7d4e000n + BigInt(n)).toString(16), emailDate: '2026-12-01', extracted: null, failureCode: 'extract_invalid' }, at)
+  const r = await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: (0x18c3f2a9b7d4e000n + BigInt(n)).toString(16), emailDate: at.toISOString().slice(0, 10), extracted: null, failureCode: 'extract_invalid' }, at)
   expect(r.inserted).toBe(true)
   return r.id
 }
@@ -248,7 +248,7 @@ describe('GET /original', () => {
     expect(await answer(await get(routeEnv(mem), b))).toEqual([404, { code: 'too_large' }])
   })
 
-  it('404 expired from created_at (184 days old) even while the key is still there; 182 days old is served', async () => {
+  it('404 expired from the email date (184 days old) even while the key is still there; 182 days old is served', async () => {
     const mem = memKv()
     const old = await addReceipt(new Date(NOW.getTime() - 184 * DAY)); const fresh = await addReceipt(new Date(NOW.getTime() - 182 * DAY))
     put(mem, old, { kind: 'html', body: '<p>old</p>' })

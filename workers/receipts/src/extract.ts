@@ -85,7 +85,10 @@ total_cents, tax_cents, shipping_cents (integer|null), charges (array of up to 5
 items (array of up to 20 {description, amount_cents, quantity, category_hint}).
 Money is integer cents. Dates are YYYY-MM-DD. card_last4 is only the last four digits of the card or account the
 receipt says was charged. order_ref is the order number exactly as printed (letters, digits, '-' or '#', at most 64
-characters), never a card or account number. Use category_hint only from
+characters), never a card or account number. merchant is the business that was paid, never the payment service:
+on a PayPal, Venmo, Apple or Google payment receipt it is the business behind the payment, and the service goes in
+payment_via. If the payee is an individual person, merchant is null: never a person's name. For an order placed on a
+marketplace such as Amazon, merchant is the marketplace (Amazon), not a third-party seller on it. Use category_hint only from
 this list, else null: ${categoryIds.join(', ')}. Never copy addresses, phone numbers, full names or account numbers into any field.`
 }
 
@@ -314,6 +317,9 @@ export async function extractReceiptImage(input: ExtractImageInput, env: Extract
   return callModel(buildImageRequestBody(env.model, input), input.uploadDate, input.categoryIds, env, fetchImpl, { window: UPLOAD_WINDOW })
 }
 
+/** One model call must not outlive the cron's slack: a hung fetch counts as api_unavailable. */
+const MODEL_TIMEOUT_MS = 90_000
+
 async function callModel(reqBody: Record<string, unknown>, anchorDate: string, categoryIds: readonly string[], env: ExtractEnv, fetchImpl: typeof fetch, opts: ValidateOptions): Promise<ExtractResult> {
   let res: Response
   try {
@@ -321,6 +327,7 @@ async function callModel(reqBody: Record<string, unknown>, anchorDate: string, c
       method: 'POST',
       headers: { 'x-api-key': env.apiKey, 'anthropic-version': API_VERSION, 'content-type': 'application/json' },
       body: JSON.stringify(reqBody),
+      signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
     })
   } catch {
     return { ok: false, code: 'stop_run', reason: 'api_unavailable' }
@@ -339,7 +346,11 @@ async function callModel(reqBody: Record<string, unknown>, anchorDate: string, c
   }
 
   let body: unknown
-  try { body = await res.json() } catch { return { ok: false, code: 'extract_invalid' } }
+  try { body = await res.json() } catch (e) {
+    // The timeout can fire while the body streams: that is the API being unavailable, not a bad extraction (no attempt spent).
+    if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) return { ok: false, code: 'stop_run', reason: 'api_unavailable' }
+    return { ok: false, code: 'extract_invalid' }
+  }
   if (!isObj(body) || !Array.isArray(body.content)) return { ok: false, code: 'extract_invalid' }
   const text = body.content
     .filter((b): b is { type: string; text: string } => isObj(b) && b.type === 'text' && typeof b.text === 'string')

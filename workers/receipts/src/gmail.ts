@@ -230,6 +230,21 @@ export function groupQueries(rows: Array<{ kind: string; value: string }>): Rece
   return q
 }
 
+/**
+ * Transactional sender addresses always searched, alongside the `receipt_queries` rows (an OR with the subject phrases). Amazon's
+ * order and shipment mail ("Ordered:", "Shipped:") and PayPal's payment receipts carry none of the generic subject phrases, so
+ * without these they are never listed. These are public company addresses; promo and newsletter senders are deliberately absent
+ * (add one as an `exclude_from` row to drop mail from it). Every `from` and `exclude_from` row in the table still applies.
+ */
+export const PLATFORM_SENDERS: readonly string[] = [
+  'auto-confirm@amazon.com', // Amazon order confirmations
+  'order-update@amazon.com', // Amazon order updates ("Shipped:")
+  'digital-no-reply@amazon.com', // Amazon digital orders
+  'service@paypal.com', // PayPal payment receipts
+]
+// Left out on purpose: shipment-tracking@amazon.com (tracking notices rarely carry a total; each one is a paid call) and
+// paypal@mail.paypal.com (PayPal's marketing sender).
+
 // Values are data: anything that could change the query's structure is dropped, never escaped.
 const SAFE_VALUE = /^[^\s(){}"\\\x00-\x1f\x7f][^(){}"\\\x00-\x1f\x7f]{0,99}$/
 const SAFE_FROM = /^[A-Za-z0-9@._+*-]{1,100}$/
@@ -238,7 +253,7 @@ const SAFE_FROM = /^[A-Za-z0-9@._+*-]{1,100}$/
 export function buildReceiptQuery(q: ReceiptQueries, afterEpochSec: number, beforeEpochSec?: number): string {
   if (!Number.isFinite(afterEpochSec) || afterEpochSec <= 0) throw new GmailError('client_error')
   if (beforeEpochSec !== undefined && (!Number.isFinite(beforeEpochSec) || beforeEpochSec <= afterEpochSec)) throw new GmailError('client_error')
-  const from = q.from.filter((v) => SAFE_FROM.test(v)).map((v) => `from:${v}`)
+  const from = [...new Set([...PLATFORM_SENDERS, ...q.from])].filter((v) => SAFE_FROM.test(v)).map((v) => `from:${v}`)
   const subject = q.subject.filter((v) => SAFE_VALUE.test(v)).map((v) => `"${v}"`)
   const exclude = q.excludeFrom.filter((v) => SAFE_FROM.test(v)).map((v) => `from:${v}`)
   const parts: string[] = [`after:${Math.floor(afterEpochSec)}`]
@@ -246,7 +261,6 @@ export function buildReceiptQuery(q: ReceiptQueries, afterEpochSec: number, befo
   const matchers: string[] = []
   if (from.length) matchers.push(`{${from.join(' ')}}`)
   if (subject.length) matchers.push(`subject:(${subject.join(' OR ')})`)
-  if (matchers.length === 0) throw new GmailError('client_error')
   parts.push(matchers.length > 1 ? `(${matchers.join(' OR ')})` : matchers[0])
   if (exclude.length) parts.push(`-{${exclude.join(' ')}}`)
   parts.push('-in:spam', '-in:trash', '-in:drafts')

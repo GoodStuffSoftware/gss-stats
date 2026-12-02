@@ -3,7 +3,7 @@
 // Plan: email receipts sections 1, 5 and 9; ADR 0008.
 import { loadActiveConnectionIds, loadConnection, loadRevokedConnectionIds, BACKFILL_STATUSES } from './store'
 import { backfillMayFollow, backfillOriginals } from './backfill'
-import { MANUAL_BUDGET_MS, allowedEmails, jsonResponse, rematchScopes, runConnection, runIsOpen, runUploads, sweepImages, type Env } from './run'
+import { CRON_BUDGET_MS, MANUAL_BUDGET_MS, allowedEmails, jsonResponse, rematchScopes, runConnection, runIsOpen, runUploads, sweepImages, type Env } from './run'
 import { handleDisconnect } from './disconnect'
 import { handleExchange } from './exchange'
 import { log } from './log'
@@ -126,9 +126,12 @@ export async function handleFetch(request: Request, env: Env, ctx: ExecutionCont
 export async function handleScheduled(env: Env, now: Date = new Date()): Promise<void> {
   const ids = await loadActiveConnectionIds(env.BUDGET_DB)
   log('scheduled_start', { connections: ids.length })
+  const startedMs = Date.now()
   for (const id of ids) {
     try {
-      const out = await runConnection(env, id, null, 'cron')
+      const left = CRON_BUDGET_MS - (Date.now() - startedMs)
+      if (left <= 0) { log('cron_budget_spent'); break } // the rest wait for the next hour
+      const out = await runConnection(env, id, null, 'cron', { budgetMs: left })
       if (backfillMayFollow(out.errorCode)) await backfillOriginals(env, id) // never throws; reads Gmail only, no model call, no D1 write
     } catch {
       log('connection_failed')

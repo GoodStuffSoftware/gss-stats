@@ -100,6 +100,19 @@ describe('ReceiptsReview', () => {
     expect(lines).toEqual(['Amount matches', 'Bank amount differs by $2.50', 'Bank amount differs by $0.01'])
   })
 
+  it('a near match shows Likely (never Strong, even at a high score) and says how far the bank amount is off', async () => {
+    const near = (n: number, score: number) => match(n, { rule: 'near', score, txn: { ...match(n).txn, amountCents: -4500 } })
+    await mountList([receipt(1, [near(1, 75)]), receipt(2, [near(2, 99)])])
+    const cards = wrapper!.findAll('tbody tr')
+    for (const n of [1, 2]) {
+      const t = cards.find((tr) => tr.text().includes(`Store ${n}`))!.text()
+      expect(t).toContain('Likely')
+      expect(t).not.toContain('Strong')
+      expect(t).toContain('Bank amount differs by $2.50')
+      expect(t).not.toContain('Amount matches')
+    }
+  })
+
   it('formats the difference to the cent and compares a split by the sum of its charges', async () => {
     const part = (id: number, cents: number) => match(id, { rule: 'split_charges', groupKey: 'g', score: 80, txn: { ...match(id).txn, amountCents: cents } })
     await mountList([

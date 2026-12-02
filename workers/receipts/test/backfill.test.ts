@@ -5,7 +5,7 @@ import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testi
 import { backfillMayFollow, backfillOriginals, MAX_DEFERRALS, MAX_STOPS, RESCAN_MS } from '../src/backfill'
 import { handleDisconnect } from '../src/disconnect'
 import { handleFetch, handleScheduled, purgeRevoked } from '../src/index'
-import { fillKey, originalKey, PURGE_MAX_OPS, purgeOriginals } from '../src/originalStore'
+import { fillKey, historyKey, originalKey, PURGE_MAX_OPS, purgeOriginals } from '../src/originalStore'
 import type { Env } from '../src/run'
 import * as S from '../src/store'
 import { encryptToken } from '../src/tokenCrypto'
@@ -194,7 +194,7 @@ describe('backfill order and page', () => {
     addRcpt({ status: 'pending' })
     addRcpt({ status: 'error' })
     addRcpt({ conn: CONN_B })
-    addRcpt({ createdAt: new Date(NOW.getTime() - 200 * DAY) }) // older than 183 days
+    addRcpt({ emailDate: '2026-05-01' }) // dated more than 183 days before NOW (stored recently: retention counts from the email's date)
     db.sqlite.prepare(`INSERT INTO receipts (id, uploader_email, email_date, status, created_at, updated_at, updated_by, source, image_sha256)
       VALUES (?, ?, '2026-12-01', 'applied', ?, ?, 'u', 'upload', ?)`).run(rid(900), OWNER, NOW.toISOString(), NOW.toISOString(), 'a'.repeat(64))
     const net = makeNet()
@@ -215,10 +215,10 @@ describe('backfill order and page', () => {
     expect(copyOf(m, had.id)?.kind).toBe('none') // untouched
   })
 
-  it('stores each copy with the receipt\'s own absolute expiry (183 days after created_at)', async () => {
+  it('stores each copy with the receipt\'s own absolute expiry (183 days after the email date)', async () => {
     const m = memKv()
-    const created = new Date(NOW.getTime() - 10 * DAY)
-    const r = addRcpt({ createdAt: created })
+    const created = new Date('2026-11-20T00:00:00.000Z')
+    const r = addRcpt({ emailDate: '2026-11-20' })
     await fill(makeEnv(m), makeNet())
     const put = m.puts.find((p) => p.key === originalKey(CONN, r.id))!
     expect(put.opts).toEqual({ expiration: Math.floor(created.getTime() / 1000) + 183 * 86_400 })
@@ -495,9 +495,9 @@ describe('backfill guarantees', () => {
   })
 
   it('reads one bounded page per stage through idx_rcpt_review: seek on the index, no sort, no table scan', () => {
-    const plan = db.explain(S.BACKFILL_CANDIDATES_SQL, [CONN, 'applied', '9999-12-31', '~', '2026-01-01T00:00:00.000Z', 20]).join('\n')
+    const plan = db.explain(S.BACKFILL_CANDIDATES_SQL, [CONN, 'applied', '9999-12-31', '~', '2026-01-01', 20]).join('\n')
     // the whole keyset position (email_date and id) is in the index range, so the page starts at the cursor
-    expect(plan.trim()).toBe('SEARCH receipts USING INDEX idx_rcpt_review (connection_id=? AND status=? AND (email_date,id)<(?,?))')
+    expect(plan.trim()).toBe('SEARCH receipts USING INDEX idx_rcpt_review (connection_id=? AND status=? AND email_date>? AND (email_date,id)<(?,?))')
     expect(plan).not.toMatch(/TEMP B-TREE/)
     expect(plan).not.toMatch(/SCAN receipts/)
   })
@@ -524,9 +524,13 @@ describe('purgeOriginals', () => {
     seedCopies(m, 3, CONN_B)
     m.map.set(fillKey(CONN), '{}')
     m.map.set(fillKey(CONN_B), '{}')
+    m.map.set(historyKey(CONN), '{}')
+    m.map.set(historyKey(CONN_B), '{}')
     m.map.set(`img/${rid(1)}.jpg`, 'photo')
     const out = await purgeOriginals(m.kv, CONN)
     expect(out).toEqual({ deleted: 250, complete: true })
+    expect(m.map.has(historyKey(CONN))).toBe(false) // the history scan's cursor goes with the copies
+    expect(m.map.has(historyKey(CONN_B))).toBe(true)
     expect([...m.map.keys()].filter((k) => k.startsWith(`mail/${CONN}/`))).toEqual([])
     expect(m.map.has(fillKey(CONN))).toBe(false)
     expect([...m.map.keys()].filter((k) => k.startsWith(`mail/${CONN_B}/`))).toHaveLength(3)

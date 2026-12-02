@@ -2,8 +2,8 @@
 // KV (RECEIPT_IMAGES_KV, the private namespace the photos fall back to), key `mail/<connectionId>/<receiptId>`: opaque ids
 // only, never an address or a Gmail id. Value {v:1, kind, body?, at}; `gone`, `too_large` and `none` are body-less markers
 // (`none`: nothing readable, so the route answers not_found and no later pass re-reads the mail).
-// Retention: ONE absolute expiration, created_at + keep days (RECEIPTS_IMAGE_KEEP_DAYS, the photos' variable), so a later
-// store (the backfill) never extends it. With less than a day left nothing is put. RECEIPTS_ORIGINALS must be "1" to store
+// Retention: ONE absolute expiration, the email's own date + keep days (RECEIPTS_IMAGE_KEEP_DAYS, the photos' variable; a photo
+// upload counts from its created_at), so a later store (the backfill) never extends it and old history mail gets no copy. With less than a day left nothing is put. RECEIPTS_ORIGINALS must be "1" to store
 // or serve at all. Nothing here logs; the caller logs a code.
 import type { GmailPart } from './bodyText'
 import { GmailError, RETRY_NEXT_RUN, type GmailClient } from './gmail'
@@ -79,7 +79,7 @@ export async function getOriginal(kv: KVNamespace, connectionId: string, receipt
 }
 
 /** The receipt row and its connection's status in one statement (a primary-key read plus a primary-key subselect). */
-export const ORIGINAL_ROW_SQL = `SELECT r.connection_id, r.created_at, r.source, r.status,
+export const ORIGINAL_ROW_SQL = `SELECT r.connection_id, CASE WHEN r.source = 'email' THEN r.email_date ELSE r.created_at END AS created_at, r.source, r.status,
  (SELECT c.status FROM email_connections c WHERE c.id = r.connection_id) AS connection_status FROM receipts r WHERE r.id = ?1`
 export interface OriginalRow { connectionId: string | null; createdAt: string; source: string; status: string; connectionStatus: string | null }
 
@@ -143,6 +143,8 @@ export async function ingestOriginal(
 
 // ---------- the backfill cursor and the disconnect purge (lightbox S3) ----------
 
+/** The history scan's per-connection cursor (run.ts); purged with the copies when the connection is disconnected. */
+export const historyKey = (connectionId: string): string => `hist/${connectionId}`
 /** KV key of one connection's backfill cursor (`mailfill/` never matches the `mail/` copy prefix). */
 export const fillKey = (connectionId: string): string => `mailfill/${connectionId}`
 const copyPrefix = (connectionId: string): string => `mail/${connectionId}/`
@@ -184,6 +186,7 @@ export async function purgeOriginals(kv: KVNamespace, connectionId: string, maxO
     // A key a run put after the last list is caught by the next cron pass (every disconnected connection is purged hourly).
     // The cursor key is only deleted when it exists, so the hourly sweep does not delete a missing key for every revoked connection.
     if ((await kv.get(fillKey(connectionId))) !== null) await kv.delete(fillKey(connectionId))
+    if ((await kv.get(historyKey(connectionId))) !== null) await kv.delete(historyKey(connectionId))
     return { deleted, complete: true }
   } catch {
     return { deleted, complete: false }

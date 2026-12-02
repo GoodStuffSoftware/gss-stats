@@ -4,7 +4,7 @@
 //  - order: applied -> suggested -> unmatched -> no_total -> dismissed, each newest first; never skipped, pending or error rows
 //  - cursor: KV `mailfill/<connection>` {stage, emailDate, id, doneAt?, defer?}; once a pass is done it rescans a week later
 //  - every outcome is bounded: a copy, a `gone` marker (Gmail 404/410), a `none` marker (nothing readable, an unreadable message,
-//    or a message that kept failing with a server error: MAX_DEFERRALS strikes), or "expired" (created_at older than the retention)
+//    or a message that kept failing with a server error: MAX_DEFERRALS strikes), or "expired" (the email dated older than the retention)
 //  - a message that keeps ending a run on a rate limit, a network error or a reconnect request is skipped after MAX_STOPS runs, with
 //    no marker (the weekly rescan tries it again), so one such message cannot hold the backfill back for good
 //  - before every write the connection is checked again, so a disconnect during a run leaves no copy behind
@@ -123,8 +123,8 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
     }
     // Copies wait for the one-time agreement to the wording that names them (v2); a v1 connection is left alone.
     if (((await S.loadConnection(env.BUDGET_DB, connectionId))?.consentVersion ?? 0) < COPY_CONSENT_VERSION) return result
-    // Receipts with under a day of retention left are not worth a copy (putOriginal would refuse them), so the floor is a day early.
-    const createdAfter = new Date(nowMs - (days - 1) * DAY_MS).toISOString()
+    // A copy expires `days` after the email's own date, and mail with under a day left is not worth one (putOriginal would refuse it), so the floor is a day early.
+    const emailAfter = new Date(nowMs - (days - 1) * DAY_MS).toISOString().slice(0, 10)
     const canWrite = (): Promise<boolean> => S.connectionIsActive(db, connectionId)
 
     let gmail: GmailClient | null | undefined
@@ -133,7 +133,7 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
     const marker = async (kind: 'gone' | 'none', row: S.BackfillCandidate): Promise<boolean> => {
       if (!(await canWrite())) return false
       const value: StoredOriginal = { v: 1, kind, at: new Date(nowMs).toISOString() }
-      await putOriginal(kv, connectionId, row.id, row.createdAt, days, value, nowMs)
+      await putOriginal(kv, connectionId, row.id, row.keepFrom, days, value, nowMs)
       result.markers++
       return true
     }
@@ -206,7 +206,7 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
         return 'go'
       }
       const report: { deferredCode?: string } = {}
-      const outcome = await ingestOriginal(env, client, { connectionId, receiptId: row.id, gmailMsgId: row.gmailMsgId, createdAtIso: row.createdAt, payload: msg.payload, canWrite, report }, nowMs)
+      const outcome = await ingestOriginal(env, client, { connectionId, receiptId: row.id, gmailMsgId: row.gmailMsgId, createdAtIso: row.keepFrom, payload: msg.payload, canWrite, report }, nowMs)
       if (outcome === 'blocked') { result.code = 'not_active'; return 'stop' }
       if (outcome === 'deferred') {
         const code = report.deferredCode ?? 'server_error'
@@ -226,7 +226,7 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
     let stopped = false
     while (!stopped && remaining > 0 && state.stage < S.BACKFILL_STATUSES.length) {
       const asked = remaining
-      const rows = await S.loadBackfillCandidates(db, connectionId, S.BACKFILL_STATUSES[state.stage], { emailDate: state.emailDate, id: state.id }, createdAfter, asked)
+      const rows = await S.loadBackfillCandidates(db, connectionId, S.BACKFILL_STATUSES[state.stage], { emailDate: state.emailDate, id: state.id }, emailAfter, asked)
       for (const row of rows) {
         if ((await handle(row)) === 'stop') { stopped = true; break }
         state.emailDate = row.emailDate

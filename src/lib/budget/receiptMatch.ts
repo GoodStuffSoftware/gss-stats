@@ -2,12 +2,15 @@
 // extracted receipts and the window's bank rows and gets back proposals with scores.
 //
 // Rules in one place:
-//  - the amount is exact, in cents, against the absolute bank amount (no near matches);
+//  - the amount is exact, in cents, against the absolute bank amount; the one exception is the 'near' rule below;
 //  - bank posted_date must fall in [base - 3, base + 10] days of the receipt date (refunds: +21), where base is
 //    receipt_date, else email_date; day arithmetic is UTC day numbers, so no time zone or DST in it;
 //  - score: exact amount 50; date 0-5 days +20 (6-10 +10); family +15; unique candidate +10; card_last4 equals
 //    the account last4 +5; another equal candidate -30; split -20. Under 60 is not shown;
 //  - splits (one order over 2-3 charges, or several receipts of one order summing to one charge) are suggest-only;
+//  - near (suggest-only): a receipt with no exact and no split candidate may be offered a same-family row in its window whose
+//    amount is off by at most the larger of its tax plus shipping and 15% of its total (a per-shipment charge, a gift card or
+//    promo). Its score is held at SHOW_MIN_SCORE up to AUTO_MIN_SCORE - 1, so it is never auto-applied and never "Strong";
 //  - nothing auto-applies at launch: AUTO_APPLY_DEFAULT is false and auto-apply needs rule 'exact', a unique
 //    candidate, score >= AUTO_MIN_SCORE and a row no person has edited.
 import { addDays, daysBetween, isIsoDate } from './dates'
@@ -25,21 +28,25 @@ export const PURCHASE_WINDOW = { before: 3, after: 10 } as const
 export const REFUND_WINDOW = { before: 3, after: 21 } as const
 /** Split search is bounded to this many candidate rows. */
 export const SPLIT_CANDIDATE_LIMIT = 12
+/** Near match: the amount may differ by up to this share of the receipt total (or by its tax plus shipping, if larger). */
+export const NEAR_AMOUNT_SHARE = 0.15
 /** Most split proposals kept per receipt. */
 const MAX_SPLIT_PROPOSALS = 5
 /** Generic payment-service and platform words; no household merchant list lives in the repo. */
 export const FAMILY_WORDS: readonly string[] = ['paypal', 'venmo', 'amazon', 'apple', 'google']
+/** Generic abbreviations a bank prints for a family word ("AMZN Mktp" is Amazon); matched as a word prefix. */
+const FAMILY_ALIAS_PREFIXES: ReadonlyArray<readonly [string, string]> = [['amzn', 'amazon']]
 /** A row in one of these categories (or with none) takes a proposed category; any other is left alone. */
 export const DEFAULT_CURRENCY = 'USD'
 
 export const BROAD_CATEGORY_IDS: readonly string[] = ['other', 'shopping']
 
-const SCORE = { amount: 50, dateNear: 20, dateFar: 10, family: 15, unique: 10, last4: 5, equalOther: -30, split: -20 } as const
+const SCORE = { amount: 50, dateNear: 20, dateFar: 10, family: 15, unique: 10, last4: 5, equalOther: -30, split: -20, near: 35 } as const
 
 // ---- types --------------------------------------------------------------------------------------------------
 
 export type ReceiptKind = 'purchase' | 'refund' | 'subscription' | 'payment_sent' | 'payment_received' | 'decline' | 'other'
-export type MatchRule = 'exact' | 'split_charges' | 'split_receipts' | 'refund' | 'decline_retry'
+export type MatchRule = 'exact' | 'split_charges' | 'split_receipts' | 'refund' | 'decline_retry' | 'near'
 export type ReceiptOutcome = 'no_total' | 'unmatched' | 'suggested'
 
 export interface ReceiptItem { description: string; amountCents: Cents | null; quantity?: number | null; categoryHint: string | null }
@@ -61,6 +68,9 @@ export interface MatchReceipt {
   receiptDate: string | null
   relatedDate: string | null
   totalCents: Cents | null
+  /** Parsed tax and shipping; absent or null count as 0 in the near-match bound. */
+  taxCents?: Cents | null
+  shippingCents?: Cents | null
   charges: ReceiptCharge[]
   items: ReceiptItem[]
 }
@@ -105,7 +115,7 @@ export interface MatchProposal {
   /** True when the receipt has exactly one candidate and no other receipt competes for the row. */
   unique: boolean
   split: boolean
-  /** Only ever true when autoApply is on, rule 'exact', unique, score >= autoMinScore, row not person-edited. */
+  /** Never true for rule 'near' (see finish). Only ever true when autoApply is on, rule 'exact', unique, score >= autoMinScore, row not person-edited. */
   autoEligible: boolean
   proposedCategoryId: string | null
   /** decline_retry only: rows (bank fees on the decline's day) the decline can explain. Never written to a note. */
@@ -148,15 +158,24 @@ function tokens(s: string | null | undefined): string[] {
 const GENERIC_TOKENS = new Set(['inc', 'llc', 'ltd', 'com', 'net', 'www', 'the', 'and', 'store', 'stores', 'shop', 'payment',
   'payments', 'online', 'purchase', 'order', 'debit', 'card', 'pos', 'ach', 'web', 'pmt', 'pymt'])
 
+/** A token as its family word: an alias prefix ("amzn...") becomes its family word, anything else is itself. */
+function famWord(t: string): string {
+  for (const [prefix, word] of FAMILY_ALIAS_PREFIXES) if (t.startsWith(prefix)) return word
+  return t
+}
+
 function familyOf(parts: Array<string | null | undefined>): Set<string> {
   const out = new Set<string>()
-  for (const p of parts) for (const t of tokens(p)) if (FAMILY_WORDS.includes(t)) out.add(t)
+  for (const p of parts) for (const t of tokens(p)) { const w = famWord(t); if (FAMILY_WORDS.includes(w)) out.add(w) }
   return out
 }
 
 function receiptFamily(r: MatchReceipt): Set<string> {
   const f = familyOf([r.merchant])
   if (r.paymentVia && FAMILY_WORDS.includes(r.paymentVia)) f.add(r.paymentVia)
+  // The sender domain is a safer signal than the model's merchant: an Amazon.com order from a third-party seller is still in the Amazon family.
+  const d = (r.senderDomain ?? '').toLowerCase()
+  if (d === 'amazon.com' || d.endsWith('.amazon.com')) f.add('amazon')
   return f
 }
 
@@ -169,7 +188,7 @@ function familyMatch(r: MatchReceipt, b: MatchBankRow): boolean {
   const rf = receiptFamily(r)
   const bf = rowFamily(b)
   for (const w of rf) if (bf.has(w)) return true
-  const rt = new Set(tokens(r.merchant).filter((t) => !GENERIC_TOKENS.has(t) && !FAMILY_WORDS.includes(t)))
+  const rt = new Set(tokens(r.merchant).filter((t) => !GENERIC_TOKENS.has(t) && !FAMILY_WORDS.includes(famWord(t))))
   if (rt.size === 0) return false
   for (const t of tokens(b.merchantKey).concat(tokens(b.merchantName))) if (rt.has(t)) return true
   return false
@@ -206,9 +225,20 @@ function rowFits(r: MatchReceipt, b: MatchBankRow): boolean {
   if (isRefund(r)) return b.kind === 'refund' && b.amountCents > 0
   if (r.kind === 'payment_received') return b.amountCents > 0 && RECEIVED_ROW_KINDS.has(b.kind)
   if (b.amountCents >= 0 || !PURCHASE_ROW_KINDS.has(b.kind)) return false
-  // Venmo: a payment sent matches only a bank debit that names the rail (a balance payment has no bank row).
-  if (r.kind === 'payment_sent' && !rowFamily(b).has('venmo')) return false
+  // A payment sent matches only a bank debit that names its rail (a balance payment has no bank row): Venmo, or PayPal
+  // for a receipt that was paid through PayPal.
+  if (r.kind === 'payment_sent') {
+    const f = rowFamily(b)
+    if (!f.has('venmo') && !(paidViaPaypal(r) && f.has('paypal'))) return false
+  }
   return true
+}
+
+/** A receipt paid through PayPal: its payment_via or merchant says so, or it came from a PayPal sender domain. */
+function paidViaPaypal(r: MatchReceipt): boolean {
+  if (receiptFamily(r).has('paypal')) return true
+  const d = (r.senderDomain ?? '').toLowerCase()
+  return d === 'paypal.com' || d.endsWith('.paypal.com')
 }
 
 function windowOf(r: MatchReceipt) { return isRefund(r) ? REFUND_WINDOW : PURCHASE_WINDOW }
@@ -297,6 +327,71 @@ function exactCandidates(r: MatchReceipt, rows: readonly MatchBankRow[], taken: 
     if (off !== null) out.push({ row: b, offset: off })
   }
   return out
+}
+
+/** Letters and digits only, lower case: "Made-Up Cafe" and "madeupcafe" are the same merchant key. */
+function merchantSlug(s: string | null | undefined): string { return (s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '') }
+
+/** The row names the receipt's merchant exactly (by slug), for a merchant too short or unusual for token overlap. */
+function sameMerchant(r: MatchReceipt, b: MatchBankRow): boolean {
+  const m = merchantSlug(r.merchant)
+  return m.length >= 3 && (m === merchantSlug(b.merchantKey) || m === merchantSlug(b.merchantName))
+}
+
+/** Receipt kinds whose charge can differ from the total (tax, shipping, tip); never a refund, a payment received or a decline. */
+const NEAR_KINDS: ReadonlySet<string> = new Set(['purchase', 'subscription', 'payment_sent'])
+
+/** Near match: the bank amount may differ from the total by the larger of tax plus shipping and 15% of the total. */
+function nearBound(r: MatchReceipt, total: Cents): Cents {
+  const part = (v: unknown): number => { const c = toCents(v); return c !== null && c > 0 ? c : 0 }
+  return Math.max(part(r.taxCents) + part(r.shippingCents), Math.round(total * NEAR_AMOUNT_SHARE))
+}
+
+/**
+ * Candidates for the near rule: same direction and kind (rowFits), the receipt's family or merchant, inside the window, an
+ * amount that differs (an equal amount is an exact match, not this) by no more than nearBound, and not a row some receipt
+ * already matches exactly (`exactClaims`), a row another receipt holds as a split candidate (`splitClaims`) or an applied one
+ * (`taken`). Only purchase, subscription and payment_sent receipts get one (NEAR_KINDS).
+ */
+function nearCandidates(r: MatchReceipt, rows: readonly MatchBankRow[], taken: ReadonlySet<string>,
+  exactClaims: ReadonlyMap<string, ReadonlySet<string>>, splitClaims: ReadonlyMap<string, ReadonlySet<string>>): Cand[] {
+  const total = chargedCents(r)
+  if (total === null || r.kind === null || !NEAR_KINDS.has(r.kind)) return []
+  const bound = nearBound(r, total)
+  const out: Cand[] = []
+  for (const b of rows) {
+    if (taken.has(b.id) || (exactClaims.get(b.id)?.size ?? 0) > 0 || !rowFits(r, b)) continue
+    const splitHolders = splitClaims.get(b.id)
+    if (splitHolders && [...splitHolders].some((id) => id !== r.id)) continue
+    if (!familyMatch(r, b) && !sameMerchant(r, b)) continue
+    const bank = toCents(b.amountCents)
+    if (bank === null) continue
+    const diff = Math.abs(Math.abs(bank) - total)
+    if (diff === 0 || diff > bound) continue
+    const off = dayOffset(r, b)
+    if (off !== null) out.push({ row: b, offset: off })
+  }
+  return out
+}
+
+/**
+ * Near proposals, always below AUTO_MIN_SCORE (and never autoEligible: finish() only allows rule 'exact'), so the review list
+ * can show them at most as "Likely". `nearClaims` holds, per row, the receipts that have it as a near candidate.
+ */
+function nearProposals(r: MatchReceipt, cs: readonly Cand[], nearClaims: ReadonlyMap<string, ReadonlySet<string>>,
+  hint: string | null, opts: MatchOptions): MatchProposal[] {
+  const ceiling = Math.min(AUTO_MIN_SCORE, opts.autoMinScore ?? AUTO_MIN_SCORE) - 1
+  return cs.map((c) => {
+    const competing = cs.length > 1 || (nearClaims.get(c.row.id)?.size ?? 0) > 1
+    let base = SCORE.near + dateScore(c.offset) + SCORE.family
+    if (r.cardLast4 && r.cardLast4 === c.row.accountLast4) base += SCORE.last4
+    const raw = competing ? SHOW_MIN_SCORE + Math.max(0, Math.round((base - SCORE.near) / 4)) : base + SCORE.unique
+    return finish({
+      rule: 'near', groupKey: groupKey('n', [r.id, c.row.id]), score: Math.max(SHOW_MIN_SCORE, Math.min(ceiling, clamp(raw))),
+      parts: [{ receiptId: r.id, txnId: c.row.id, shareCents: Math.abs(c.row.amountCents), txnUpdatedAt: c.row.updatedAt }],
+      unique: !competing, split: false, proposedCategoryId: proposedCategory(hint, c.row, opts), explainsTxnIds: [],
+    }, [c.row], opts)
+  })
 }
 
 function hintFor(r: MatchReceipt, all: readonly MatchReceipt[]): string | null {
@@ -516,6 +611,38 @@ export function matchReceipts(receipts: readonly MatchReceipt[], rows: readonly 
     }
   }
 
+  // Near candidates exist only for a receipt with no exact one; rows an exact match claims are left to it.
+  // Rows that another receipt holds as a split candidate (charges or receipts) are left to the split too.
+  const splitClaims = new Map<string, Set<string>>()
+  const splitCharges = new Map<string, MatchProposal[]>()
+  const claimSplit = (rid: string, ps: readonly MatchProposal[]): void => {
+    for (const p of ps) for (const part of p.parts) {
+      const s = splitClaims.get(part.txnId) ?? new Set<string>()
+      s.add(rid)
+      splitClaims.set(part.txnId, s)
+    }
+  }
+  for (const r of receipts) {
+    if (isDecline(r) || !baseDate(r) || skip(r) || (cands.get(r.id)?.length ?? 0) > 0) continue
+    const charges = splitChargeProposals(r, rows, taken, receipts, opts)
+    splitCharges.set(r.id, charges)
+    claimSplit(r.id, charges)
+    claimSplit(r.id, splitRecv.get(r.id) ?? [])
+  }
+  const nearCands = new Map<string, Cand[]>()
+  const nearClaims = new Map<string, Set<string>>()
+  for (const r of receipts) {
+    if (isDecline(r) || !baseDate(r) || skip(r) || (cands.get(r.id)?.length ?? 0) > 0) continue
+    const ns = nearCandidates(r, rows, taken, claims, splitClaims)
+    if (ns.length === 0) continue
+    nearCands.set(r.id, ns)
+    for (const c of ns) {
+      const s = nearClaims.get(c.row.id) ?? new Set<string>()
+      s.add(r.id)
+      nearClaims.set(c.row.id, s)
+    }
+  }
+
   return receipts.map((r): ReceiptMatchResult => {
     if (chargedCents(r) === null) return { receiptId: r.id, status: 'no_total', proposals: [], winner: null }
     if (!baseDate(r) || skip(r)) return { receiptId: r.id, status: 'unmatched', proposals: [], winner: null }
@@ -540,14 +667,19 @@ export function matchReceipts(receipts: readonly MatchReceipt[], rows: readonly 
       }
       // Splits are tried only when no single row carries the amount.
       if (cs.length === 0) {
-        proposals.push(...splitChargeProposals(r, rows, taken, receipts, opts).slice(0, MAX_SPLIT_PROPOSALS))
-        proposals.push(...(splitRecv.get(r.id) ?? []))
+        const charges = splitCharges.get(r.id) ?? []
+        const recv = splitRecv.get(r.id) ?? []
+        proposals.push(...charges.slice(0, MAX_SPLIT_PROPOSALS), ...recv)
+        // The near rule is the last resort: only a receipt with no exact and no split candidate gets one.
+        if (charges.length === 0 && recv.length === 0) {
+          proposals.push(...sortProposals(nearProposals(r, nearCands.get(r.id) ?? [], nearClaims, hint, opts)).slice(0, MAX_SPLIT_PROPOSALS))
+        }
       }
     }
 
     const shown = sortProposals(proposals.filter((p) => p.score >= SHOW_MIN_SCORE))
     if (shown.length === 0) return { receiptId: r.id, status: 'unmatched', proposals: [], winner: null }
-    const only = shown.length === 1 && shown[0].unique && !shown[0].split && shown[0].rule !== 'decline_retry'
+    const only = shown.length === 1 && shown[0].unique && !shown[0].split && shown[0].rule !== 'decline_retry' && shown[0].rule !== 'near'
     return { receiptId: r.id, status: 'suggested', proposals: shown, winner: only ? shown[0] : null }
   })
 }

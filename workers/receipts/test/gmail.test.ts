@@ -5,6 +5,7 @@ import {
   buildReceiptQuery,
   createGmailClient,
   groupQueries,
+  PLATFORM_SENDERS,
   type GmailClient,
 } from '../src/gmail'
 
@@ -231,17 +232,33 @@ describe('buildReceiptQuery', () => {
     { kind: 'exclude_from', value: 'news@shop.example.com' },
   ])
 
-  it('builds after, senders, subjects, exclusions and folder filters', () => {
+  const PLATFORM = PLATFORM_SENDERS.map((v) => `from:${v}`).join(' ')
+
+  it('builds after, platform senders, table senders, subjects, exclusions and folder filters', () => {
     expect(buildReceiptQuery(q, 1763000000.9)).toBe(
-      'after:1763000000 ({from:orders@shop.example.com from:@pay.example.com} OR subject:("receipt" OR "order confirmation")) ' +
+      `after:1763000000 ({${PLATFORM} from:orders@shop.example.com from:@pay.example.com} OR subject:("receipt" OR "order confirmation")) ` +
         '-{from:news@shop.example.com} -in:spam -in:trash -in:drafts',
     )
   })
 
-  it('works with subjects only, and refuses an empty matcher set', () => {
+  it('always searches the platform senders (Amazon order/shipment/digital, PayPal), and only those transactional addresses', () => {
+    expect(PLATFORM_SENDERS).toEqual([
+      'auto-confirm@amazon.com', 'order-update@amazon.com', 'digital-no-reply@amazon.com', 'service@paypal.com',
+    ])
+    const s = buildReceiptQuery({ from: [], subject: [], excludeFrom: [] }, 100)
+    expect(s).toBe(`after:100 {${PLATFORM}} -in:spam -in:trash -in:drafts`)
+    expect(s).not.toMatch(/marketing|promo|newsletter/)
+  })
+
+  it('does not repeat a table sender that is already a platform sender, and bounds a slice with before', () => {
+    const s = buildReceiptQuery({ from: ['auto-confirm@amazon.com'], subject: ['receipt'], excludeFrom: [] }, 100, 200)
+    expect(s.match(/from:auto-confirm@amazon\.com/g)).toHaveLength(1)
+    expect(s).toContain('before:200')
+  })
+
+  it('works with subjects only', () => {
     const s = buildReceiptQuery({ from: [], subject: ['receipt'], excludeFrom: [] }, 100)
-    expect(s).toBe('after:100 subject:("receipt") -in:spam -in:trash -in:drafts')
-    expect(() => buildReceiptQuery({ from: [], subject: [], excludeFrom: [] }, 100)).toThrow(GmailError)
+    expect(s).toBe(`after:100 ({${PLATFORM}} OR subject:("receipt")) -in:spam -in:trash -in:drafts`)
   })
 
   it('drops values that could change the query structure', () => {
@@ -249,7 +266,7 @@ describe('buildReceiptQuery', () => {
       { from: ['a@example.com) OR (in:anywhere', 'ok@example.com', 'x y'], subject: ['bad" OR "x', 'fine', '{evil}', '(x)'], excludeFrom: ['z@example.com }'] },
       100,
     )
-    expect(s).toBe('after:100 ({from:ok@example.com} OR subject:("fine")) -in:spam -in:trash -in:drafts')
+    expect(s).toBe(`after:100 ({${PLATFORM} from:ok@example.com} OR subject:("fine")) -in:spam -in:trash -in:drafts`)
   })
 
   it('rejects a missing or non-positive lower bound', () => {

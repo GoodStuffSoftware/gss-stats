@@ -6,6 +6,23 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.94.0] — 2026-12-02
+
+### Added
+- **Receipts get "close" suggestions** — a receipt with no exact bank match can now be offered a row from the same store whose amount is a little off (tax, shipping, a gift card or promo), shown as Likely with how far off it is; never applied automatically.
+- **"Close" suggestions are for purchases only** — a near-amount bank row is suggested only for purchases, subscriptions and payments sent, never for refunds, payments received or declines, and never a row another receipt already claims.
+- **PayPal receipts name the seller** — on a PayPal, Venmo, Apple, Google or Amazon Pay receipt the store or person paid is recorded as the merchant, not the payment service.
+- **PayPal and Amazon bank rows are matched** — a payment receipt paid through PayPal can match PayPal bank rows, and a bank row printed as AMZN counts as Amazon.
+- **Receipts read back through your older mail** — after each hourly read, a slow history pass works backward through older Gmail to the end of 2024, newest first, within a daily limit.
+- **Amazon and PayPal mail is found** — order, update, digital-order and PayPal payment mail from those senders is now picked up even without a receipt-style subject (shipment-tracking and PayPal marketing mail are left out).
+- **A message that keeps failing is skipped** — the history pass skips a message after three failed runs and moves on, and its trouble no longer marks the hourly run as failed.
+
+### Changed
+- **Receipts name the business, not the person or the seller.** A payment to an individual leaves the merchant blank, and an Amazon marketplace order stays Amazon even when a third party sold the item, so near and split matching still find it.
+- **Old receipts get a short window to match** — a receipt dated past the 75-day match window stays open for matching for 90 minutes after it is read; one with no match is then dismissed as stale, and one with a suggestion stays for you to review for 75 days.
+- **The hourly run has a time limit** — it stops cleanly between messages after 10 minutes and the next run continues.
+- **Email copies expire by the email's date** — each cleaned copy is kept 183 days from the date of the email, and older mail gets no copy.
+
 ## [0.93.2] — 2026-12-02
 
 ### Changed
