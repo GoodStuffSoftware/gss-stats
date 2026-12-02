@@ -263,8 +263,8 @@ const merchantKey = (row: Txn) => `merchant:${row.id}`
 const lightbox = ref<{ items: ReceiptView[]; index: number; returnTo: HTMLElement | null }>({ items: [], index: -1, returnTo: null })
 let tipTrigger: HTMLElement | null = null
 function openReceipt(txnId: string, returnTo: HTMLElement | null) {
-  const { items, index } = buildReceiptViews(rows.value, receiptOf, txnId)
-  if (index < 0) return
+  const { items, index } = buildReceiptViews(viewRows.value, receiptOf, txnId)
+  if (index < 0) return closeTip()
   lightbox.value = { items, index, returnTo }
   closeTip()
 }
@@ -439,14 +439,14 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
              faint "Add note" (desktop: on hover or focus; touch and phone cards: always, one small muted line); a click on it
              opens the editor. -->
         <span v-if="row.note" class="bt-note" :class="{ 'bt-note-card': cardLayout }" data-testid="row-note"><MarkdownText :text="row.note" inline /></span>
-        <!-- The receipt line is clamped like the note; a click or tap opens the tip, which shows the whole Receipt block. -->
+        <!-- The receipt line is a button: a click or tap opens the receipt viewer (the note text opens the tip with the Receipt block). -->
         <button
           v-if="receiptOf(row.id)"
           type="button"
           class="bt-receipt"
           :class="{ 'bt-receipt-card': cardLayout }"
           aria-haspopup="dialog"
-          :aria-label="`View receipt: ${receiptSummary(receiptOf(row.id)!)}`"
+          :aria-label="receiptSummary(receiptOf(row.id)!) === 'Receipt' ? 'View receipt' : `View receipt: ${receiptSummary(receiptOf(row.id)!)}`"
           data-testid="row-receipt"
           @click.stop="openReceipt(row.id, $event.currentTarget as HTMLElement)"
           @pointerdown.stop

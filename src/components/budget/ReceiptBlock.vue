@@ -142,7 +142,8 @@ const href = computed(() => gmailUrl(props.link.gmailMsgId))
 }
 /* A 44px touch target on a phone (this link is the lightbox's fallback card too). */
 @media (max-width: 599px) {
-  .rb-link {
+  .rb-link,
+  .rb-view {
     min-height: 44px;
     min-width: 44px;
   }

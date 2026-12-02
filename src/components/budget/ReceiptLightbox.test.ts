@@ -234,7 +234,7 @@ describe('ReceiptLightbox: photos', () => {
     expect(q('receipt-photo-img')).toBeNull()
     expect(text('receipt-note')).toBe('The photo is no longer stored.')
     expect(q('receipt-card')).not.toBeNull()
-    expect(q('receipt-card')!.querySelector('[data-testid="receipt-photo-btn"]')).toBeNull() // the card has no View button of its own
+    expect(q('receipt-card')!.querySelector('[data-testid="receipt-view-btn"]')).toBeNull() // the card has no View button of its own
   })
   it('an upload with no image URL: not shared when a photo exists', async () => {
     await open([view('u1', { source: 'upload', hasImage: true })])
