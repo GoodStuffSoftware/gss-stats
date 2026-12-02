@@ -33,9 +33,10 @@
 import type { Account, MerchantRule } from '../../../src/lib/budget/types'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import { classifyRow } from '../../../src/lib/budget/classifyRow'
-import { historyKeysFor, historyNamesFor } from '../../../src/lib/budget/history'
+import { emptyHistory, lookupOf } from '../../../src/lib/budget/history'
+import { storeNameKey } from '../../../src/lib/budget/merchant'
 import { pfcCategoryName, resolvePfcCategory } from '../../../src/lib/budget/plaidCategory'
-import { RULES_SQL } from '../../../src/lib/budget/historyRead'
+import { RULES_SQL, historyFromEnds } from '../../../src/lib/budget/historyRead'
 import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, readsOf, rulesOf, type QueryBudget } from './apply'
 import { log } from './log'
 import { OTHER_TICK_QUERIES } from './sync'
@@ -55,16 +56,16 @@ export const RECAT_MAX_QUERIES = 1 + 2 + 1 + 1 + RECAT_MAX_WRITES / RECAT_BATCH
 export const STMT_WINDOW = 40 // statement candidates per run
 export const STMT_ACCOUNTS_MAX = 100 // accounts read cap (LIMIT +1; more => skip the statement part)
 export const STMT_RULES_MAX = 400 // active rules read cap (LIMIT +1; more => skip)
-export const STMT_LOOKUPS_MAX = 12 // distinct history lookups (merchant keys + shown names) per run
-export const STMT_ROW_LOOKUPS_MAX = 4 // lookups one row may need; more => that row gets rules only
-export const STMT_MERCHANT_ROWS_MAX = 50 // history rows one lookup may walk; more => "too big this run"
+export const STMT_KEY_LOOKUPS_MAX = 12 // distinct merchant-key history lookups per run
+export const STMT_NAME_LOOKUPS_MAX = 12 // distinct shown-name history lookups per run
+export const STMT_EVIDENCE_ENDS = 30 // evidence entries read at each end of a lookup's index range (first and last), so 2 x this at most
 export const STMT_START: readonly [string, number] = ['9999-99-99', 0] // the cursor "before the newest"
-/** Queries one statement run makes at most: cursor, window, accounts + rules, size check, history, cursor write, batch. */
-export const STMT_MAX_QUERIES = 8
-/** Rows read per run, worst case, from the caps (index entry 1, table row 1, an empty probe 1; see ADR 0009): cursor 2; window 80 index entries + 5 per row; accounts, rules (2 per rule); size check and history, 2 index+table rows per walked row. */
+/** Queries one statement run makes at most: cursor, window, accounts + rules, evidence, cursor write, batch. */
+export const STMT_MAX_QUERIES = 7
+/** Rows read per run, worst case, from the caps (index entry 1, table row 1, an empty probe 1; see ADR 0009): cursor 2; window 80 index entries + 5 per row; accounts, rules (2 per rule); evidence: per key lookup 2 ends x (ENDS + 1) covering index entries + 1 json_each row, per name lookup twice that (the expression index may need the table row). */
 export const stmtRowsReadMax = (): number => 2 + (2 * STMT_WINDOW + 5 * STMT_WINDOW + 1) + (STMT_ACCOUNTS_MAX + 1) + 2 * (STMT_RULES_MAX + 1)
-  + (STMT_LOOKUPS_MAX * 2 * (STMT_MERCHANT_ROWS_MAX + 1) + STMT_LOOKUPS_MAX) + (STMT_LOOKUPS_MAX * 2 * STMT_MERCHANT_ROWS_MAX + 2 * STMT_LOOKUPS_MAX) + 2 + 6 * STMT_WINDOW
-export const STMT_ROWS_READ_MAX = 3888
+  + STMT_KEY_LOOKUPS_MAX * (2 * (STMT_EVIDENCE_ENDS + 1) + 1) + STMT_NAME_LOOKUPS_MAX * (4 * (STMT_EVIDENCE_ENDS + 1) + 1) + 2 + 6 * STMT_WINDOW
+export const STMT_ROWS_READ_MAX = 3684
 
 const KINDS = SPENDING_KINDS.map((k) => `'${k}'`).join(',')
 /** The review reasons a category settles. Every other reason (possible_duplicate, transfer_to_unknown_account, ...) waits for a person. */
@@ -79,6 +80,9 @@ export const RECAT_GUARD = (t: string, p: string): string => `${t}category_sourc
   AND (${t}needs_review = 0 OR ${t}review_reason IN (${REASONS}))
   AND NOT EXISTS (SELECT 1 FROM category_edits e WHERE e.txn_id = ${p})
   AND NOT EXISTS (SELECT 1 FROM receipt_matches m WHERE m.txn_id = ${p})`
+
+/** The evidence terms (history.ts: a spending row a person or a rule filed): the same text as the WHERE of idx_txn_evid_key and idx_txn_evid_name (migration 0010). */
+export const EVIDENCE = (t: string): string => `${t}category_source IN ('manual','rule') AND ${t}category_id IS NOT NULL AND ${t}kind IN (${KINDS})`
 
 /**
  * The unsettled SYNCED rows. The partial index idx_txn_recat_sync (migration 0010) holds exactly the rows the first WHERE terms select
@@ -134,12 +138,23 @@ export const STMT_WINDOW_SQL = `SELECT w.rid, t.id, t.account_id, t.posted_date,
 export const STMT_ACCOUNTS_SQL = `${SQL.accounts} LIMIT ${STMT_ACCOUNTS_MAX + 1}`
 /** The active rules for the statement part: RULES_SQL walking the partial index of active rules, capped. More than STMT_RULES_MAX rows skips the part. */
 export const STMT_RULES_SQL = `${RULES_SQL.replace('FROM merchant_rules WHERE', 'FROM merchant_rules INDEXED BY idx_rules_merchant WHERE')} LIMIT ${STMT_RULES_MAX + 1}`
-/** The size check: for each history lookup HISTORY_SQL will make (?1 keys by idx_txn_merchant, ?2 shown names by idx_txn_mname), how many rows its range holds, capped at STMT_MERCHANT_ROWS_MAX + 1. */
-export const STMT_SIZE_SQL = `SELECT 1 AS by_key, k.value AS v, (SELECT count(*) FROM (SELECT 1 FROM transactions x INDEXED BY idx_txn_merchant
-      WHERE x.merchant_key = k.value LIMIT ${STMT_MERCHANT_ROWS_MAX + 1})) AS n FROM json_each(?1) k
+/** One end of a lookup's evidence range: its first (dir '') or last (' DESC') STMT_EVIDENCE_ENDS entries, in the evidence index's column order (so no sort), as a JSON array of [rowid, category_id, category_source]. */
+const ENDS = (idx: string, match: string, dir: '' | ' DESC'): string => `(SELECT json_group_array(json_array(e.rid, e.category_id, e.category_source))
+    FROM (SELECT x.rowid AS rid, x.category_id, x.category_source FROM transactions x INDEXED BY ${idx}
+      WHERE ${match} AND ${EVIDENCE('x.')}
+      ORDER BY x.category_id${dir}, x.category_source${dir}, x.kind${dir}, x.rowid${dir} LIMIT ${STMT_EVIDENCE_ENDS}) e)`
+/**
+ * The history evidence for the statement pass: per lookup (?1 = JSON array of merchant keys, ?2 = JSON array of shown names in
+ * storeNameKey form), the first and the last STMT_EVIDENCE_ENDS entries of its range in idx_txn_evid_key / idx_txn_evid_name (migration
+ * 0010), so the read per lookup is bounded however many rows the merchant has. historyFromEnds tallies lo + hi; see ADR 0009 "Amended 0.94.0"
+ * for when that equals HISTORY_SQL's tally (a merchant with fewer than 2 x STMT_EVIDENCE_ENDS evidence rows: always; else the decision is
+ * never a category HISTORY_SQL would not give, and a split merchant may stay undecided).
+ */
+export const STMT_EVIDENCE_SQL = `SELECT 1 AS by_key, k.value AS v, ${ENDS('idx_txn_evid_key', 'x.merchant_key = k.value', '')} AS lo,
+    ${ENDS('idx_txn_evid_key', 'x.merchant_key = k.value', ' DESC')} AS hi FROM json_each(?1) k
   UNION ALL
-  SELECT 0, m.value, (SELECT count(*) FROM (SELECT 1 FROM transactions y INDEXED BY idx_txn_mname
-      WHERE lower(y.merchant_name) = m.value LIMIT ${STMT_MERCHANT_ROWS_MAX + 1})) FROM json_each(?2) m`
+  SELECT 0, m.value, ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', '')},
+    ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', ' DESC')} FROM json_each(?2) m`
 
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
@@ -147,7 +162,7 @@ const str = (v: unknown): string => String(v)
 interface Ctx { accounts: Account[]; byId: Map<string, Account>; rules: MerchantRule[]; at: number; history: import('../../../src/lib/budget/history').History | null; categories: Array<{ id: string; label: string }>; plaid: boolean }
 
 /** The guarded compare-and-set UPDATE for one candidate row, or null when the fresh classification would not change it (or is not this pass's call). */
-function planUpdate(db: D1Database, r: Row, c: Ctx, rulesOnly = false): D1PreparedStatement | null {
+function planUpdate(db: D1Database, r: Row, c: Ctx): D1PreparedStatement | null {
   const acct = c.byId.get(str(r.account_id))
   if (!acct) return null
   // An empty same-day set: the candidates are a slice of the day's rows, so a "duplicate" found among them would be an artifact of
@@ -156,8 +171,6 @@ function planUpdate(db: D1Database, r: Row, c: Ctx, rulesOnly = false): D1Prepar
     acct, c.accounts, c.rules, new Set<string>(), { history: c.history, plaidCategoryId: c.plaid ? resolvePfcCategory(pfcOf(r), c.categories) : null })
   // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
   if (k.cat.kind !== str(r.kind) || !k.cat.categoryId) return null
-  // A "too big this run" row takes a rule's category or nothing: never a keyword guess (history was not read for it).
-  if (rulesOnly && k.cat.categorySource !== 'rule') return null
   // The review follows the fresh classification: kept, with its reason, while it still raises one; cleared only when it no longer does.
   const reason = k.flags.needsReview ? k.flags.reason : null
   const stored = r.review_reason === null || r.review_reason === undefined ? null : str(r.review_reason)
@@ -255,54 +268,42 @@ export async function recategorizeStatements(db: D1Database, environment: string
   if ((ru.results ?? []).length > STMT_RULES_MAX) return skip('rules_cap', { rows_read: rowsRead })
   const accounts = accountsOf(ac.results ?? [])
   const rules = rulesOf(ru.results ?? [])
-  // 4. which rows this run takes, in window order: ineligible rows only pass; an eligible row needs its history lookups, at most
-  // STMT_ROW_LOOKUPS_MAX for itself (else it is a rules-only "big" row) and STMT_LOOKUPS_MAX distinct ones for the run (else the run stops here).
-  const keysOf = (r: Row): string[] => historyKeysFor([str(r.description)], rules)
-  const namesOf = (r: Row): string[] => historyNamesFor([str(r.description)])
-  const checkedKeys = new Set<string>()
-  const checkedNames = new Set<string>()
+  // 4. which rows this run takes, in window order: an ineligible row only passes; an eligible row is taken while the run's distinct history
+  // lookups stay within STMT_KEY_LOOKUPS_MAX keys and STMT_NAME_LOOKUPS_MAX shown names (else the run stops here). Every taken row gets the full
+  // order: rules, then history, then keywords, then Needs review, whatever the merchant's size.
+  const keys = new Set<string>()
+  const names = new Set<string>()
   const taken: Row[] = []
-  const bigRow = new Set<Row>()
   let stopped = false
   for (const r of win) {
     if (Number(r.eligible) !== 1) { taken.push(r); continue }
-    const ks = keysOf(r)
-    const ns = namesOf(r)
-    if (ks.length + ns.length > STMT_ROW_LOOKUPS_MAX) { taken.push(r); bigRow.add(r); continue }
-    const nk = ks.filter((k) => !checkedKeys.has(k)).length
-    const nn = ns.filter((n) => !checkedNames.has(n)).length
-    if (checkedKeys.size + checkedNames.size + nk + nn > STMT_LOOKUPS_MAX) { stopped = true; break }
-    ks.forEach((k) => checkedKeys.add(k))
-    ns.forEach((n) => checkedNames.add(n))
+    const text = str(r.description)
+    const m0 = text ? lookupOf(text) : null
+    const mk = m0 && !m0.aggregator ? m0 : null
+    const k = mk && mk.key !== '' ? mk.key : null
+    const n = mk ? storeNameKey(mk.name) : ''
+    if (keys.size + (k !== null && !keys.has(k) ? 1 : 0) > STMT_KEY_LOOKUPS_MAX || names.size + (n !== '' && !names.has(n) ? 1 : 0) > STMT_NAME_LOOKUPS_MAX) { stopped = true; break }
+    if (k !== null) keys.add(k)
+    if (n !== '') names.add(n)
     taken.push(r)
   }
-  // 5. the size check: one capped read of the ranges HISTORY_SQL would walk
-  const bigKeys = new Set<string>()
-  const bigNames = new Set<string>()
-  if (checkedKeys.size + checkedNames.size > 0) {
-    const s0 = await db.prepare(STMT_SIZE_SQL).bind(JSON.stringify([...checkedKeys]), JSON.stringify([...checkedNames])).all<Row>()
+  // 5. the evidence: one read, the first and last STMT_EVIDENCE_ENDS entries of each lookup's range
+  let history = emptyHistory()
+  if (keys.size + names.size > 0) {
+    const e0 = await db.prepare(STMT_EVIDENCE_SQL).bind(JSON.stringify([...keys]), JSON.stringify([...names])).all<Row>()
     budget.used += 1
-    rowsRead += readsOf(s0)
-    for (const x of s0.results ?? []) if (Number(x.n) > STMT_MERCHANT_ROWS_MAX) (Number(x.by_key) === 1 ? bigKeys : bigNames).add(str(x.v))
+    rowsRead += readsOf(e0)
+    history = historyFromEnds(e0.results ?? [])
   }
-  for (const r of taken) {
-    if (Number(r.eligible) === 1 && (keysOf(r).some((k) => bigKeys.has(k)) || namesOf(r).some((n) => bigNames.has(n)))) bigRow.add(r)
-  }
-  // 6. history for the rows that are not big (HISTORY_SQL unchanged; every one of their lookups was size-checked)
-  const small = taken.filter((r) => Number(r.eligible) === 1 && !bigRow.has(r))
-  const h = await loadHistory(db, small.map((r) => str(r.description)), rules)
-  budget.used += h.queries
-  rowsRead += h.rowsRead
-  // 7. classify as the synced pass does (no Plaid category, ever; a big row takes a rule or nothing)
-  const ctx: Ctx = { accounts, byId: new Map(accounts.map((a) => [a.id, a])), rules, at: now.getTime(), history: h.history, categories: [], plaid: false }
-  const bigCtx: Ctx = { ...ctx, history: null }
+  // 6. classify as the synced pass does (no Plaid category, ever)
+  const ctx: Ctx = { accounts, byId: new Map(accounts.map((a) => [a.id, a])), rules, at: now.getTime(), history, categories: [], plaid: false }
   const stmts: D1PreparedStatement[] = []
   for (const r of taken) {
     if (Number(r.eligible) !== 1) continue
-    const u = bigRow.has(r) ? planUpdate(db, r, bigCtx, true) : planUpdate(db, r, ctx)
+    const u = planUpdate(db, r, ctx)
     if (u) stmts.push(u)
   }
-  // 8. the cursor moves BEFORE the writes (a row that cannot be written cannot hold the walk): to the last row taken, or back to the newest when the window was short
+  // 7. the cursor moves BEFORE the writes (a row that cannot be written cannot hold the walk): to the last row taken, or back to the newest when the window was short
   const last = taken[taken.length - 1]
   const wrapped = !stopped && win.length < STMT_WINDOW
   await saveCursor(wrapped || !last ? null : [str(last.posted_date), Number(last.rid)])
@@ -312,6 +313,6 @@ export async function recategorizeStatements(db: D1Database, environment: string
     budget.used += 1
     for (const x of res) { written += x.meta?.changes ?? 0; rowsRead += readsOf(x) }
   }
-  log('recategorize_statements', { window: win.length, taken: taken.length, stopped: stopped ? 1 : 0, big_rows: bigRow.size, big_lookups: bigKeys.size + bigNames.size, planned: stmts.length, written, wrapped: wrapped ? 1 : 0, rows_read: rowsRead })
+  log('recategorize_statements', { window: win.length, taken: taken.length, stopped: stopped ? 1 : 0, key_lookups: keys.size, name_lookups: names.size, planned: stmts.length, written, wrapped: wrapped ? 1 : 0, rows_read: rowsRead })
   return written
 }

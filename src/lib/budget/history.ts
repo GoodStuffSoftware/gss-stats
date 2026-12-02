@@ -18,7 +18,7 @@
 // filter uses). The first tier that has any evidence decides, even when that evidence is ambiguous (it does not fall
 // through to a looser tier that could contradict it). A row with no visible merchant (aggregator) never uses history.
 import type { MerchantRule } from './types'
-import { merchantKey, storeNameKey } from './merchant'
+import { merchantKey, storeNameKey, type MerchantKey } from './merchant'
 import { normalizeDescription } from './normalize'
 
 export const HISTORY_MIN_ROWS = 2
@@ -89,6 +89,9 @@ export function lookupHistory(h: History | null | undefined, keys: readonly stri
   return null
 }
 
+/** The merchant identity (key, shown name, aggregator flag) of a description or Plaid merchant name: the one derivation every history lookup uses. */
+export const lookupOf = (text: string): MerchantKey => merchantKey(normalizeDescription(text).clean)
+
 /**
  * The merchant keys the history read must cover for these texts (a description, a Plaid merchant name): each text's own key, plus
  * the key of every rule whose display name is the text's shown name (a statement row filed by that rule carries the display name
@@ -104,7 +107,7 @@ export function historyKeysFor(texts: Iterable<string | null | undefined>, rules
   }
   for (const text of texts) {
     if (!text) continue
-    const mk = merchantKey(normalizeDescription(text).clean)
+    const mk = lookupOf(text)
     if (mk.aggregator) continue
     keys.add(mk.key)
     for (const k of byDisplay.get(storeNameKey(mk.name)) ?? []) keys.add(k)
@@ -121,7 +124,7 @@ export function historyNamesFor(texts: Iterable<string | null | undefined>, cap 
   const names = new Set<string>()
   for (const text of texts) {
     if (!text) continue
-    const mk = merchantKey(normalizeDescription(text).clean)
+    const mk = lookupOf(text)
     if (mk.aggregator) continue
     const n = storeNameKey(mk.name)
     if (n !== '') names.add(n)

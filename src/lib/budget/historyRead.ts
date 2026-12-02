@@ -3,7 +3,7 @@
 // the callers run the SQL. One text, so the two sources categorize a row from the same evidence in the same way.
 import type { MerchantRule, ReviewReason, TxnKind } from './types'
 import { SPENDING_KINDS } from './types'
-import { buildHistory, historyKeysFor, historyNamesFor, type History } from './history'
+import { buildHistory, emptyHistory, historyKeysFor, historyNamesFor, type History } from './history'
 import { sqlStr } from './sqlFile'
 
 type Row = Record<string, unknown>
@@ -48,6 +48,38 @@ export const historyFromRows = (rows: Row[]): History => buildHistory(rows.map((
   merchantKey: s(x.merchant_key), merchantName: s(x.merchant_name), categoryId: s(x.category_id), source: s(x.category_source), count: Number(x.n),
   viaKey: Number(x.by_key) === 1,
 })))
+
+/**
+ * STMT_EVIDENCE_SQL rows (workers/banks/src/recategorize.ts) -> History. Each row is one lookup (by_key = 1: merchant key v; else shown
+ * name v) with lo and hi, JSON arrays of [rowid, category_id, category_source]: the first and the last entries of that lookup's evidence
+ * index range. The tally is lo and hi together, deduplicated by rowid (a short range appears in both), with buildHistory's filters: only
+ * 'manual' and 'rule' rows, never an empty category. A lookup with no evidence rows gets no tally (the next tier may then decide).
+ */
+export function historyFromEnds(rows: Row[]): History {
+  const h = emptyHistory()
+  for (const x of rows) {
+    const seen = new Set<string>()
+    const tally = { total: 0, manual: 0, byCategory: new Map<string, number>() }
+    for (const col of [x.lo, x.hi]) {
+      const list = typeof col === 'string' ? (JSON.parse(col) as unknown) : []
+      if (!Array.isArray(list)) continue
+      for (const e of list as unknown[]) {
+        if (!Array.isArray(e)) continue
+        const [rid, cat, src] = e as [unknown, unknown, unknown]
+        if (seen.has(s(rid))) continue
+        seen.add(s(rid))
+        if (src !== 'manual' && src !== 'rule') continue
+        if (!cat) continue
+        tally.total += 1
+        if (src === 'manual') tally.manual += 1
+        tally.byCategory.set(s(cat), (tally.byCategory.get(s(cat)) ?? 0) + 1)
+      }
+    }
+    if (tally.total === 0 || s(x.v) === '') continue
+    ;(Number(x.by_key) === 1 ? h.byKey : h.byName).set(s(x.v), tally)
+  }
+  return h
+}
 
 /** The two JSON arrays HISTORY_SQL needs for these texts (descriptions, Plaid merchant names), or null when no text has a merchant key (no read). */
 export function historyArgs(texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): { keys: string[]; names: string[] } | null {
