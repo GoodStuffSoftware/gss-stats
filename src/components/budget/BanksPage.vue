@@ -25,6 +25,7 @@ import {
 } from '../../lib/budget/banksClient'
 import { openLink, readLink, resumeLink, takeOAuthReturn } from '../../lib/budget/plaidLink'
 import { formatCents } from '../../lib/budget/money'
+import { accountOptionLabel } from '../../lib/budget/bankAutomatch'
 import type { Account, AccountKind, BankAccountView, BankDroppedRow, BankItemView, BanksStatus } from '../../lib/budget/types'
 import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
@@ -204,7 +205,7 @@ function accountOptions(row: BankAccountView): SelectOption[] {
   const kinds = FITS[row.type] ?? []
   const own = props.accounts.filter((a) => kinds.includes(a.kind)).map((a) => ({
     value: a.id,
-    label: taken.value.has(a.id) && a.id !== row.accountId ? `${a.label} (already syncing)` : a.label,
+    label: taken.value.has(a.id) && a.id !== row.accountId ? `${accountOptionLabel(a)} (already syncing)` : accountOptionLabel(a),
     disabled: taken.value.has(a.id) && a.id !== row.accountId,
   }))
   return [{ value: '', label: 'Choose an account', disabled: true }, ...own, { value: NEW_ACCOUNT, label: 'New account' }]
@@ -220,8 +221,8 @@ const COLUMNS: EditableColumn<BankAccountView>[] = [
     editor: 'select',
     cardLine: 2,
     minWidth: 190,
-    value: (r) => r.accountId ?? choice[r.id] ?? '',
-    options: (r) => (r.sync === 'on' ? props.accounts.map((a) => ({ value: a.id, label: a.label })) : accountOptions(r)),
+    value: (r) => choice[r.id] ?? r.accountId ?? '',
+    options: (r) => (r.sync === 'on' ? props.accounts.map((a) => ({ value: a.id, label: accountOptionLabel(a) })) : accountOptions(r)),
   },
   { key: 'sync', label: 'Sync', editor: 'select', cardLine: 2, minWidth: 130, value: (r) => (r.sync === 'on' ? 'on' : 'off'), options: [{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }] },
 ]
@@ -236,6 +237,7 @@ function rowStatus(item: BankItemView): Record<string, RowStatus> {
     const s: RowStatus = {}
     if (st?.pending) s.pending = true
     if (st?.error) s.error = st.error
+    else if (a.sync === 'unmapped' && a.accountId && !choice[a.id] && item.mine) s.message = 'Matched by last 4.'
     else if (a.sync === 'on' && item.mine) {
       s.message = a.syncFrom
         ? `Bank rows from ${fmtDate(a.syncFrom)} on. Statement rows from that day on will be skipped for this account.`
@@ -256,7 +258,7 @@ async function setSync(a: BankAccountView, value: string) {
   if (rowState[a.id]?.pending) return
   const on = value === 'on'
   if (on === (a.sync === 'on')) return
-  const chosen = a.accountId ?? choice[a.id] ?? ''
+  const chosen = choice[a.id] ?? a.accountId ?? ''
   if (on && !chosen) {
     rowState[a.id] = { error: 'Choose a Budget account first.' }
     return
@@ -406,7 +408,7 @@ onMounted(async () => {
               v-else
               class="bp-select"
               :class="{ 'bp-select-card': cardLayout }"
-              :value="row.accountId ?? choice[row.id] ?? ''"
+              :value="choice[row.id] ?? row.accountId ?? ''"
               :disabled="disabled"
               :aria-label="label"
               data-testid="banks-account-select"

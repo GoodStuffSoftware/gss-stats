@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { BanksStatus } from '../../../../src/lib/budget/types'
 import { callRoute, createBudgetDb, insertTxn, json, TEST_EMAIL, type FakeBudgetDb } from '../../../_lib/testing/budgetDb'
 import { createFakeBanks, seedBankAccount, seedBankItem, seedBankTxn, seedSlot, SECRETS, type FakeBanks } from '../../../_lib/testing/banksFake'
+import { BUDGET_ACCOUNTS_SQL, CANDIDATES_SQL, TAKEN_ACCOUNTS_SQL } from '../../../_lib/bankAutomatch'
 import { ACCOUNTS_SQL, DROPPED_SQL, ITEMS_SQL, SLOTS_USED_SQL, MAX_DROPPED, onRequest } from './status'
 
 const OTHER = 'user-b@example.com'
@@ -125,11 +126,21 @@ describe('items, accounts and the dropped list', () => {
     expect(body.dropped).toEqual([])
   })
 
-  it('reads only what the page needs: four statements, none touching transactions beyond the dropped join', async () => {
+  it('reads only what the page needs: seven statements (two more when never-set-up accounts wait for a match), none touching transactions beyond the dropped join', async () => {
     world()
     db.statements.length = 0
     await get()
-    expect(db.statements).toEqual([SLOTS_USED_SQL, ITEMS_SQL, ACCOUNTS_SQL, DROPPED_SQL])
+    expect(db.statements).toEqual([SLOTS_USED_SQL, CANDIDATES_SQL, BUDGET_ACCOUNTS_SQL, TAKEN_ACCOUNTS_SQL, ITEMS_SQL, ACCOUNTS_SQL, DROPPED_SQL])
+  })
+})
+
+describe('auto-match on read', () => {
+  it('lists a never-set-up account already matched by last 4, still unmapped for sync', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, last4, sort) VALUES ('chk-m', 'Bills', 'checking', '5151', 90)`)
+    seedBankItem(db)
+    seedBankAccount(db, { mask: '5151' })
+    const body = await json<BanksStatus>(await get())
+    expect(body.items[0].accounts[0]).toMatchObject({ accountId: 'chk-m', sync: 'unmapped' })
   })
 })
 
