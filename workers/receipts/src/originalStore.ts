@@ -14,6 +14,8 @@ import { buildOriginal } from './originalHtml'
 export interface OriginalsEnv extends ImageStoreEnv {
   /** Kill switch: "1" = originals are stored and served; anything else = neither. */
   RECEIPTS_ORIGINALS?: string
+  /** Backfill size: messages examined per connection per hourly run (default 20, 0 = backfill off, at most 50). */
+  RECEIPTS_ORIGINALS_PER_RUN?: string
 }
 
 export type StoredKind = 'html' | 'text' | 'gone' | 'too_large' | 'none'
@@ -74,16 +76,16 @@ export async function getOriginal(kv: KVNamespace, connectionId: string, receipt
   return null
 }
 
-export const ORIGINAL_ROW_SQL = `SELECT connection_id, created_at, source FROM receipts WHERE id = ?1`
-export interface OriginalRow { connectionId: string | null; createdAt: string; source: string }
+export const ORIGINAL_ROW_SQL = `SELECT connection_id, created_at, source, status FROM receipts WHERE id = ?1`
+export interface OriginalRow { connectionId: string | null; createdAt: string; source: string; status: string }
 
 /** One primary-key read. */
 export async function loadOriginalRow(db: D1Database, id: string): Promise<OriginalRow | null> {
-  const r = await db.prepare(ORIGINAL_ROW_SQL).bind(id).first<{ connection_id: string | null; created_at: string; source: string }>()
-  return r ? { connectionId: r.connection_id, createdAt: r.created_at, source: r.source } : null
+  const r = await db.prepare(ORIGINAL_ROW_SQL).bind(id).first<{ connection_id: string | null; created_at: string; source: string; status: string }>()
+  return r ? { connectionId: r.connection_id, createdAt: r.created_at, source: r.source, status: r.status } : null
 }
 
-export type IngestOutcome = 'stored' | 'marker' | 'skipped' | 'nothing' | 'deferred'
+export type IngestOutcome = 'stored' | 'marker' | 'skipped' | 'nothing' | 'deferred' | 'blocked'
 
 /**
  * Build and keep the original of one just-stored email receipt. Never throws: a failure is one logged code and the receipt
@@ -91,10 +93,13 @@ export type IngestOutcome = 'stored' | 'marker' | 'skipped' | 'nothing' | 'defer
  *  - off (kill switch) or no KV bound, or under a day of retention left: 'skipped', no Gmail call
  *  - html or text: stored; too_large: a marker; nothing readable: a `none` marker ('nothing'; the route answers `not_found`, never retried)
  *  - an attachment fetch that failed for a reason that may pass (rate limit, 5xx, network, reconnect): 'deferred', nothing
- *    stored, so a later pass builds the whole original; a 404 or another 4xx drops just that image
+ *    stored, so a later pass builds the whole original; a 404 or another 4xx drops just that image. `report.deferredCode` then names it
+ *  (needs_reconnect, rate_limited, server_error or network_error) so the backfill can tell a run-wide stop from one bad message
+ *  - `canWrite` (the backfill's connection check) is asked right before each put: false means nothing is put ('blocked'), so a
+ *    disconnect during a run never leaves a copy behind
  */
 export async function ingestOriginal(
-  env: OriginalsEnv, gmail: Pick<GmailClient, 'getAttachment'>, args: { connectionId: string; receiptId: string; gmailMsgId: string; createdAtIso: string; payload: GmailPart }, nowMs: number,
+  env: OriginalsEnv, gmail: Pick<GmailClient, 'getAttachment'>, args: { connectionId: string; receiptId: string; gmailMsgId: string; createdAtIso: string; payload: GmailPart; canWrite?: () => Promise<boolean>; report?: { deferredCode?: string } }, nowMs: number,
 ): Promise<IngestOutcome> {
   try {
     const kv = env.RECEIPT_IMAGES_KV
@@ -114,9 +119,11 @@ export async function ingestOriginal(
     })
     if (transient.code) {
       log('original_deferred', {}, transient.code)
+      if (args.report) args.report.deferredCode = transient.code
       return 'deferred'
     }
     const at = new Date(nowMs).toISOString()
+    if (args.canWrite && !(await args.canWrite())) return 'blocked'
     if (!built) {
       await putOriginal(kv, args.connectionId, args.receiptId, args.createdAtIso, days, { v: 1, kind: 'none', at }, nowMs)
       return 'nothing'
@@ -127,5 +134,50 @@ export async function ingestOriginal(
   } catch {
     log('original_failed', {}, 'store_failed')
     return 'skipped'
+  }
+}
+
+// ---------- the backfill cursor and the disconnect purge (lightbox S3) ----------
+
+/** KV key of one connection's backfill cursor (`mailfill/` never matches the `mail/` copy prefix). */
+export const fillKey = (connectionId: string): string => `mailfill/${connectionId}`
+const copyPrefix = (connectionId: string): string => `mail/${connectionId}/`
+
+/** KV operations (list pages + deletes) one purge call may make: far under the per-invocation subrequest limit. */
+export const PURGE_MAX_OPS = 400
+const PURGE_PAGE = 100
+const PURGE_CHUNK = 10
+
+/**
+ * Delete every `mail/<connectionId>/*` copy and the `mailfill/<connectionId>` cursor, in pages, at most `maxOps` KV operations per
+ * call. `complete` is false when the budget ran out (or KV failed) with keys left: the hourly cron calls this again for every
+ * disconnected connection, so leftovers (and a copy a run put just before the disconnect) are cleaned on a later run. Never throws,
+ * never logs; works with the kill switch off (a disconnect always deletes).
+ */
+export async function purgeOriginals(kv: KVNamespace, connectionId: string, maxOps: number = PURGE_MAX_OPS): Promise<{ deleted: number; complete: boolean }> {
+  let ops = 0
+  let deleted = 0
+  try {
+    for (;;) {
+      if (ops >= maxOps) return { deleted, complete: false }
+      ops++
+      const page = await kv.list({ prefix: copyPrefix(connectionId), limit: PURGE_PAGE })
+      const keys = page.keys.map((k) => k.name)
+      for (let idx = 0; idx < keys.length;) {
+        const room = maxOps - ops
+        if (room <= 0) return { deleted, complete: false }
+        const chunk = keys.slice(idx, idx + Math.min(PURGE_CHUNK, room))
+        await Promise.all(chunk.map((k) => kv.delete(k)))
+        idx += chunk.length
+        ops += chunk.length
+        deleted += chunk.length
+      }
+      if (keys.length === 0 || page.list_complete) break
+    }
+    // A key a run put after the last list is caught by the next cron pass (every disconnected connection is purged hourly).
+    await kv.delete(fillKey(connectionId))
+    return { deleted, complete: true }
+  } catch {
+    return { deleted, complete: false }
   }
 }

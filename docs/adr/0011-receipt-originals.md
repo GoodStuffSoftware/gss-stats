@@ -16,7 +16,7 @@ months. Until now the receipts Worker discarded the email text once the fields w
    private KV namespace `RECEIPT_IMAGES_KV`, key `mail/<connection id>/<receipt id>` (opaque ids only). Scripts are
    removed, links are made inert, remote images are dropped (alt text stays), inline images stay. The browser shows it
    in a sandboxed frame. The copy is never sent to Anthropic.
-2. **183 days, absolute.** The KV expiration is 183 days (6 months) after the email first arrived, so a backfill never
+2. **183 days, absolute.** The KV expiration is 183 days (about 6 months) after the receipt was added, so a backfill never
    extends it. After that the lightbox shows the parsed card. Parsed fields, items and matches stay until the receipt
    is deleted. Disconnecting Gmail deletes the copies (purge of the `mail/<connection id>/` prefix).
 3. **Owner only by default.** Only the mailbox owner can view the copy. The other person keeps seeing receipt fields

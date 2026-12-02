@@ -11,7 +11,7 @@ export type GmailErrorCode =
   | 'rate_limited' // 429 or a Gmail rate-limit 403: stop this run, retry next run
   | 'server_error' // 5xx: stop this run, retry next run
   | 'network_error' // fetch threw: stop this run, retry next run
-  | 'not_found' // 404/410 on an attachment fetch only (the message or part is gone); getMessage keeps client_error
+  | 'not_found' // 404/410 on an attachment fetch (the part is gone), or on getMessage when the caller asks (`notFound: true`, the original backfill); otherwise getMessage keeps client_error
   | 'client_error' // any other 4xx (bad request, invalid_client): a config problem, not a retry
   | 'bad_response' // 2xx with a body that is not what the API documents
 
@@ -64,7 +64,7 @@ export interface GmailClient {
   /** messages.list, newest first, at most `maxPages` pages of `pageSize` ids. */
   listMessageIds(query: string, opts?: { pageSize?: number; maxPages?: number }): Promise<ListResult>
   /** messages.get with format=full. */
-  getMessage(id: string): Promise<GmailMessage>
+  getMessage(id: string, opts?: { notFound?: boolean }): Promise<GmailMessage>
   /** messages.attachments.get: the decoded bytes of one attachment part. A deleted message or part is GmailError('not_found'). */
   getAttachment(messageId: string, attachmentId: string): Promise<Uint8Array>
 }
@@ -185,9 +185,9 @@ export function createGmailClient(opts: GmailClientOptions): GmailClient {
     return { ids, more: true, skipped }
   }
 
-  async function getMessage(id: string): Promise<GmailMessage> {
+  async function getMessage(id: string, opts: { notFound?: boolean } = {}): Promise<GmailMessage> {
     if (!HEX_ID.test(id)) throw new GmailError('client_error')
-    const j = (await getJson(`${MESSAGES_URL}/${id}?format=full`)) as {
+    const j = (await getJson(`${MESSAGES_URL}/${id}?format=full`, opts.notFound === true)) as {
       id?: unknown
       internalDate?: unknown
       payload?: unknown
