@@ -761,7 +761,7 @@ describe('uploads: rematch scopes', () => {
 describe('uploads: image retention sweep', () => {
   it('deletes images older than RECEIPTS_IMAGE_KEEP_DAYS, clears image_key and keeps the row, its facts and its hash', async () => {
     const mem = memKv()
-    const old = await addUpload(mem, { at: new Date('2026-08-01T00:00:00.000Z') })
+    const old = await addUpload(mem, { at: new Date('2026-05-01T00:00:00.000Z') })
     const fresh = await addUpload(mem, { at: NOW })
     const hash = rcpt(old).image_sha256
     const r = await sweepImages(upEnv(mem, { RECEIPTS_IMAGE_KEEP_DAYS: '183' }), { now: () => NOW })
@@ -780,13 +780,13 @@ describe('uploads: image retention sweep', () => {
   })
   it('a failed delete keeps the key for the next sweep', async () => {
     const mem = memKv(true)
-    const old = await addUpload(mem, { at: new Date('2026-08-01T00:00:00.000Z') })
+    const old = await addUpload(mem, { at: new Date('2026-05-01T00:00:00.000Z') })
     expect(await sweepImages(upEnv(mem), { now: () => NOW })).toEqual({ swept: 0, code: 'sweep_partial' })
     expect(rcpt(old).image_key).toBe(S.imageKeyOf(old))
   })
   it('does nothing with no store bound', async () => {
     const mem = memKv()
-    const old = await addUpload(mem, { at: new Date('2026-08-01T00:00:00.000Z') })
+    const old = await addUpload(mem, { at: new Date('2026-05-01T00:00:00.000Z') })
     expect(await sweepImages(makeEnv(), { now: () => NOW })).toEqual({ swept: 0, code: null })
     expect(rcpt(old).image_key).toBe(S.imageKeyOf(old))
   })
