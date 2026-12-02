@@ -59,11 +59,11 @@ export const handleOriginal: Handler = async (request, env) => {
   if ('res' in who) return who.res
   const id = new URL(request.url).searchParams.get('id') ?? ''
   if (!RECEIPT_ID.test(id)) return missing('not_found')
+  if (!originalsOn(env) || !env.RECEIPT_IMAGES_KV) return missing('pending') // kill switch or no store: 404 pending before any read
   const row = await loadOriginalRow(env.BUDGET_DB, id)
   if (!row || row.source !== 'email' || !row.connectionId) return missing('not_found')
   const days = keepDays(env.RECEIPTS_IMAGE_KEEP_DAYS)
   if (isExpired(row.createdAt, days, Date.now())) return missing('expired')
-  if (!originalsOn(env) || !env.RECEIPT_IMAGES_KV) return missing('pending')
   const stored = await getOriginal(env.RECEIPT_IMAGES_KV, row.connectionId, id)
   if (!stored) return missing('pending')
   if (stored.kind === 'none') return missing('not_found')

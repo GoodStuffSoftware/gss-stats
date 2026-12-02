@@ -85,7 +85,8 @@ RECEIPTS_ORIGINALS = "1" # kill switch: "1" stores a sanitized copy of each emai
 
 # Receipt photo storage: a private Workers KV namespace (R2 is not enabled on the account). Images expire by
 # TTL after RECEIPTS_IMAGE_KEEP_DAYS; only this Worker is bound to it; Pages reaches the photos through the RECEIPTS service binding (ADR 0010).
-# To use R2 instead, uncomment the bucket below and remove the KV binding (the R2 binding wins if both are bound).
+# To use R2 instead for photos, uncomment the bucket below (the R2 binding wins if both are bound). Keep the KV binding anyway:
+# the kept email originals are KV-only, and without it nothing is stored and /original answers pending.
 # [[r2_buckets]]
 # binding = "RECEIPT_IMAGES"
 # bucket_name = "gss-budget-receipt-images"

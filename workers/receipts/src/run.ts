@@ -176,7 +176,9 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       let createdAtIso = createdAt?.toISOString() ?? null
       if (createdAtIso === null) createdAtIso = (await loadOriginalRow(db, receiptId))?.createdAt ?? null
       if (createdAtIso === null) return
-      await ingestOriginal(env, gmail, { connectionId, receiptId, gmailMsgId, createdAtIso, payload }, clock().getTime())
+      const outcome = await ingestOriginal(env, gmail, { connectionId, receiptId, gmailMsgId, createdAtIso, payload }, clock().getTime())
+      // One fixed event per stored copy (no ids), so a systematic "nothing readable" shows up in the logs instead of hiding behind the marker.
+      if (outcome === 'stored' || outcome === 'marker' || outcome === 'nothing') log(`original_${outcome === 'nothing' ? 'none' : outcome}`)
     } catch {
       log('original_failed', {}, 'store_failed')
     }

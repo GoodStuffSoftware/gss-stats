@@ -999,6 +999,15 @@ describe('a run keeps the email original', () => {
     expect(JSON.parse(o.map.get(`mail/${CONN}/${id}`)!)).toMatchObject({ v: 1, kind: 'text', body: expect.stringContaining('Thanks for your order from Fake Mart'), at: NOW.toISOString() })
   })
 
+  it('logs one fixed original_stored event per stored copy, with no id', async () => {
+    const o = origKv()
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    await run(origEnv(o), makeNet({ messages: 1 }))
+    const lines = spy.mock.calls.map((c) => String(c[0]))
+    spy.mockRestore()
+    expect(lines.filter((l) => l.includes('original_'))).toEqual([JSON.stringify({ event: 'original_stored' })])
+  })
+
   it('stores nothing with the kill switch off, and the receipt is still stored', async () => {
     const o = origKv()
     await run(origEnv(o, { RECEIPTS_ORIGINALS: '0' }), makeNet({ messages: 1 }))
