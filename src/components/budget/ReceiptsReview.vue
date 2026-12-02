@@ -230,11 +230,12 @@ function removeRows(ids: Set<string>) {
 const nameOf = (r: ReceiptRow) => receiptText(r.merchant, 60) || 'A receipt'
 function itemsFor(r: ReceiptRow): ApplyItem[] {
   const pick = chosenFor(r)
-  return groupOf(r).map((m, i) => ({
+  // The server reads a missing categoryId as "use the match's own proposal", so Keep is sent as null (change nothing).
+  // The pick goes on every charge of a split: each charge is planned on its own.
+  return groupOf(r).map((m) => ({
     matchId: m.matchId,
     expectedUpdatedAt: m.txn.updatedAt,
-    // The category rides on the first charge of a split only; the rest follow it.
-    ...(pick !== KEEP && i === 0 ? { categoryId: pick } : {}),
+    categoryId: pick === KEEP ? null : pick,
   }))
 }
 
@@ -668,7 +669,7 @@ const emptyText = computed(() =>
   gap: 6px;
 }
 .rr :deep(.et-cards) .rr-act-group .rr-btn {
-  flex: 1 1 0;
+  flex: 1 1 auto;
   min-width: 0;
   padding-left: 6px;
   padding-right: 6px;
