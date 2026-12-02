@@ -18,7 +18,7 @@ import type {
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
-import { debtAprBp } from '../../src/lib/budget/loanMath'
+import { debtAprChoice, type AprSource } from '../../src/lib/budget/loanMath'
 import { isPaymentServiceKey, storeNameKey } from '../../src/lib/budget/merchant'
 import { BUDGET_DENIED } from './auth'
 import { budgetJson, type BudgetData, type BudgetEnv } from './budgetAccess'
@@ -859,14 +859,17 @@ const BANK_BALANCE_WRITER = 'sync:plaid'
 /** A debt_balances row's source: `'bank'` only for the sync's own row, otherwise typed in by a person. */
 const balanceSource = (enteredBy: unknown): 'manual' | 'bank' => (enteredBy === BANK_BALANCE_WRITER ? 'bank' : 'manual')
 
-/** Latest statement balance and latest typed balance per debt account; the newer wins (a tie: the statement). */
-export async function loadDebts(db: D1Database, person: string): Promise<DebtSlice[]> {
-  if (person !== 'all') {
-    const p = await db.prepare('SELECT id FROM people WHERE id = ?').bind(person).first()
-    if (!p) throw badRequest('person: unknown person')
-  }
+/** Throws 400 unless `person` is 'all' or a real person id. */
+export async function assertPerson(db: D1Database, person: string): Promise<void> {
+  if (person === 'all') return
+  const p = await db.prepare('SELECT id FROM people WHERE id = ?').bind(person).first()
+  if (!p) throw badRequest('person: unknown person')
+}
+
+/** The four reads behind the debts list (accounts, latest statements, latest typed balances, cosigned ids), for one `db.batch`. */
+export function debtsStatements(db: D1Database, person: string): D1PreparedStatement[] {
   const scope = `SELECT id FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL)`
-  const [accounts, statements, manual, cosigned] = await db.batch<DebtRow>([
+  return [
     db.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL) ORDER BY sort, id`).bind(person),
     db.prepare(
       `SELECT s.account_id, s.period_end, s.closing_balance_cents, s.apr_bp, s.credit_limit_cents FROM statements s
@@ -878,7 +881,12 @@ export async function loadDebts(db: D1Database, person: string): Promise<DebtSli
        WHERE b.account_id IN (${scope}) AND b.as_of = (SELECT MAX(b2.as_of) FROM debt_balances b2 WHERE b2.account_id = b.account_id)`,
     ).bind(person),
     db.prepare(`SELECT account_id FROM debt_terms WHERE cosigned = 1 AND account_id IN (${scope})`).bind(person),
-  ])
+  ]
+}
+
+/** The debt rows from `debtsStatements`' four results (in that order), each with which candidate gave its rate. */
+export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<DebtSlice & { aprSource: AprSource | null }> {
+  const [accounts, statements, manual, cosigned] = results
   const cosignedIds = new Set(cosigned.results.map((r) => str(r.account_id)))
   const stmtBy = new Map(statements.results.map((r) => [str(r.account_id), r]))
   const manualBy = new Map(manual.results.map((r) => [str(r.account_id), r]))
@@ -888,19 +896,28 @@ export async function loadDebts(db: D1Database, person: string): Promise<DebtSli
     const m = manualBy.get(a.id)
     const useManual = m !== undefined && (s === undefined || str(m.as_of) > str(s.period_end))
     const chosen = useManual ? m : s
+    const apr = debtAprChoice([
+      ...(s ? [{ asOf: str(s.period_end), source: 'statement' as const, aprBp: numOrNull(s.apr_bp) }] : []),
+      ...(m ? [{ asOf: str(m.as_of), source: balanceSource(m.entered_by), aprBp: numOrNull(m.apr_bp) }] : []),
+    ], a.aprBp)
     return {
       accountId: a.id, label: a.label, kind: a.kind, last4: a.last4, personId: a.personId,
       balanceCents: chosen ? Number(useManual ? m!.balance_cents : s!.closing_balance_cents) : null,
       asOf: chosen ? str(useManual ? m!.as_of : s!.period_end) : null,
       source: chosen ? (useManual ? balanceSource(m!.entered_by) : 'statement') : null,
-      aprBp: debtAprBp([
-        ...(s ? [{ asOf: str(s.period_end), source: 'statement' as const, aprBp: numOrNull(s.apr_bp) }] : []),
-        ...(m ? [{ asOf: str(m.as_of), source: 'manual' as const, aprBp: numOrNull(m.apr_bp) }] : []),
-      ], a.aprBp),
+      aprBp: apr.aprBp,
       creditLimitCents: numOrNull(s?.credit_limit_cents) ?? a.creditLimitCents,
       cosigned: cosignedIds.has(a.id),
+      aprSource: apr.source,
     }
   })
+}
+
+/** Latest statement balance and latest typed balance per debt account; the newer wins (a tie: the statement). */
+export async function loadDebts(db: D1Database, person: string): Promise<DebtSlice[]> {
+  await assertPerson(db, person)
+  const results = await db.batch<DebtRow>(debtsStatements(db, person))
+  return mapDebts(results).map(({ aprSource: _aprSource, ...d }) => d)
 }
 
 // ---------- loan reads (migrations/gss-budget/0002_loans.sql) -------------------------------------

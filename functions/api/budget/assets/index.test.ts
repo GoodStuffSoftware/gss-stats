@@ -1,0 +1,174 @@
+// GET /api/budget/assets on the node:sqlite D1 fake. Made-up data: "Example Brokerage", people Alex / Sam, masks 0000 / 1111.
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { AssetsResponse } from '../../../../src/lib/budget/types'
+import { FIRST_DAY_SQL, LINKED_SQL, MANUAL_LATEST_SQL } from '../../../_lib/assetsDb'
+import { callRoute, createBudgetDb, json, type FakeBudgetDb } from '../../../_lib/testing/budgetDb'
+import { seedBankAccount, seedBankItem } from '../../../_lib/testing/banksFake'
+import { onRequest } from './index'
+
+const ME = 'alex@example.com'
+const OTHER = 'sam@example.com'
+const NOW = new Date()
+const iso = (daysAgo: number) => new Date(NOW.getTime() - daysAgo * 86_400_000).toISOString()
+const day = (daysAgo: number) => iso(daysAgo).slice(0, 10)
+
+let db: FakeBudgetDb
+beforeEach(async () => {
+  db = await createBudgetDb({ seed: false })
+  db.exec(`INSERT INTO people (id, label, sort) VALUES ('alex', 'Alex', 1), ('sam', 'Sam', 2)`)
+  seedBankItem(db, { id: 'i000000000000a001', owner: ME, institutionName: 'Example Brokerage' })
+  seedBankItem(db, { id: 'i000000000000a002', owner: OTHER, institutionName: 'Example Brokerage' })
+})
+
+const get = (query: Record<string, string | undefined> = {}, email: string | null = ME) =>
+  callRoute(onRequest as never, db, '/api/budget/assets', { query, email })
+const load = async (query: Record<string, string | undefined> = {}, email: string | null = ME) => json<AssetsResponse>(await get(query, email))
+const bank = (id: string, o: { item?: string; type?: string; subtype?: string | null; cents?: number | null; asOf?: string | null; name?: string; mask?: string } = {}) => {
+  seedBankAccount(db, { id, itemId: o.item ?? 'i000000000000a001', type: o.type ?? 'depository', subtype: o.subtype === undefined ? 'checking' : o.subtype,
+    balanceCents: o.cents === undefined ? 100_000 : o.cents, name: o.name ?? 'Example Checking', mask: o.mask ?? '0000' })
+  db.sqlite.prepare('UPDATE bank_accounts SET balance_as_of = ? WHERE id = ?').run(o.asOf === undefined ? iso(0) : o.asOf, id)
+}
+const manual = (id: string, o: { type?: string; kind?: string | null; tax?: string | null; person?: string | null; cents?: number; asOf?: string; archived?: number; label?: string } = {}) => {
+  const type = o.type ?? 'property'
+  db.sqlite.prepare(`INSERT INTO manual_assets (id, label, asset_type, property_kind, tax_type, person_id, archived, created_at, created_by, updated_at, updated_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, '2026-12-01T00:00:00.000Z', 'x@example.com', '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+    .run(id, o.label ?? 'Example Home', type, o.kind === undefined ? (type === 'property' ? 'home' : null) : o.kind, o.tax === undefined ? (type === 'property' ? null : 'taxable') : o.tax,
+      o.person ?? null, o.archived ?? 0)
+  if (o.cents !== undefined) db.sqlite.prepare(`INSERT INTO manual_asset_values (asset_id, as_of, value_cents, entered_at, entered_by) VALUES (?, ?, ?, '2026-12-01T00:00:00.000Z', 'x@example.com')`).run(id, o.asOf ?? day(1), o.cents)
+}
+const M1 = 'm0000000000000001'
+const M2 = 'm0000000000000002'
+const debt = (id: string, o: { person?: string | null; kind?: string; apr?: number | null } = {}) =>
+  db.sqlite.prepare(`INSERT INTO accounts (id, label, kind, person_id, is_debt, apr_bp, sort) VALUES (?, ?, ?, ?, 1, ?, 5)`).run(id, `Debt ${id}`, o.kind ?? 'card', o.person ?? null, o.apr ?? null)
+
+describe('totals', () => {
+  it('adds only counted assets; counted = 0 leaves one out of every total', async () => {
+    bank('b000000000000c001', { cents: 100_000 })
+    bank('b000000000000c002', { type: 'investment', subtype: 'brokerage', cents: 500_000, name: 'Example Brokerage', mask: '1111' })
+    manual(M1, { cents: 30_000_000 })
+    let r = await load()
+    expect(r).toMatchObject({ assetsCents: 30_600_000, debtsCents: 0, netWorthCents: 30_600_000, cosignedCents: 0 })
+    expect(r.byTax).toEqual({ taxable: 600_000, retirement: 0, property: 30_000_000 })
+    db.exec(`INSERT INTO bank_account_assets (bank_account_id, counted, updated_at, updated_by) VALUES ('b000000000000c002', 0, '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+    r = await load()
+    expect(r.assetsCents).toBe(30_100_000)
+    expect(r.byType.map((t) => t.type)).toEqual(['cash', 'property'])
+    const left = r.assets.find((a) => a.ref.id === 'b000000000000c002')!
+    expect(left).toMatchObject({ counted: false, overridden: true, balanceCents: 500_000 }) // still listed
+  })
+
+  it('an overdraft counts negative', async () => {
+    bank('b000000000000c001', { cents: -25_000 })
+    bank('b000000000000c002', { subtype: 'savings', cents: 100_000, mask: '1111' })
+    const r = await load()
+    expect(r.assetsCents).toBe(75_000)
+    expect(r.byType).toEqual([{ type: 'cash', cents: -25_000, count: 1 }, { type: 'savings', cents: 100_000, count: 1 }])
+  })
+
+  it('subtracts debts; a cosigned debt is listed but kept out of the total', async () => {
+    bank('b000000000000c001', { cents: 1_000_000 })
+    debt('card-1'); debt('loan-1', { kind: 'loan' })
+    db.exec(`INSERT INTO debt_balances VALUES ('card-1', '${day(1)}', 200000, NULL, '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+    db.exec(`INSERT INTO debt_balances VALUES ('loan-1', '${day(1)}', 5000000, NULL, '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+    db.exec(`INSERT INTO debt_terms (account_id, cosigned, updated_at, updated_by) VALUES ('loan-1', 1, '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+    const r = await load()
+    expect(r.debts.map((d) => d.accountId).sort()).toEqual(['card-1', 'loan-1'])
+    expect(r).toMatchObject({ debtsCents: 200_000, cosignedCents: 5_000_000, netWorthCents: 800_000 })
+  })
+
+  it('firstDay is the earliest snapshot or typed value, else null', async () => {
+    expect((await load()).firstDay).toBeNull()
+    manual(M1, { cents: 100, asOf: '2026-11-15' })
+    expect((await load()).firstDay).toBe('2026-11-15')
+    bank('b000000000000c001')
+    db.exec(`INSERT INTO bank_balance_days VALUES ('b000000000000c001', '2026-11-02', 100, 'accounts', '2026-11-02T00:00:00.000Z')`)
+    expect((await load()).firstDay).toBe('2026-11-02')
+  })
+})
+
+describe('person filter', () => {
+  it("keeps the person's own rows and shared rows, for linked, manual and debts", async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, sort) VALUES ('chk-alex', 'Alex Checking', 'checking', 'alex', 1)`)
+    bank('b000000000000c001', { cents: 100_000 }) // unmapped, no asset row: shared
+    bank('b000000000000c002', { cents: 200_000, mask: '1111' })
+    db.exec(`UPDATE bank_accounts SET account_id = 'chk-alex', sync = 'on' WHERE id = 'b000000000000c002'`) // mapped: Budget account's person (Alex)
+    bank('b000000000000c003', { type: 'investment', subtype: 'brokerage', cents: 300_000 })
+    db.exec(`INSERT INTO bank_account_assets (bank_account_id, person_id, updated_at, updated_by) VALUES ('b000000000000c003', 'sam', '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+    manual(M1, { cents: 1_000_000, person: 'alex' }); manual(M2, { cents: 2_000_000, person: 'sam', label: 'Example Car', kind: 'vehicle' })
+    debt('card-a', { person: 'alex' }); debt('card-s', { person: 'sam' }); debt('card-shared')
+    const ids = async (p: string) => { const r = await load({ person: p }); return [r.assets.map((a) => a.ref.id).sort(), r.debts.map((d) => d.accountId).sort()] }
+    expect(await ids('alex')).toEqual([['b000000000000c001', 'b000000000000c002', M1], ['card-a', 'card-shared']])
+    expect(await ids('sam')).toEqual([['b000000000000c001', 'b000000000000c003', M2], ['card-s', 'card-shared']])
+    expect((await ids('all'))[0]).toHaveLength(5)
+    expect((await load({ person: 'alex' })).assets.find((a) => a.ref.id === 'b000000000000c002')!.personId).toBe('alex')
+  })
+
+  it('400 for a bad or unknown person', async () => {
+    expect((await get({ person: 'No Body!' })).status).toBe(400)
+    const res = await get({ person: 'nobody' })
+    expect(res.status).toBe(400)
+    expect((await json<{ message: string }>(res)).message.startsWith('person')).toBe(true)
+  })
+})
+
+describe('aprSource', () => {
+  it('names the candidate that won, else the account rate, else null', async () => {
+    debt('d-stmt'); debt('d-bank'); debt('d-typed'); debt('d-acct', { apr: 450 }); debt('d-none')
+    const at = '2026-12-01T00:00:00.000Z'
+    db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents, apr_bp) VALUES ('d-stmt', '2026-11-01', '${day(2)}', 100000, 2199)`)
+    db.exec(`INSERT INTO debt_balances VALUES ('d-bank', '${day(1)}', 100000, 1899, '${at}', 'sync:plaid')`)
+    db.exec(`INSERT INTO debt_balances VALUES ('d-typed', '${day(1)}', 100000, 1599, '${at}', 'x@example.com')`)
+    db.exec(`INSERT INTO debt_balances VALUES ('d-acct', '${day(1)}', 100000, NULL, '${at}', 'x@example.com')`) // newest row has no rate: the account's
+    const by = Object.fromEntries((await load()).debts.map((d) => [d.accountId, [d.aprBp, d.aprSource]]))
+    expect(by).toEqual({ 'd-stmt': [2199, 'statement'], 'd-bank': [1899, 'bank'], 'd-typed': [1599, 'typed'], 'd-acct': [450, 'account'], 'd-none': [null, null] })
+  })
+})
+
+describe('stale and canEdit', () => {
+  it('stale: a balance older than 3 days, or an Item that needs reconnecting; fresh is not', async () => {
+    bank('b000000000000c001', { asOf: iso(1) })
+    bank('b000000000000c002', { asOf: iso(5), mask: '1111' })
+    bank('b000000000000c003', { asOf: iso(0) })
+    seedBankItem(db, { id: 'i000000000000a004', owner: ME, status: 'needs_reconnect' })
+    bank('b000000000000c004', { asOf: iso(0), item: 'i000000000000a004' })
+    const r = await load()
+    const stale = Object.fromEntries(r.assets.map((a) => [a.ref.id, a.stale]))
+    expect(stale).toEqual({ b000000000000c001: false, b000000000000c002: true, b000000000000c003: false, b000000000000c004: true })
+  })
+
+  it('canEdit is true only for the Item owner; manual rows are editable by anyone; owner_email is never returned', async () => {
+    bank('b000000000000c001'); bank('b000000000000c002', { item: 'i000000000000a002', mask: '1111' }); manual(M1, { cents: 1_000_000 })
+    const edit = (r: AssetsResponse) => Object.fromEntries(r.assets.map((a) => [a.ref.id, a.canEdit]))
+    expect(edit(await load({}, ME))).toEqual({ b000000000000c001: true, b000000000000c002: false, [M1]: true })
+    const sam = await get({}, OTHER)
+    const text = await sam.text()
+    expect(text).not.toContain('example.com')
+    expect(edit(JSON.parse(text))).toEqual({ b000000000000c001: false, b000000000000c002: true, [M1]: true })
+  })
+
+  it('403 with no identity; an archived manual asset and a debt-kind or credit account are left out', async () => {
+    expect((await get({}, null)).status).toBe(403)
+    manual(M1, { cents: 100, archived: 1 })
+    bank('b000000000000c001', { type: 'credit', subtype: 'credit card' })
+    expect((await load()).assets).toEqual([])
+  })
+})
+
+describe('query plans', () => {
+  const plan = (sql: string, values: unknown[] = []) => db.explain(sql, values).join('\n')
+  it('LINKED_SQL reaches bank_accounts through its Item and the rest by primary key or index', () => {
+    const p = plan(LINKED_SQL, [ME])
+    expect(p).toMatch(/SEARCH b USING INDEX idx_bank_acct_item|SEARCH b USING/)
+    expect(p).not.toMatch(/SCAN b\b/)
+    expect(p).not.toMatch(/SCAN (a|x)\b/)
+  })
+  it('MANUAL_LATEST_SQL finds the newest value by the primary key', () => {
+    const p = plan(MANUAL_LATEST_SQL)
+    expect(p).toMatch(/SEARCH (v|v2) USING (PRIMARY KEY|INDEX sqlite_autoindex_manual_asset_values)/)
+    expect(p).not.toMatch(/SCAN (v|v2)\b/)
+  })
+  it('FIRST_DAY_SQL reads the covering day index for snapshots', () => {
+    const p = plan(FIRST_DAY_SQL)
+    expect(p).toMatch(/idx_bank_bal_day/)
+  })
+})

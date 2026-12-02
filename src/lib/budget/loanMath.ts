@@ -89,11 +89,19 @@ export interface AprCandidate { asOf: string; source: DebtSource; aprBp?: number
  * is newer than the latest statement balance; a tie goes to the statement), else the account's rate. Null when none.
  */
 export function debtAprBp(balances: AprCandidate[], accountAprBp: number | null): number | null {
+  return debtAprChoice(balances, accountAprBp).aprBp
+}
+
+/** Which candidate supplied a debt's rate: a statement, the bank's own balance row, a typed balance, or the account's manual rate. */
+export type AprSource = 'statement' | 'bank' | 'typed' | 'account'
+/** `debtAprBp`'s rule, also naming the winner. `source` is null when no rate is known. */
+export function debtAprChoice(balances: AprCandidate[], accountAprBp: number | null): { aprBp: number | null; source: AprSource | null } {
   let best: AprCandidate | null = null
   for (const b of balances) {
     if (!best || b.asOf > best.asOf || (b.asOf === best.asOf && b.source === 'statement' && best.source !== 'statement')) best = b
   }
-  return best?.aprBp ?? accountAprBp
+  if (best?.aprBp != null) return { aprBp: best.aprBp, source: best.source === 'statement' ? 'statement' : best.source === 'bank' ? 'bank' : 'typed' }
+  return accountAprBp != null ? { aprBp: accountAprBp, source: 'account' } : { aprBp: null, source: null }
 }
 
 export interface LoanPaymentInput {

@@ -40,6 +40,8 @@ const PATHS = [
   '/api/budget/transactions/similar',
   '/api/budget/transactions?from=2026-11-01&to=2026-12-31&facets=1', // the facets flag adds no way around the gate
   '/api/budget/prefs',
+  '/api/budget/assets', // Budget Assets summary: the same gate (real handler covered in assets/index.test.ts)
+  '/api/budget/assets?person=alex',
   '/api/Budget/meta',
   '/api//budget/meta',
   '/api/%62udget/meta',
