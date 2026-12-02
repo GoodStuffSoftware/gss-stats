@@ -3,8 +3,15 @@
 // give them today. It is the backfill for rows synced before the history layer existed, and it keeps working: a new rule or a new
 // hand-categorized purchase reaches the older rows on the next pass.
 //
-// Whose rows: bank_txns.role 'inserted', live, in THIS Worker's Plaid environment (so a Worker that is off for an environment never
-// writes that environment's rows), a spending kind, and either no category or a review for low_confidence or hidden_merchant.
+// Whose rows: (1) synced rows: bank_txns.role 'inserted', live, in THIS Worker's Plaid environment (so a Worker that is off for an
+// environment never writes that environment's rows), a spending kind, and either no category or a review for low_confidence or
+// hidden_merchant. (2) statement rows (statement-imports-use-past-purchases): a transaction with no bank_txns row, or a 'matched' one
+// (a statement row the bank confirmed), under the same kind and review conditions. Statement rows are included only when
+// `opts.statements` is true AND the Worker's environment is RECAT_STMT_ENV ('production'): the caller passes statementsDue(now), the
+// hourly slot (UTC minute under 10), never a pass that runs only because a sync inserted rows or a backfill filled some; and a
+// sandbox Worker pointed at the shared database never writes real statement rows. Same order for both kinds (rules, then unambiguous
+// manual/rule-filed history, then keywords, then Needs review); Plaid's category is a synced row's hint only, never a statement row's,
+// not even a 'matched' row's stored pfc_*.
 // Never: possible_duplicate, transfer_to_unknown_account or any other review reason (those wait for a person), and never a row a
 // person touched (CANDIDATES below, repeated in the UPDATE). A person's manual edit always wins: the write is compare-and-set on
 // updated_at with every guard repeated, so an edit made after the read makes the UPDATE match 0 rows.
@@ -15,12 +22,14 @@
 // the day's rows (two genuine identical purchases synced apart must not be flagged by the order they happen to be read in).
 //
 // Plaid's category (stage 2): CANDIDATES also reads the stored pfc_* of the mapping (the join it already makes, no extra read). It is
-// the hint after the rules and the history, before the keyword map; a row it categorizes is saved 'auto' (PFC_CONFIDENCE), so it is
-// never history evidence. All the guards, the compare-and-set and the caps below are unchanged by it.
+// the hint after the rules and the history, before the keyword map, for synced rows only; a row it categorizes is saved 'auto'
+// (PFC_CONFIDENCE), so it is never history evidence. All the guards, the compare-and-set and the caps below are unchanged by it.
 //
 // Cost: ONE read when there is nothing to do (the candidate read). That read is driven by the partial index idx_txn_recat
-// (migration 0007), so it reads rows in proportion to the UNSETTLED rows, not to the size of the transactions table. With candidates: accounts + rules (parallel), one history read,
-// one categories read (only when a candidate has a usable Plaid category), and one batch per RECAT_BATCH writes, at most RECAT_MAX_WRITES writes per pass (the rest wait for the next pass). RECAT_MAX_QUERIES
+// (migration 0007), so it reads rows in proportion to the UNSETTLED rows, not to the size of the transactions table; the statement
+// rows are already in that index, so including them adds the keyed bank_txns probe and the history read for their merchants, once an
+// hour. With candidates: accounts + rules (parallel), one history read,
+// one categories read (only when a synced candidate has a usable Plaid category), and one batch per RECAT_BATCH writes, at most RECAT_MAX_WRITES writes per pass (the rest wait for the next pass). RECAT_MAX_QUERIES
 // is the worst case and is pinned by a test against the tick's reserve. Idempotent: a row whose new classification equals its
 // stored one is not written, and a written row leaves the candidate set (or is re-read and left alone).
 // Stuck rows (no category from rules or history) stay candidates, so the read is bounded: at most RECAT_READ_LIMIT newest rows.
@@ -30,6 +39,11 @@ import { classifyRow } from '../../../src/lib/budget/classifyRow'
 import { pfcCategoryName, resolvePfcCategory } from '../../../src/lib/budget/plaidCategory'
 import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, rulesOf, type QueryBudget } from './apply'
 import { log } from './log'
+
+/** The one Worker environment whose statement rows the pass may write (a sandbox Worker on the shared database never does). */
+export const RECAT_STMT_ENV = 'production'
+/** The hourly slot: the cron ticks whose UTC minute is under 10. Statement rows ride this slot only (not insert- or backfill-only passes). */
+export const statementsDue = (now: Date): boolean => now.getUTCMinutes() < 10
 
 export const RECAT_READ_LIMIT = 2000
 export const RECAT_BATCH = 100
@@ -51,17 +65,20 @@ export const RECAT_GUARD = (t: string, p: string): string => `${t}category_sourc
 
 /**
  * The unsettled rows. The partial index idx_txn_recat (migration 0007) holds exactly the rows the first two WHERE terms select (same
- * kinds, same expression), so the read is proportional to them, not to the table. `INDEXED BY` + `CROSS JOIN` pin the plan:
- * transactions is the outer table, driven by that index, then one keyed lookup of bank_txns by txn_id; the environment's accounts
- * (a few rows) are read once as a list, not once per candidate. Whatever the planner statistics say. A database without the index fails
+ * kinds, same expression), so the read is proportional to them, not to the table. `INDEXED BY` + `LEFT JOIN` pin the plan
+ * (SQLite never reorders a LEFT JOIN): transactions is the outer table, driven by that index, then one keyed lookup of bank_txns by
+ * txn_id; the environment's accounts (a few rows) are read once as a list, not once per candidate. Whatever the planner statistics say.
+ * ?1 = the Worker's environment; ?2 = 1 to include statement rows (no bank_txns row, or a role other than 'inserted'), else 0. A database without the index fails
  * the read loudly (the pass is wrapped in its own try/catch: the sync is not affected).
  */
 export const CANDIDATES = `SELECT t.id, t.account_id, t.posted_date, t.amount_cents, t.description, t.kind, t.category_id, t.category_source,
-    t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at, b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version
-  FROM transactions t INDEXED BY idx_txn_recat CROSS JOIN bank_txns b ON b.txn_id = t.id
+    t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at, b.role AS bank_role,
+    b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version
+  FROM transactions t INDEXED BY idx_txn_recat LEFT JOIN bank_txns b ON b.txn_id = t.id
   WHERE t.kind IN (${KINDS}) AND (t.category_id IS NULL OR (t.needs_review = 1 AND t.review_reason IN (${REASONS})))
-    AND b.role = 'inserted' AND b.state = 'live'
-    AND b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)
+    AND ((b.role = 'inserted' AND b.state = 'live'
+          AND b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1))
+      OR (?2 = 1 AND (b.txn_id IS NULL OR b.role <> 'inserted')))
     AND ${RECAT_GUARD('t.', 't.id')}
   ORDER BY t.posted_date DESC, t.id LIMIT ${RECAT_READ_LIMIT}`
 
@@ -76,9 +93,10 @@ export const RECAT_UPDATE = `UPDATE transactions SET category_id = ?3, category_
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
 
-/** Re-categorize this Worker's candidate rows. Returns the number of rows written. */
-export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }): Promise<number> {
-  const cand = (await db.prepare(CANDIDATES).bind(environment).all<Row>()).results ?? []
+/** Re-categorize this Worker's candidate rows (and, with opts.statements in the production environment, statement rows). Returns the number of rows written. */
+export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }, opts: { statements?: boolean } = {}): Promise<number> {
+  const stmt = opts.statements === true && environment === RECAT_STMT_ENV
+  const cand = (await db.prepare(CANDIDATES).bind(environment, stmt ? 1 : 0).all<Row>()).results ?? []
   budget.used += 1
   if (cand.length === 0) return 0
   const [ac, ru] = await Promise.all([db.prepare(SQL.accounts).all<Row>(), db.prepare(SQL.rules).all<Row>()])
@@ -87,9 +105,11 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
   const h = await loadHistory(db, cand.map((r) => str(r.description)), rules)
   budget.used += 2 + h.queries
   // Plaid's category as stored on each candidate's mapping (the same join, no extra read): the hint after rules and history. The
-  // categories it resolves against are read once, and only when some candidate has a category the classifier may use.
+  // categories it resolves against are read once, and only when some SYNCED candidate has a category the classifier may use. A statement
+  // row never uses Plaid's category (even a 'matched' one's stored pfc_*), so it neither asks for nor receives the hint.
+  const synced = (r: Row): boolean => r.bank_role === 'inserted'
   let categories: Array<{ id: string; label: string }> = []
-  if (cand.some((r) => pfcCategoryName(pfcOf(r)) !== null)) {
+  if (cand.some((r) => synced(r) && pfcCategoryName(pfcOf(r)) !== null)) {
     categories = ((await db.prepare(SQL.categories).all<Row>()).results ?? []).map((x) => ({ id: str(x.id), label: str(x.label) }))
     budget.used += 1
   }
@@ -103,7 +123,7 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
     // An empty same-day set: the candidates are a slice of the day's rows, so a "duplicate" found among them would be an artifact of
     // the read order, and possible_duplicate is a reason only a person clears.
     const c = classifyRow({ description: str(r.description), amountCents: Number(r.amount_cents), postedDate: str(r.posted_date) },
-      acct, accounts, rules, new Set<string>(), { history: h.history, plaidCategoryId: resolvePfcCategory(pfcOf(r), categories) })
+      acct, accounts, rules, new Set<string>(), { history: h.history, plaidCategoryId: synced(r) ? resolvePfcCategory(pfcOf(r), categories) : null })
     // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
     if (c.cat.kind !== str(r.kind) || !c.cat.categoryId) continue
     // The review follows the fresh classification: kept, with its reason, while it still raises one; cleared only when it no longer does.
@@ -123,6 +143,6 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
     budget.used += 1
     for (const x of res) written += x.meta?.changes ?? 0
   }
-  log('recategorize', { candidates: cand.length, planned: stmts.length, written })
+  log('recategorize', { candidates: cand.length, statements: cand.filter((r) => !synced(r)).length, planned: stmts.length, written })
   return written
 }

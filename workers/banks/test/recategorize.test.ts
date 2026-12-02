@@ -7,7 +7,8 @@ import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testi
 import { merchantKey } from '../../../src/lib/budget/merchant'
 import { normalizeDescription } from '../../../src/lib/budget/normalize'
 import { OTHER_TICK_QUERIES, TICK_QUERY_BUDGET } from '../src/sync'
-import { CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_UPDATE, recategorize } from '../src/recategorize'
+import { SQL } from '../src/apply'
+import { CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, recategorize, statementsDue } from '../src/recategorize'
 
 const NOW = new Date('2026-11-27T12:30:00Z')
 const ENV = 'sandbox'
@@ -297,7 +298,7 @@ describe('what it costs', () => {
     run('BEGIN')
     for (let i = 0; i < RECAT_READ_LIMIT + 5; i++) bankRow('QUOKKA SUPPLY CO')
     run('COMMIT')
-    expect(db.all(CANDIDATES.replace('?1', `'${ENV}'`)).length).toBe(RECAT_READ_LIMIT)
+    expect(db.all(CANDIDATES.replace('?1', `'${ENV}'`).replace('?2', '0')).length).toBe(RECAT_READ_LIMIT)
   })
 
   it('a full read of distinct merchants stays one history query and runs inside the fake D1 limits', async () => {
@@ -429,5 +430,265 @@ describe('compare-and-set: a person who edits between the read and the write win
     const id = bankRow(ZEBRA, { updated_at: future })
     expect(await rec()).toBe(1)
     expect(row(id).updated_at > future).toBe(true)
+  })
+})
+
+// ---- statement rows (statement-imports-use-past-purchases, stage B) ----------------------------------------------------------------
+// A statement row is a transaction with no bank_txns row, or one whose role is not 'inserted' (a 'matched' row). The pass includes them
+// only with opts.statements AND the 'production' environment, in the hourly slot; same order and same guards as for synced rows.
+describe('statement rows', () => {
+  const PROD = 'production'
+  const BA_PROD = 'b00000000000000a3'
+  const QUOKKA = 'QUOKKA SUPPLY CO'
+  const recS = (environment = PROD, statements = true, budget = { used: 0 }) => recategorize(db.d1, environment, NOW, budget, { statements })
+  /** A statement row as the load tool wrote it: no bank_txns row, updated_by without an '@'. */
+  const stmtRow = (desc: string, over: Over = {}) => bankRow(desc, { updated_by: 'tool:build-load-sql', ...over }, { role: 'none' })
+  const matchedRow = (desc: string, over: Over = {}) => bankRow(desc, { updated_by: 'tool:build-load-sql', ...over }, { role: 'matched', account: BA_PROD })
+  const setPfc = (id: string) => run(`UPDATE bank_txns SET pfc_primary = 'FOOD_AND_DRINK', pfc_detailed = 'FOOD_AND_DRINK_GROCERIES', pfc_confidence = 'HIGH', pfc_version = 'v2' WHERE txn_id = ?`, id)
+  const snap = (ids: string[]) => ids.map((id) => row(id))
+
+  /** The synced half of the world: a production synced row (with a high Plaid category) next to the evidence. */
+  const syncedWorld = () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const syncedZebra = bankRow(ZEBRA, {}, { account: BA_PROD })
+    const syncedPfc = bankRow(QUOKKA, {}, { account: BA_PROD })
+    setPfc(syncedPfc)
+    return { syncedZebra, syncedPfc }
+  }
+  /** The statement half: written after the synced half so the ids of the synced rows do not depend on it. */
+  const statementWorld = () => {
+    const plain = stmtRow(ZEBRA)
+    const matchedHist = matchedRow(ZEBRA)
+    const matchedPfc = matchedRow('WOMBAT DEPOT')
+    setPfc(matchedPfc)
+    const manual = stmtRow(ZEBRA, { category_id: 'shopping', category_source: 'manual', needs_review: 0, review_reason: null }) // same category as the evidence: keeps it unambiguous
+    const edited = stmtRow(ZEBRA)
+    run(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, edited_at, edited_by) VALUES (?, NULL, 'dining', ?, 'user-b@example.com')`, edited, OLD)
+    const noted = stmtRow(ZEBRA, { note: 'split with a friend' })
+    const dup = stmtRow(ZEBRA, { review_reason: 'possible_duplicate' })
+    const unknownTransfer = stmtRow(ZEBRA, { review_reason: 'transfer_to_unknown_account' })
+    const touchedBy = stmtRow(ZEBRA, { updated_by: 'user-b@example.com' })
+    return { plain, matchedHist, matchedPfc, manual, edited, noted, dup, unknownTransfer, touchedBy }
+  }
+  const untouched = (w: ReturnType<typeof statementWorld>) => [w.manual, w.edited, w.noted, w.dup, w.unknownTransfer, w.touchedBy]
+
+  it('statements on, production: statement rows with unambiguous history are filed, as auto, stamped sync:recategorize, with the review cleared', async () => {
+    const s = syncedWorld()
+    const w = statementWorld()
+    const guarded = snap(untouched(w))
+    const pfcBefore = row(w.matchedPfc)
+    // synced zebra, synced quokka (Plaid), plain statement row, matched statement row with history
+    expect(await recS()).toBe(4)
+    for (const id of [w.plain, w.matchedHist, s.syncedZebra]) {
+      expect(row(id)).toMatchObject({ category_id: 'shopping', category_source: 'auto', confidence: 55, needs_review: 0, review_reason: null, updated_by: 'sync:recategorize' })
+      expect(row(id).updated_at > OLD).toBe(true)
+    }
+    // a synced row still takes Plaid's category (the stage 2 hint), and the categories were read for it
+    expect(row(s.syncedPfc)).toMatchObject({ category_id: 'groceries', category_source: 'auto', updated_by: 'sync:recategorize' })
+    // a statement row never takes Plaid's category, not even a matched row's stored pfc_*
+    expect(row(w.matchedPfc)).toEqual(pfcBefore)
+    expect(row(w.matchedPfc).category_id).toBeNull()
+    // every guarded statement row is byte-equal
+    expect(snap(untouched(w))).toEqual(guarded)
+    // nothing else moved on a written row
+    expect(row(w.plain)).toMatchObject({ kind: 'spend', kind_source: 'auto', included: 1, note: null, posted_date: '2026-11-20', description: ZEBRA })
+  })
+
+  it('is idempotent: the second run writes nothing', async () => {
+    syncedWorld(); statementWorld()
+    expect(await recS()).toBe(4)
+    const all = db.all('SELECT * FROM transactions ORDER BY id')
+    expect(await recS()).toBe(0)
+    expect(db.all('SELECT * FROM transactions ORDER BY id')).toEqual(all)
+  })
+
+  it('statements off: only synced rows are written, and their results equal the pass over a database with no statement rows (0.93.0 behaviour)', async () => {
+    const s = syncedWorld()
+    const w = statementWorld()
+    const stmtBefore = snap(Object.values(w))
+    expect(await recS(PROD, false)).toBe(2)
+    expect(snap(Object.values(w))).toEqual(stmtBefore)
+    const withStatements = snap([s.syncedZebra, s.syncedPfc])
+
+    // The same world without statement rows (same order, so the same ids), run the same way.
+    seq = 0; cents = 0
+    db = await createBudgetDb({ seed: false })
+    seedWorld()
+    const s2 = syncedWorld()
+    expect(await recS(PROD, false)).toBe(2)
+    expect([s2.syncedZebra, s2.syncedPfc]).toEqual([s.syncedZebra, s.syncedPfc])
+    expect(snap([s2.syncedZebra, s2.syncedPfc])).toEqual(withStatements)
+  })
+
+  it('opts omitted behaves as statements off', async () => {
+    syncedWorld()
+    const w = statementWorld()
+    const before = snap(Object.values(w))
+    await recategorize(db.d1, PROD, NOW)
+    expect(snap(Object.values(w))).toEqual(before)
+  })
+
+  it('a sandbox Worker never writes statement rows, even with statements on (and still files its own synced rows)', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const syncedSandbox = bankRow(ZEBRA)
+    const w = statementWorld()
+    const before = snap(Object.values(w))
+    expect(RECAT_STMT_ENV).toBe('production')
+    expect(await recS('sandbox', true)).toBe(1)
+    expect(row(syncedSandbox).category_id).toBe('shopping')
+    expect(snap(Object.values(w))).toEqual(before)
+    expect(await recS('', true)).toBe(0) // an unset environment is not production either
+    expect(snap(Object.values(w))).toEqual(before)
+  })
+
+  it('the categories read is for synced rows only: a statement row with a stored Plaid category does not cause it', async () => {
+    const m = matchedRow('WOMBAT DEPOT')
+    setPfc(m)
+    stmtRow('QUOKKA SUPPLY CO')
+    const before = db.statements.length
+    expect(await recS()).toBe(0)
+    expect(db.statements.slice(before)).not.toContain(SQL.categories)
+    // and with a synced candidate that has one, it is read once
+    const synced = bankRow('NARWHAL MART', {}, { account: BA_PROD })
+    setPfc(synced)
+    const before2 = db.statements.length
+    await recS()
+    expect(db.statements.slice(before2).filter((s) => s === SQL.categories)).toHaveLength(1)
+  })
+
+  it('a rule written later reaches a statement row, and a statement row is classified by the keyword map when nothing else speaks', async () => {
+    addRule('rule-zebra-000001', keyOf(ZEBRA).key, { category: 'fuel' })
+    const ruled = stmtRow(ZEBRA)
+    const keyword = stmtRow('MADE UP GROCERY STORE')
+    expect(await recS()).toBe(2)
+    expect(row(ruled)).toMatchObject({ category_id: 'fuel', category_source: 'rule', rule_id: 'rule-zebra-000001', needs_review: 0, updated_by: 'sync:recategorize' })
+    expect(row(keyword)).toMatchObject({ category_id: 'groceries', category_source: 'auto', updated_by: 'sync:recategorize' })
+  })
+
+  it('a statement row with no evidence stays exactly as it was', async () => {
+    const id = stmtRow(QUOKKA)
+    const before = row(id)
+    expect(await recS()).toBe(0)
+    expect(row(id)).toEqual(before)
+  })
+
+  it('keeps the review, with its reason, while the fresh classification still raises one (a rule at low confidence), and is stable', async () => {
+    addRule('rule-lowconf-0001', keyOf(ZEBRA).key, { category: 'fuel', confidence: 30 })
+    const id = stmtRow(ZEBRA)
+    expect(await recS()).toBe(1)
+    expect(row(id)).toMatchObject({ category_id: 'fuel', category_source: 'rule', confidence: 30, needs_review: 1, review_reason: 'low_confidence' })
+    expect(await recS()).toBe(0)
+  })
+
+  it('a statement row held for a person (possible duplicate) leaves its same-day twin filed and unflagged', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const flagged = stmtRow(ZEBRA, { amount_cents: -4242, review_reason: 'possible_duplicate' })
+    const twin = stmtRow(ZEBRA, { amount_cents: -4242 })
+    const before = row(flagged)
+    expect(await recS()).toBe(1)
+    expect(row(flagged)).toEqual(before)
+    expect(row(twin)).toMatchObject({ category_id: 'shopping', needs_review: 0, review_reason: null })
+  })
+
+  it('compare-and-set: a person who edits a statement row between the read and the write wins; the other rows still land', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const edited = stmtRow(ZEBRA)
+    const other = stmtRow(ZEBRA)
+    const racing = {
+      prepare: (sql: string) => db.d1.prepare(sql),
+      batch: async (stmts: any[]) => {
+        run(`UPDATE transactions SET category_id = 'dining', category_source = 'manual', needs_review = 0, review_reason = NULL, updated_by = 'user-b@example.com',
+               updated_at = '2026-11-27T12:29:00.000Z' WHERE id = ?`, edited)
+        run(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, edited_at, edited_by) VALUES (?, NULL, 'dining', '2026-11-27T12:29:00.000Z', 'user-b@example.com')`, edited)
+        return db.d1.batch(stmts)
+      },
+    } as unknown as D1Database
+    expect(await recategorize(racing, PROD, NOW, { used: 0 }, { statements: true })).toBe(1)
+    expect(row(edited)).toMatchObject({ category_id: 'dining', category_source: 'manual', updated_by: 'user-b@example.com', updated_at: '2026-11-27T12:29:00.000Z' })
+    expect(row(other)).toMatchObject({ category_id: 'shopping', category_source: 'auto', updated_by: 'sync:recategorize' })
+  })
+
+  it('a dropped synced row and a synced row of the other environment are not statement rows', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const dropped = bankRow(ZEBRA, {}, { state: 'dropped', account: BA_PROD })
+    const otherEnv = bankRow(ZEBRA, {}, { account: BA }) // a sandbox item's row, seen by a production pass
+    const before = snap([dropped, otherEnv])
+    expect(await recS()).toBe(0)
+    expect(snap([dropped, otherEnv])).toEqual(before)
+  })
+
+  it('the log line counts the statement candidates and carries no row text', async () => {
+    const lines: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' ')))
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    bankRow(ZEBRA, {}, { account: BA_PROD })
+    stmtRow(ZEBRA); stmtRow(QUOKKA)
+    await recS()
+    const line = lines.find((l) => l.includes('"recategorize"'))!
+    expect(JSON.parse(line)).toMatchObject({ event: 'recategorize', candidates: 3, statements: 2, planned: 2, written: 2 })
+    expect(line).not.toMatch(/ZEBRA|QUOKKA/i)
+  })
+
+  it('costs the same query shape as a synced pass: candidate read, accounts, rules, one history read, one batch', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    for (let i = 0; i < 3; i++) stmtRow(ZEBRA)
+    const before = db.statements.length
+    const budget = { used: 0 }
+    expect(await recS(PROD, true, budget)).toBe(3)
+    const q = queriesSince(before, [3])
+    expect(q).toBe(5)
+    expect(budget.used).toBeGreaterThanOrEqual(q)
+    expect(db.statements[before]).toBe(CANDIDATES)
+  })
+
+  it('writes at most RECAT_MAX_WRITES statement rows per pass, within RECAT_MAX_QUERIES; the rest wait for the next pass', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const total = RECAT_MAX_WRITES + 20
+    run('BEGIN')
+    for (let i = 0; i < total; i++) stmtRow(ZEBRA)
+    run('COMMIT')
+    const before = db.statements.length
+    const budget = { used: 0 }
+    expect(await recS(PROD, true, budget)).toBe(RECAT_MAX_WRITES)
+    const sizes = Array.from({ length: Math.ceil(RECAT_MAX_WRITES / RECAT_BATCH) }, () => RECAT_BATCH)
+    expect(queriesSince(before, sizes)).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
+    expect(budget.used).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
+    expect(await recS()).toBe(20)
+    expect(await recS()).toBe(0)
+  })
+
+  it('statementsDue is the hourly slot: UTC minute under 10', () => {
+    expect(statementsDue(new Date('2026-11-27T13:00:00Z'))).toBe(true)
+    expect(statementsDue(new Date('2026-11-27T13:09:59Z'))).toBe(true)
+    expect(statementsDue(new Date('2026-11-27T13:10:00Z'))).toBe(false)
+    expect(statementsDue(new Date('2026-11-27T08:30:00Z'))).toBe(false)
+  })
+})
+
+describe('the candidate read plan (statement rows included)', () => {
+  const QUOKKA = 'QUOKKA SUPPLY CO'
+  const plan = (statements: 0 | 1): string[] => (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${CANDIDATES}`) as any).all(ENV, statements).map((r: { detail: string }) => r.detail)
+  const check = (label: string): void => {
+    for (const flag of [0, 1] as const) {
+      const lines = plan(flag)
+      const text = lines.join('\n')
+      // every SCAN of transactions is the walk over the partial index (the unsettled rows only); no table scan
+      expect(lines.filter((l) => /^SCAN t\b/.test(l)), `${label}: ${text}`).toEqual(['SCAN t USING INDEX idx_txn_recat'])
+      expect(text, label).toMatch(/SEARCH b USING INDEX idx_bank_txn_txn \(txn_id=\?\)/)
+      expect(text, label).toMatch(/SEARCH m USING (COVERING )?INDEX idx_match_txn \(txn_id=\?\)/) // the guard's receipt_matches probe
+      expect(text, label).toMatch(/SEARCH e USING (COVERING )?INDEX idx_edits_txn \(txn_id=\?\)/)
+      expect(text, label).not.toMatch(/SCAN (b|m|e|transactions|bank_txns|receipt_matches)\b/)
+    }
+  }
+
+  it('uses idx_txn_recat, idx_bank_txn_txn and idx_match_txn with no unindexed SCAN t, before and after ANALYZE', () => {
+    check('empty')
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    run('BEGIN')
+    for (let i = 0; i < 400; i++) { bankRow(i % 2 ? ZEBRA : QUOKKA, {}, { role: i % 3 ? 'inserted' : 'none' }); bankRow(`SETTLED ${i}`, { category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null }) }
+    run('COMMIT')
+    check('rows, no ANALYZE')
+    ;(db.sqlite as any).exec('ANALYZE')
+    check('rows, after ANALYZE')
   })
 })

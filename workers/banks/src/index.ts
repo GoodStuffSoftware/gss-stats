@@ -7,7 +7,7 @@ import { handleLinkToken } from './linkToken'
 import { handleExchange } from './exchange'
 import { handleWebhook } from './webhook'
 import { syncTick, type QueryBudget } from './apply'
-import { recategorize } from './recategorize'
+import { recategorize, statementsDue } from './recategorize'
 import { pfcBackfillTick } from './pfcBackfill'
 import { reconnectCheck } from './reconnectCheck'
 import { handleUnlink } from './unlink'
@@ -137,9 +137,11 @@ export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}, ct
     log('scheduled_failed', {}, 'pfc_backfill')
   }
   // The re-categorize pass: after a sync that inserted rows or a backfill that filled some, and otherwise once an hour (the first tick of the hour, 1 read when idle).
-  if (inserted > 0 || backfilled > 0 || d.now().getUTCMinutes() < 10) {
+  // Statement-imported rows ride the hourly slot only (statementsDue: UTC minute under 10), never a pass that runs just because rows were inserted or filled.
+  const passAt = d.now()
+  if (inserted > 0 || backfilled > 0 || statementsDue(passAt)) {
     try {
-      await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', d.now(), budget)
+      await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget, { statements: statementsDue(passAt) })
     } catch {
       log('scheduled_failed', {}, 'recategorize')
     }
