@@ -12,7 +12,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Receipt photos** — take or choose a photo of a paper receipt on the Receipts page; it's read like an email receipt and suggested for a matching transaction. Photos are sent at higher resolution so small print stays readable.
 - **My photos tab** — every receipt photo you took, whatever its state, can be viewed and deleted from the Receipts list, and deleting asks first.
 - **Photo viewer stays open** — tapping, scrolling or pinch-zooming a receipt photo no longer closes it.
-- **Privacy policy covers receipt photos** — the public /privacy page now has a Receipt photos section: photos are re-encoded, sent to Anthropic to be read, kept privately for 90 days and deletable at any time.
+- **Privacy policy covers receipt photos** — the public /privacy page now has a Receipt photos section: photos are re-encoded, sent to Anthropic to be read, kept privately for 6 months (183 days) and deletable at any time.
 
 ## [0.88.2] — 2026-12-02
 

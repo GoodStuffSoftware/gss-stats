@@ -80,7 +80,7 @@ RECEIPTS_BACKFILL_DAYS = "14" # the dry run; raise to 90 after Mike checks the s
 RECEIPTS_AUTO_APPLY = "0" # "1" only after the precision check (plan section 12 step 8)
 RECEIPTS_AUTO_MIN_SCORE = "90"
 RECEIPTS_UPLOAD_DAILY_CAP = "20" # receipt photos per person per UTC day
-RECEIPTS_IMAGE_KEEP_DAYS = "90" # stored photos older than this are deleted by the daily sweep
+RECEIPTS_IMAGE_KEEP_DAYS = "183" # stored photos older than this are deleted by the daily sweep
 
 # Receipt photo storage: a private Workers KV namespace (R2 is not enabled on the account). Images expire by
 # TTL after RECEIPTS_IMAGE_KEEP_DAYS; only this Worker is bound to it; Pages reaches the photos through the RECEIPTS service binding (ADR 0010).
