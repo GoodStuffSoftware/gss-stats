@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.92.1] — 2026-12-02
+
 ### Added
 - **Receipt suggestions keep up with new bank rows** — the receipts service can now re-match on request instead of only once an hour, and a Gmail connection waiting to be reconnected still gets its saved receipts matched to new rows each hour (suggestions only)
 
