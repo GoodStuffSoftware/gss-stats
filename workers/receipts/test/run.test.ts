@@ -764,7 +764,7 @@ describe('uploads: image retention sweep', () => {
     const old = await addUpload(mem, { at: new Date('2026-08-01T00:00:00.000Z') })
     const fresh = await addUpload(mem, { at: NOW })
     const hash = rcpt(old).image_sha256
-    const r = await sweepImages(upEnv(mem, { RECEIPTS_IMAGE_KEEP_DAYS: '90' }), { now: () => NOW })
+    const r = await sweepImages(upEnv(mem, { RECEIPTS_IMAGE_KEEP_DAYS: '183' }), { now: () => NOW })
     expect(r).toEqual({ swept: 1, code: null })
     expect(mem.deleted).toEqual([S.imageKeyOf(old)])
     expect(mem.map.has(S.imageKeyOf(fresh))).toBe(true)
@@ -774,7 +774,7 @@ describe('uploads: image retention sweep', () => {
   it('honors a shorter keep-days setting', async () => {
     const mem = memKv()
     const mid = await addUpload(mem, { at: new Date('2026-11-01T00:00:00.000Z') })
-    expect((await sweepImages(upEnv(mem, { RECEIPTS_IMAGE_KEEP_DAYS: '90' }), { now: () => NOW })).swept).toBe(0)
+    expect((await sweepImages(upEnv(mem, { RECEIPTS_IMAGE_KEEP_DAYS: '183' }), { now: () => NOW })).swept).toBe(0)
     expect((await sweepImages(upEnv(mem, { RECEIPTS_IMAGE_KEEP_DAYS: '30' }), { now: () => NOW })).swept).toBe(1)
     expect(rcpt(mid).image_key).toBeNull()
   })

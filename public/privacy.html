@@ -60,8 +60,8 @@
 <ul>
   <li>The photo is re-encoded on your device, which strips its location and camera data, and it is stripped again on the server. Photos are resized on your device and are at most 2 MB.</li>
   <li>It is sent to Anthropic's API, which reads the merchant, date, total and items from it. We send it for this purpose only.</li>
-  <li>It is stored in private Cloudflare storage and kept for 90 days. It is never public. Only you can view it. Once the receipt is applied to a transaction, the other person on the Budget can view it too, after signing in, unless photo sharing is set to the uploader only, in which case they never can.</li>
-  <li>The photo is deleted automatically after 90 days, or sooner when you delete it in the app (Receipts, My photos tab), which also removes the receipt. After 90 days only the photo goes: the fields read from it stay with the receipt until you delete it.</li>
+  <li>It is stored in private Cloudflare storage and kept for 6 months (183 days). It is never public. Only you can view it. Once the receipt is applied to a transaction, the other person on the Budget can view it too, after signing in, unless photo sharing is set to the uploader only, in which case they never can.</li>
+  <li>The photo is deleted automatically after 6 months (183 days), or sooner when you delete it in the app (Receipts, My photos tab), which also removes the receipt. After 6 months only the photo goes: the parsed receipt details (merchant, date, total and items) and which transaction it matches stay with the transaction until you delete the receipt.</li>
   <li>The fields read from a deleted receipt can stay in the database's 30-day point-in-time backup.</li>
 </ul>
 
