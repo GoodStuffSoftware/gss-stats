@@ -8,10 +8,10 @@ import { normalizeDescription } from '../../../src/lib/budget/normalize'
 import { ROUTES, handleFetch, handleScheduled, type Env } from '../src/index'
 import { syncTick } from '../src/apply'
 import { pfcBackfillTick } from '../src/pfcBackfill'
-import { RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, recategorize, statementsDue } from '../src/recategorize'
+import { RECAT_MAX_WRITES, STMT_MAX_QUERIES, STMT_WINDOW, recategorize, recategorizeStatements, statementsDue } from '../src/recategorize'
 
 // The three steps that decide whether the pass runs are wrapped so a case can say "this tick inserted rows" or "the backfill filled some"
-// (the real ones run by default: vi.fn(actual)); the pass itself is wrapped so every case sees the options it was given.
+// (the real ones run by default: vi.fn(actual)); the two parts of the pass (synced rows, statement rows) are wrapped so every case sees what each was given.
 vi.mock('../src/apply', async (orig) => {
   const actual = await orig<typeof import('../src/apply')>()
   return { ...actual, syncTick: vi.fn(actual.syncTick) }
@@ -22,7 +22,7 @@ vi.mock('../src/pfcBackfill', async (orig) => {
 })
 vi.mock('../src/recategorize', async (orig) => {
   const actual = await orig<typeof import('../src/recategorize')>()
-  return { ...actual, recategorize: vi.fn(actual.recategorize) }
+  return { ...actual, recategorize: vi.fn(actual.recategorize), recategorizeStatements: vi.fn(actual.recategorizeStatements) }
 })
 
 const secret = (v: string) => ({ get: async () => v })
@@ -139,12 +139,12 @@ describe('scheduled', () => {
   })
 })
 
-describe('the re-categorize pass: when statement rows ride along', () => {
+describe('the re-categorize pass: when the statement part rides along', () => {
   const KEY = btoa('0123456789abcdef0123456789abcdef')
   const live = (over: Partial<Env> = {}): Env => ({ ...env, BANKS_TOKEN_KEY: secret(KEY), PLAID_CLIENT_ID: secret('client-id-test'), PLAID_SECRET: secret('secret-value-test'), ...over })
   const at = (minute: number) => () => new Date(Date.UTC(2026, 11, 2, 5, minute, 0))
   const passes = () => vi.mocked(recategorize).mock.calls
-  const optsOf = (i = 0) => passes()[i]![4]
+  const stmtPasses = () => vi.mocked(recategorizeStatements).mock.calls
   // The sync step is told what it "did"; the rest of the tick (backfill, reconnect, liabilities) runs against an empty fake and is harmless.
   const syncInserts = (n: number) => vi.mocked(syncTick).mockImplementation(async (_e, _f, _k, _n, budget) => { if (budget) budget.inserted = n; return n })
   const mocked = (fn: unknown) => fn as ReturnType<typeof vi.fn>
@@ -152,6 +152,7 @@ describe('the re-categorize pass: when statement rows ride along', () => {
   beforeEach(() => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
     mocked(recategorize).mockReset().mockResolvedValue(0)
+    mocked(recategorizeStatements).mockReset().mockResolvedValue(0)
     mocked(syncTick).mockReset().mockResolvedValue(0)
     mocked(pfcBackfillTick).mockReset().mockResolvedValue(0)
   })
@@ -161,95 +162,121 @@ describe('the re-categorize pass: when statement rows ride along', () => {
     expect(due).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   })
 
-  it('the hourly pass (minute under 10, nothing inserted) asks for statement rows', async () => {
+  it('the hourly pass (minute under 10, nothing inserted) runs the synced part and then the statement part, once each', async () => {
     for (const m of [0, 5, 9]) {
       vi.mocked(recategorize).mockClear()
+      vi.mocked(recategorizeStatements).mockClear()
       await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(m) })
       expect(passes(), `minute ${m}`).toHaveLength(1)
-      expect(optsOf()).toEqual({ statements: true })
+      expect(stmtPasses(), `minute ${m}`).toHaveLength(1)
     }
   })
 
   it('a tick outside the hourly slot with nothing inserted or filled runs no pass at all', async () => {
     for (const m of [10, 30, 59]) await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(m) })
     expect(passes()).toHaveLength(0)
+    expect(stmtPasses()).toHaveLength(0)
   })
 
-  it('a pass run only because the sync inserted rows leaves statement rows out', async () => {
+  it('a pass run only because the sync inserted rows leaves the statement part out', async () => {
     syncInserts(3)
     await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(30) })
     expect(passes()).toHaveLength(1)
-    expect(optsOf()).toEqual({ statements: false })
+    expect(stmtPasses()).toHaveLength(0)
   })
 
-  it('a pass run only because the backfill filled rows leaves statement rows out', async () => {
+  it('a pass run only because the backfill filled rows leaves the statement part out', async () => {
     mocked(pfcBackfillTick).mockResolvedValue(4)
     await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(45) })
     expect(passes()).toHaveLength(1)
-    expect(optsOf()).toEqual({ statements: false })
+    expect(stmtPasses()).toHaveLength(0)
   })
 
-  it('an insert tick inside the hourly slot is one pass, with statement rows', async () => {
+  it('an insert tick inside the hourly slot is one synced pass and one statement pass', async () => {
     syncInserts(2)
     await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(5) })
     expect(passes()).toHaveLength(1)
-    expect(optsOf()).toEqual({ statements: true })
+    expect(stmtPasses()).toHaveLength(1)
   })
 
-  it('the pass is given the Worker environment, so a sandbox Worker is the one place the environment gate (not the cadence) holds statement rows back', async () => {
+  it('the statement part is given what the synced part left of the write cap, and the same budget', async () => {
+    mocked(recategorize).mockResolvedValue(120)
+    await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(5) })
+    expect(stmtPasses()[0]![4]).toBe(RECAT_MAX_WRITES - 120)
+    expect(stmtPasses()[0]![3]).toBe(passes()[0]![3]) // one QueryBudget for the tick
+  })
+
+  it('either part failing is logged without data and does not stop the other', async () => {
+    const lines: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' ')))
+    mocked(recategorize).mockRejectedValue(new Error('no such index: idx_txn_recat_sync SELECT Zebra'))
+    await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(5) })
+    expect(stmtPasses()).toHaveLength(1) // the synced part failing does not skip the statement part
+    expect(lines).toContain(JSON.stringify({ event: 'scheduled_failed', code: 'recategorize' }))
+    mocked(recategorize).mockReset().mockResolvedValue(0)
+    mocked(recategorizeStatements).mockRejectedValue(new Error('boom Zebra'))
+    await expect(handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(5) })).resolves.toBeUndefined()
+    expect(lines).toContain(JSON.stringify({ event: 'scheduled_failed', code: 'recategorize_statements' }))
+    expect(lines.join('\n')).not.toMatch(/Zebra|idx_txn|SELECT/i)
+  })
+
+  it('both parts are given the Worker environment, so a sandbox Worker is the one place the environment gate (not the cadence) holds statement rows back', async () => {
     await handleScheduled(live({ PLAID_ENV: 'sandbox' }), { now: at(5) })
     expect(passes()[0]![1]).toBe('sandbox')
-    expect(optsOf()).toEqual({ statements: true }) // the cadence says yes; recategorize.test.ts proves the environment gate says no
+    expect(stmtPasses()[0]![1]).toBe('sandbox') // the cadence says yes; recategorize.test.ts proves the environment gate says no
   })
 })
 
 describe('a pass with 2,500 statement candidates (production, minute 5)', () => {
   let fdb: FakeBudgetDb
   const run = (sql: string, ...v: unknown[]) => void (fdb.sqlite.prepare(sql) as any).run(...v)
-  const MERCHANT = 'ZEBRA WIDGETS'
   const N = 2500
+  const PER = 25 // stuck rows per merchant: with its 2 evidence rows, under STMT_MERCHANT_ROWS_MAX
+  const merchant = (m: number) => `${String.fromCharCode(65 + Math.floor(m / 26))}${String.fromCharCode(65 + (m % 26))}Q HOWLER STORE` // a distinct merchant key per m
 
   beforeEach(async () => {
     fdb = await createBudgetDb({ seed: false })
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    vi.mocked(recategorize).mockReset().mockImplementation(((await vi.importActual<typeof import('../src/recategorize')>('../src/recategorize')).recategorize) as never)
+    const actual = await vi.importActual<typeof import('../src/recategorize')>('../src/recategorize')
+    vi.mocked(recategorize).mockReset().mockImplementation(actual.recategorize as never)
+    vi.mocked(recategorizeStatements).mockReset().mockImplementation(actual.recategorizeStatements as never)
     vi.mocked(syncTick).mockReset().mockResolvedValue(0)
     vi.mocked(pfcBackfillTick).mockReset().mockResolvedValue(0)
     run(`INSERT INTO accounts (id, label, kind) VALUES ('chk', 'Everyday Checking', 'checking')`)
     run(`INSERT INTO imports (id, source_label, created_at, created_by, rows_in) VALUES ('imp-stmt', 'Statements', '2026-11-05T00:00:00Z', 'seed@example.com', 1)`)
-    const mk = merchantKey(normalizeDescription(MERCHANT).clean)
-    const ins = (id: string, cents: number, cat: string | null, source: string, conf: number, review: number, reason: string | null, by: string) =>
+    const ins = (id: string, cents: number, desc: string, cat: string | null, source: string, conf: number, review: number, reason: string | null, by: string) => {
+      const mk = merchantKey(normalizeDescription(desc).clean)
       run(`INSERT INTO transactions (id, account_id, import_id, posted_date, amount_cents, description, merchant_key, merchant_name, kind, kind_source, category_id,
-         category_source, confidence, needs_review, review_reason, included, updated_at, updated_by)
-         VALUES (?, 'chk', 'imp-stmt', '2026-11-20', ?, ?, ?, ?, 'spend', 'auto', ?, ?, ?, ?, ?, 1, '2026-11-20T10:00:00.000Z', ?)`,
-        id, cents, MERCHANT, mk.key, mk.name, cat, source, conf, review, reason, by)
+         category_source, confidence, needs_review, review_reason, included, updated_at, updated_by, statement_end)
+         VALUES (?, 'chk', 'imp-stmt', '2026-11-20', ?, ?, ?, ?, 'spend', 'auto', ?, ?, ?, ?, ?, 1, '2026-11-20T10:00:00.000Z', ?, '2026-11-30')`,
+        id, cents, desc, mk.key, mk.name, cat, source, conf, review, reason, by)
+    }
     run('BEGIN')
-    for (let i = 0; i < 2; i++) ins(`ev-${i}`.padEnd(32, '0'), -(9000 + i), 'shopping', 'manual', 90, 0, null, 'seed@example.com')
-    for (let i = 0; i < N; i++) ins(String(i).padStart(32, '0'), -(1000 + i), null, 'none', 30, 1, 'low_confidence', 'tool:build-load-sql')
+    for (let m = 0; m < N / PER; m++) for (let i = 0; i < 2; i++) ins(`ev-${m}-${i}`.padEnd(32, '0'), -(90000 + m * 10 + i), merchant(m), 'shopping', 'manual', 90, 0, null, 'seed@example.com')
+    for (let i = 0; i < N; i++) ins(String(i).padStart(32, '0'), -(1000 + i), merchant(Math.floor(i / PER)), null, 'none', 30, 1, 'low_confidence', 'tool:build-load-sql')
     run('COMMIT')
   })
 
-  it('stays within RECAT_MAX_QUERIES and RECAT_MAX_WRITES, and the rest wait for the next pass', async () => {
+  it('reads one window of STMT_WINDOW rows an hour and writes at most that many, the rest wait for later hours', async () => {
     const e: Env = { ...env, BUDGET_DB: fdb.d1, PLAID_ENV: 'production', BANKS_TOKEN_KEY: secret(btoa('0123456789abcdef0123456789abcdef')), PLAID_CLIENT_ID: secret('c'), PLAID_SECRET: secret('s') }
     const used: number[] = []
-    const real = (await vi.importActual<typeof import('../src/recategorize')>('../src/recategorize')).recategorize
-    vi.mocked(recategorize).mockImplementation(async (db, environment, now, budget, opts) => {
+    const real = (await vi.importActual<typeof import('../src/recategorize')>('../src/recategorize')).recategorizeStatements
+    vi.mocked(recategorizeStatements).mockImplementation(async (db, environment, now, budget, writesLeft) => {
       const before = budget?.used ?? 0
-      const n = await real(db, environment, now, budget, opts)
+      const n = await real(db, environment, now, budget, writesLeft)
       used.push((budget?.used ?? 0) - before)
       return n
     })
     const stamped = () => (fdb.get<{ n: number }>(`SELECT count(*) AS n FROM transactions WHERE updated_by = 'sync:recategorize'`)!.n)
     await handleScheduled(e, { now: () => new Date('2026-12-02T05:05:00Z') })
     expect(used).toHaveLength(1)
-    expect(used[0]).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
-    expect(stamped()).toBe(RECAT_MAX_WRITES)
-    expect(RECAT_READ_LIMIT).toBeLessThan(N) // more candidates than one pass reads: the read is capped, not the table scanned
-    // the next hour continues where this one stopped, never past the cap
+    expect(used[0]).toBeLessThanOrEqual(STMT_MAX_QUERIES)
+    expect(stamped()).toBe(STMT_WINDOW) // 40 of the 2,500: one window, two merchants' blocks
+    expect(STMT_WINDOW).toBeLessThan(N) // more candidates than one run takes: the walk is capped, not the table scanned
+    // the next hour continues where this one stopped (the cursor), never past the window
     await handleScheduled(e, { now: () => new Date('2026-12-02T06:05:00Z') })
-    expect(used[1]).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
-    expect(stamped()).toBeLessThanOrEqual(2 * RECAT_MAX_WRITES)
-    expect(stamped()).toBeGreaterThan(RECAT_MAX_WRITES)
+    expect(used[1]).toBeLessThanOrEqual(STMT_MAX_QUERIES)
+    expect(stamped()).toBe(2 * STMT_WINDOW)
   })
 
   it('the same pass at minute 30 (nothing inserted) does not run, so no statement row is written', async () => {

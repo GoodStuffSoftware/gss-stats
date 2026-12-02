@@ -234,8 +234,8 @@ describe('the cron: re-categorize gate and receipts rematch', () => {
     expect((console.log as Mock).mock.calls.map((c) => String(c[0])).join('\n')).not.toContain('rematch_status')
   })
 
-  it('the re-categorize pass failing (migration 0007 not applied: no idx_txn_recat) is logged without data and breaks nothing', async () => {
-    run('DROP INDEX idx_txn_recat')
+  it('the re-categorize pass failing (migration 0010 not applied: no idx_txn_recat_sync) is logged without data and breaks nothing', async () => {
+    run('DROP INDEX idx_txn_recat_sync')
     const receipts = { fetch: vi.fn(async () => new Response('{}')) }
     queue.push(() => page([ptxn('plaid-z', { name: 'Zebra Widgets' })]))
     await expect(handleScheduled(env({ RECEIPTS: receipts }), deps(), ctx)).resolves.toBeUndefined()

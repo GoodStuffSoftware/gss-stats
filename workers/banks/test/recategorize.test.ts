@@ -8,7 +8,12 @@ import { merchantKey } from '../../../src/lib/budget/merchant'
 import { normalizeDescription } from '../../../src/lib/budget/normalize'
 import { OTHER_TICK_QUERIES, TICK_QUERY_BUDGET } from '../src/sync'
 import { SQL } from '../src/apply'
-import { CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, recategorize, statementsDue } from '../src/recategorize'
+import { HISTORY_SQL } from '../../../src/lib/budget/historyRead'
+import {
+  CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL,
+  STMT_LOOKUPS_MAX, STMT_MAX_QUERIES, STMT_MERCHANT_ROWS_MAX, STMT_RULES_MAX, STMT_RULES_SQL, STMT_ROW_LOOKUPS_MAX, STMT_ROWS_READ_MAX, STMT_SIZE_SQL, STMT_START, STMT_WINDOW,
+  STMT_WINDOW_SQL, recategorize, recategorizeStatements, statementsDue, stmtRowsReadMax,
+} from '../src/recategorize'
 
 const NOW = new Date('2026-11-27T12:30:00Z')
 const ENV = 'sandbox'
@@ -50,15 +55,15 @@ function bankRow(desc: string, over: Over = {}, bank: { role?: string; state?: s
   const id = nextId()
   const mk = keyOf(desc)
   const r = {
-    account_id: 'chk', posted_date: '2026-11-20', amount_cents: -(1000 + ++cents), kind: 'spend', kind_source: 'auto', category_id: null, category_source: 'none',
+    account_id: 'chk', posted_date: '2026-11-20', amount_cents: -(1000 + ++cents), kind: 'spend', kind_source: 'auto', category_id: null, category_source: 'none', statement_end: null,
     confidence: 30, needs_review: 1, review_reason: 'low_confidence', included: 1, note: null, updated_by: 'sync:plaid', updated_at: OLD, ...over,
   }
   run(
     `INSERT INTO transactions (id, account_id, import_id, posted_date, amount_cents, description, merchant_key, merchant_name, kind, kind_source, category_id,
-       category_source, confidence, needs_review, review_reason, included, note, updated_at, updated_by)
-     VALUES (?, ?, 'imp-bank', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       category_source, confidence, needs_review, review_reason, included, note, updated_at, updated_by, statement_end)
+     VALUES (?, ?, 'imp-bank', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id, r.account_id, r.posted_date, r.amount_cents, desc, mk.key, mk.name, r.kind, r.kind_source, r.category_id, r.category_source, r.confidence,
-    r.needs_review, r.review_reason, r.included, r.note, r.updated_at, r.updated_by)
+    r.needs_review, r.review_reason, r.included, r.note, r.updated_at, r.updated_by, r.statement_end)
   if (bank.role !== 'none') {
     run(`INSERT INTO bank_txns (plaid_txn_id, bank_account_id, txn_id, role, state, seen_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       `plaid-${id}`, bank.account ?? BA, id, bank.role ?? 'inserted', bank.state ?? 'live', OLD, OLD)
@@ -359,10 +364,12 @@ describe('guards: a touched row is left alone, by the read and by the UPDATE', (
     expect(row(control)).toMatchObject({ category_id: 'shopping', category_source: 'auto' })
   })
 
-  it('a statement row (no bank_txns row at all) is not this pass\'s', async () => {
-    const id = bankRow(ZEBRA, {}, { role: 'none' })
+  it('a statement row (statement_end set, no bank_txns row) and a row with no mapping at all are not the synced pass's', async () => {
+    const stmt = bankRow(ZEBRA, { statement_end: '2026-11-30' }, { role: 'none' })
+    const orphan = bankRow(ZEBRA, {}, { role: 'none' }) // a synced row whose mapping was deleted: 0.93.0 never touched it either
     expect(await rec()).toBe(0)
-    expect(row(id).category_id).toBeNull()
+    expect(row(stmt).category_id).toBeNull()
+    expect(row(orphan).category_id).toBeNull()
   })
 
   // The read is not the only guard: the UPDATE repeats every one, so a row that turned guarded after the read still loses.

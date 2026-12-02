@@ -11,7 +11,7 @@ import { normalizeDescription } from '../../../src/lib/budget/normalize'
 import { HISTORY_SQL, historyArgs, historyFromRows } from '../../../src/lib/budget/historyRead'
 import { planImportDetailed } from '../../../src/lib/budget/import'
 import { SQL, accountsOf, decide, rulesOf, type State } from '../src/apply'
-import { recategorize } from '../src/recategorize'
+import { recategorizeStatements } from '../src/recategorize'
 import type { BankTxn } from '../src/sync'
 
 const NOW = new Date('2026-12-02T05:05:00Z')
@@ -92,10 +92,10 @@ async function viaPass(desc: string, cents: number): Promise<Answer> {
   const id = nextId()
   run(
     `INSERT INTO transactions (id, account_id, import_id, posted_date, amount_cents, description, merchant_key, merchant_name, kind, kind_source, category_id,
-       category_source, confidence, needs_review, review_reason, included, updated_at, updated_by)
-     VALUES (?, 'chk', 'imp-new', ?, ?, ?, ?, ?, 'spend', 'auto', NULL, 'none', 30, 1, 'low_confidence', 1, ?, 'tool:build-load-sql')`,
+       category_source, confidence, needs_review, review_reason, included, updated_at, updated_by, statement_end)
+     VALUES (?, 'chk', 'imp-new', ?, ?, ?, ?, ?, 'spend', 'auto', NULL, 'none', 30, 1, 'low_confidence', 1, ?, 'tool:build-load-sql', '2026-11-30')`,
     id, POSTED, cents, desc, mk.key, mk.name, OLD)
-  await recategorize(db.d1, 'production', NOW, { used: 0 }, { statements: true })
+  await recategorizeStatements(db.d1, 'production', NOW, { used: 0 })
   const r = db.get<{ category_id: string | null; confidence: number }>('SELECT category_id, confidence FROM transactions WHERE id = ?', id)!
   return { categoryId: r.category_id, confidence: r.confidence }
 }
