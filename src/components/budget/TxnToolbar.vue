@@ -11,18 +11,25 @@
 // how many are on) always stays; its panel (the filter lists, dates, sort, "N of M" and Clear) is a pop-out, never in the row.
 // Escape or a tap outside closes a pop-out and Escape returns focus to the button that opened it.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, useSlots, watch } from 'vue'
-import type { Account, Category, Person, Txn } from '../../lib/budget/types'
+import type { Account, Category, Person, Txn, TxnFacets } from '../../lib/budget/types'
 import {
-  TXN_SORT_KEYS, SEARCH_MAX, accountChoices, anythingActive, categoryChoices, defaultTxnViewPrefs, merchantChoices, personChoices, sortChanged,
+  TXN_SORT_KEYS, SEARCH_MAX, accountChoices, anythingActive, canonMerchantPicks, categoryOptions, defaultTxnViewPrefs, merchantOptions, personChoices, sortChanged,
   type Choice, type TxnSortKey, type TxnViewPrefs,
 } from '../../lib/budget/txnView'
 import { foldLevel, type FoldLevel } from '../../lib/budget/toolbarFold'
 import { useFlyout } from '../ui/useFlyout'
 import SmartDateRange from '../ui/SmartDateRange.vue'
+import ComboBox from '../ui/ComboBox.vue'
 
 const props = defineProps<{
   modelValue: TxnViewPrefs
   rows: Txn[]
+  /** Every store and category in the table's range and drill, from the server's first page: the Merchant and Category choices.
+   *  Without it (not arrived yet, or an owner that has none) the choices come from the loaded rows. */
+  facets?: TxnFacets | null
+  /** The same choices for a narrower range (the Filters dates), read from the server for every store and category in it:
+   *  without it the choices inside the dates come from the loaded rows. */
+  loadFacets?: (from: string, to: string) => Promise<TxnFacets | null>
   categories: Category[]
   accounts: Account[]
   people: Person[]
@@ -42,9 +49,47 @@ const SORT_LABELS: Record<TxnSortKey, string> = { date: 'Date', merchant: 'Merch
 
 type ListKey = 'merchants' | 'categories' | 'accounts' | 'people'
 const ctx = computed(() => ({ categories: props.categories, accounts: props.accounts }))
+// Merchant and Category are searchable multi-selects (ui/ComboBox) over every choice in the range, not only the loaded rows.
+// With the Filters dates set, the choices are the server's for the dates (every store and category in them, small ones too), asked
+// once per effective range (the dates cut to the period) after a short pause in typing; the loaded rows inside the dates stand in
+// meanwhile. The range of the page itself (no dates, or dates that cover it) needs no request: `facets` already is that answer.
+const DATED_FACETS_DELAY = 350
+const dateRange = computed<{ from: string; to: string } | null>(() => {
+  const p = props.modelValue
+  if (!p.from && !p.to) return null
+  const lo = props.bounds?.from ?? ''
+  const hi = props.bounds?.to ?? ''
+  const from = p.from && p.from > lo ? p.from : lo || p.from
+  const to = p.to && (!hi || p.to < hi) ? p.to : hi || p.to
+  if (!from || !to || from > to) return null
+  return from === lo && to === hi ? null : { from, to }
+})
+const datedFacets = ref<TxnFacets | null>(null)
+let datedTimer: ReturnType<typeof setTimeout> | undefined
+let datedToken = 0
+watch(
+  [() => dateRange.value && `${dateRange.value.from}|${dateRange.value.to}`, () => props.facets],
+  ([key, base]) => {
+    clearTimeout(datedTimer)
+    const mine = ++datedToken
+    datedFacets.value = null
+    const r = dateRange.value
+    if (!key || !r || !base || !props.loadFacets) return
+    const load = props.loadFacets
+    datedTimer = setTimeout(async () => {
+      const got = await load(r.from, r.to)
+      if (mine === datedToken) datedFacets.value = got
+    }, DATED_FACETS_DELAY)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearTimeout(datedTimer))
+const activeFacets = computed(() => (dateRange.value ? datedFacets.value : props.facets))
+const merchantList = computed<Choice[]>(() => merchantOptions(props.rows, activeFacets.value, props.modelValue))
+const merchantPicks = computed(() => canonMerchantPicks(props.modelValue.merchants, props.rows))
+const categoryList = computed<Choice[]>(() => categoryOptions(props.rows, activeFacets.value, ctx.value, props.modelValue))
+// Account and Person stay plain checkbox lists (a few entries each).
 const lists = computed<{ key: ListKey; label: string; choices: Choice[] }[]>(() => [
-  { key: 'merchants', label: 'Merchant', choices: merchantChoices(props.rows) },
-  { key: 'categories', label: 'Category', choices: categoryChoices(props.rows, ctx.value) },
   { key: 'accounts', label: 'Account', choices: accountChoices(props.rows, ctx.value) },
   { key: 'people', label: 'Person', choices: personChoices(props.rows, ctx.value, props.people) },
 ])
@@ -266,6 +311,30 @@ onBeforeUnmount(() => {
         <button v-if="active" type="button" class="tt-clear" data-testid="txn-clear" @click="clearAll">Clear</button>
         <span v-if="partial && active" class="tt-note" aria-hidden="true">(loading the rest of the period…)</span>
       </p>
+      <div class="tt-combo">
+        <span class="tt-label" aria-hidden="true">Merchant</span>
+        <ComboBox
+          :model-value="merchantPicks"
+          :options="merchantList"
+          label="Merchant"
+          noun="merchants"
+          placeholder="Search merchants"
+          testid="txn-filter-merchants"
+          @update:model-value="set({ merchants: $event })"
+        />
+      </div>
+      <div class="tt-combo">
+        <span class="tt-label" aria-hidden="true">Category</span>
+        <ComboBox
+          :model-value="modelValue.categories"
+          :options="categoryList"
+          label="Category"
+          noun="categories"
+          placeholder="Search categories"
+          testid="txn-filter-categories"
+          @update:model-value="set({ categories: $event })"
+        />
+      </div>
       <div v-for="l in lists" :key="l.key" class="tt-dd" :class="{ on: modelValue[l.key].length > 0 }">
         <button
           type="button"
@@ -418,9 +487,15 @@ onBeforeUnmount(() => {
   align-items: flex-start; /* an open filter list grows its own cell; the buttons beside it stay at the top */
   gap: 8px;
 }
-.tt-dd {
+.tt-dd,
+.tt-combo {
   flex: 1 1 45%;
   min-width: 0;
+}
+.tt-combo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .tt-dd .tt-btn {
   display: flex;
@@ -549,6 +624,10 @@ onBeforeUnmount(() => {
   }
 }
 @media (max-width: 700px) {
+  /* Chips need room: each combo box takes the panel's full width on a phone. */
+  .tt-combo {
+    flex-basis: 100%;
+  }
   /* The row itself stays 36px; the controls inside the opened panel keep 44px targets. */
   .tt-search {
     font-size: 16px; /* 16px stops the iOS focus zoom */

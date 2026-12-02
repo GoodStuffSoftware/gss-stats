@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, Category, Txn } from './types'
 import {
-  anythingActive, applyTxnView, categoryChoices, defaultTxnViewPrefs, filterTxns, merchantChoices, parseTxnViewPrefs, sortTxns, withSameAmount, fitPrefs, txnPrefsBytes, TXN_PREFS_MAX_BYTES, type TxnViewPrefs,
+  anythingActive, applyTxnView, categoryOptions, defaultTxnViewPrefs, filterTxns, canonMerchantPicks, merchantOptions, parseTxnViewPrefs, sortTxns, withSameAmount, fitPrefs, txnPrefsBytes, TXN_PREFS_MAX_BYTES, type TxnViewPrefs,
 } from './txnView'
 
 const acct = (id: string, label: string, personId: string | null): Account =>
@@ -81,10 +81,59 @@ describe('sort', () => {
   })
 })
 
-describe('choices', () => {
-  it('lists the merchants and categories present, A to Z, one each', () => {
-    expect(merchantChoices(rows).map((c) => c.label)).toEqual(['Acme Market', 'BOBS DINER', 'Zed Cinema'])
-    expect(categoryChoices(rows, ctx)).toEqual([{ value: 'fun', label: 'Fun' }, { value: 'groceries', label: 'Groceries' }, { value: '__none__', label: 'Uncategorized' }])
+describe('merchant and category options', () => {
+  const noPicks = { from: '', to: '', merchants: [] as string[], categories: [] as string[] }
+  const facets = { merchants: [{ key: 'acme', label: 'Acme Market' }, { key: 'far', label: 'Far Away Store' }, { key: 'zed', label: 'Zed Cinema' }], categories: ['groceries', 'fun', 'rent', '__none__'] }
+  it('without facets: the loaded rows, A to Z, one each', () => {
+    expect(merchantOptions(rows, null, noPicks).map((c) => c.label)).toEqual(['Acme Market', 'BOBS DINER', 'Zed Cinema'])
+    expect(categoryOptions(rows, null, ctx, noPicks)).toEqual([{ value: 'fun', label: 'Fun' }, { value: 'groceries', label: 'Groceries' }, { value: '__none__', label: 'Uncategorized' }])
+  })
+  it('options cover the full range, not just the loaded rows', () => {
+    expect(merchantOptions(rows, facets, noPicks).map((c) => c.value)).toEqual(['acme market', 'bobs diner', 'far away store', 'zed cinema'])
+    expect(merchantOptions(rows, facets, noPicks).find((c) => c.value === 'far away store')?.label).toBe('Far Away Store')
+    // a category id the loaded rows lack, with no label in the list, still shows by its id
+    expect(categoryOptions(rows, facets, ctx, noPicks).map((c) => c.value).sort()).toEqual(['__none__', 'fun', 'groceries', 'rent'])
+  })
+  it('an active pick never shrinks the list (picks are not sent to the server)', () => {
+    const picked = { ...noPicks, merchants: ['acme market'], categories: ['fun'] }
+    expect(merchantOptions(rows, facets, picked).map((c) => c.value)).toEqual(['acme market', 'bobs diner', 'far away store', 'zed cinema'])
+    expect(categoryOptions(rows, facets, ctx, picked).length).toBe(4)
+  })
+  it('a pick that is no longer in the range stays listed so its chip can be removed', () => {
+    expect(merchantOptions(rows, facets, { ...noPicks, merchants: ['gone'] }).map((c) => c.value)).toContain('gone')
+  })
+  it('with the Filters dates set and no facets for them yet, only the loaded rows inside them', () => {
+    const dated = { ...noPicks, from: '2026-11-08', to: '2026-11-12' }
+    expect(merchantOptions(rows, null, dated).map((c) => c.value)).toEqual(['acme market', 'bobs diner'])
+    expect(merchantOptions(rows, null, { ...noPicks, from: '2026-11-09' }).map((c) => c.value)).toEqual(['acme market'])
+  })
+  it('with the Filters dates set and their facets in, every store and category they list', () => {
+    const dated = { ...noPicks, from: '2026-11-08', to: '2026-11-12' }
+    expect(merchantOptions(rows, facets, dated).map((c) => c.value)).toEqual(['acme market', 'bobs diner', 'far away store', 'zed cinema'])
+    expect(categoryOptions(rows, facets, ctx, dated).map((c) => c.value).sort()).toEqual(['__none__', 'fun', 'groceries', 'rent'])
+  })
+  // One shown name on three merchant keys (the statement worded it three ways), spelled with different case and spacing.
+  const mv = (id: string, key: string, name: string) => txn({ id, merchantKey: key, merchantName: name, categoryId: 'fun' })
+  const trio = [mv('v1', 'dune-cafe-a', 'Dune Cafe'), mv('v2', 'dune-cafe-b', 'DUNE  CAFE'), mv('v3', 'dune-cafe-c', ' dune cafe ')]
+  it('one option per shown name: case, spacing and merchant key are ignored; the pick keeps every row that shows the name', () => {
+    const opts = merchantOptions([...trio, rows[0]], null, noPicks)
+    expect(opts.filter((c) => c.label.toLowerCase().includes('dune'))).toHaveLength(1)
+    const dune = opts.find((c) => c.label.toLowerCase().includes('dune'))!
+    expect(ids(filterTxns([...trio, ...rows], prefs({ merchants: [dune.value] }), ctx))).toEqual(['v1', 'v2', 'v3'])
+    // the facets (one entry per name from the server) merge with the rows into the same single option
+    expect(merchantOptions(trio, { merchants: [{ key: 'dune cafe', label: 'Dune Cafe' }], categories: [] }, noPicks)).toHaveLength(1)
+  })
+  it('a merchant key saved by an earlier version still filters, and shows as its name', () => {
+    expect(ids(filterTxns(trio, prefs({ merchants: ['dune-cafe-b'] }), ctx))).toEqual(['v2'])
+    expect(canonMerchantPicks(['dune-cafe-b', 'dune-cafe-a'], trio)).toEqual(['dune cafe'])
+    const opts = merchantOptions(trio, null, { ...noPicks, merchants: ['dune-cafe-b'] })
+    expect(opts).toHaveLength(1)
+  })
+  it('Needs review never narrows the choices: the facets carry the whole range, the loaded review rows add nothing missing', () => {
+    const reviewRows = [txn({ id: 'n1', merchantKey: 'acme', merchantName: 'Acme Market', categoryId: null, needsReview: true })]
+    const all = { merchants: [{ key: 'acme market', label: 'Acme Market' }, { key: 'zed cinema', label: 'Zed Cinema' }], categories: ['groceries', 'fun', 'rent', '__none__'] }
+    expect(merchantOptions(reviewRows, all, noPicks).map((c) => c.label)).toEqual(['Acme Market', 'Zed Cinema'])
+    expect(categoryOptions(reviewRows, all, ctx, noPicks).map((c) => c.value).sort()).toEqual(['__none__', 'fun', 'groceries', 'rent'])
   })
 })
 

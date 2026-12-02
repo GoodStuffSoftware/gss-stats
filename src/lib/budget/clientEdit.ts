@@ -33,6 +33,7 @@ export function txnQueryString(q: TxnQuery): string {
   if (q.review) p.set('review', '1')
   if (q.cursor) p.set('cursor', q.cursor)
   if (q.limit) p.set('limit', String(q.limit))
+  if (q.facets && !q.cursor) p.set('facets', '1')
   return p.toString()
 }
 

@@ -80,9 +80,14 @@ export interface SummaryResponse { level: 'category' | 'merchant' | 'purchase'; 
   totalCents: Cents; reviewCount: number }
 export interface TxnQuery { from: IsoDate; to: IsoDate; person: PersonFilter; category?: string; merchant?: string
   review?: boolean; scope: 'spending' | 'all'; cursor?: string; limit?: number
+  /** Ask for `TxnPage.facets` with the first page (no cursor). */
+  facets?: boolean
   /** Account id; second drill level when the pie is grouped by account. */
   account?: string }
-export interface TxnPage { rows: Txn[]; nextCursor: string | null }
+/** The table's Merchant and Category filter choices over the whole range (not just the loaded pages): stores by merchant key
+ *  (the value the filter keeps) with a display name, and category ids ('__none__' = uncategorized). */
+export interface TxnFacets { merchants: { key: string; label: string }[]; categories: string[] }
+export interface TxnPage { rows: Txn[]; nextCursor: string | null; facets?: TxnFacets }
 export interface TxnPatch { categoryId?: string | null; kind?: TxnKind; note?: string | null; included?: boolean; expectedUpdatedAt: string }
 export interface TxnPatchResponse { txn: Txn }
 /** POST /api/budget/categories. `created` is false when a category of that name (any letter case) already existed: it comes back as is. */

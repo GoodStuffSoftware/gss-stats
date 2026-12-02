@@ -2,7 +2,8 @@
 // the table has loaded (the pies and totals never see it). The same `TxnViewPrefs` shape is what is remembered per login
 // (lib/budget/txnPrefsStore.ts on the client, functions/api/budget/prefs.ts on the server, which validates with
 // `parseTxnViewPrefs(raw, true)`), so the schema lives here once. Nothing from it ever goes in the URL.
-import type { Account, Category, Person, Txn } from './types'
+import type { Account, Category, Person, Txn, TxnFacets } from './types'
+import { storeNameKey } from './merchant'
 import { UNCATEGORIZED } from './types'
 
 export const TXN_SORT_KEYS = ['date', 'merchant', 'category', 'account', 'amount'] as const
@@ -162,12 +163,16 @@ export interface TxnViewContext {
 
 const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true })
 const merchantLabel = (t: Txn) => t.merchantName || t.description
+/** What the Merchant filter matches on: the shown name with case and spacing folded (one name can sit on several merchant keys). */
+const merchantValue = (t: Txn) => storeNameKey(merchantLabel(t))
 const categoryValue = (t: Txn) => t.categoryId ?? UNCATEGORIZED
 
-export function categoryText(ctx: TxnViewContext, t: Txn): string {
-  const id = categoryValue(t)
+function categoryLabelOf(ctx: TxnViewContext, id: string): string {
   if (id === UNCATEGORIZED) return 'Uncategorized'
   return ctx.categories.find((c) => c.id === id)?.label ?? id
+}
+export function categoryText(ctx: TxnViewContext, t: Txn): string {
+  return categoryLabelOf(ctx, categoryValue(t))
 }
 
 /** Case-insensitive match over the merchant, the raw description and the note; every word typed must be found. */
@@ -181,7 +186,8 @@ export function matchesSearch(t: Txn, search: string): boolean {
 export function filterTxns(rows: readonly Txn[], p: TxnViewPrefs, ctx: TxnViewContext): Txn[] {
   const personOf = new Map(ctx.accounts.map((a) => [a.id, a.personId ?? null]))
   return rows.filter((t) => {
-    if (p.merchants.length && !p.merchants.includes(t.merchantKey)) return false
+    // A pick is a shown name; a merchant key saved by an earlier version of the list still matches its rows.
+    if (p.merchants.length && !p.merchants.includes(merchantValue(t)) && !p.merchants.includes(t.merchantKey)) return false
     if (p.categories.length && !p.categories.includes(categoryValue(t))) return false
     if (p.accounts.length && !p.accounts.includes(t.accountId)) return false
     if (p.people.length) {
@@ -223,16 +229,49 @@ export function applyTxnView(rows: readonly Txn[], p: TxnViewPrefs, ctx: TxnView
 
 export interface Choice { value: string; label: string }
 
-/** The merchants present in these rows (one entry per merchant key), A to Z. */
-export function merchantChoices(rows: readonly Txn[]): Choice[] {
-  const seen = new Map<string, string>()
-  for (const t of rows) if (!seen.has(t.merchantKey)) seen.set(t.merchantKey, merchantLabel(t))
-  return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => collator.compare(a.label, b.label))
+const byLabel = (a: Choice, b: Choice) => collator.compare(a.label, b.label)
+/** The rows the Filters dates keep (the dates narrow the loaded rows; the server's range is the page's period). */
+function inFilterDates(rows: readonly Txn[], p: Pick<TxnViewPrefs, 'from' | 'to'>): readonly Txn[] {
+  return p.from || p.to ? rows.filter((t) => (!p.from || t.postedDate >= p.from) && (!p.to || t.postedDate <= p.to)) : rows
 }
-export function categoryChoices(rows: readonly Txn[], ctx: TxnViewContext): Choice[] {
+/** Picks that are no longer among the choices (a changed range) stay listed, so their chips can still be removed. */
+function withPicks(choices: Choice[], picks: readonly string[], labelOf: (v: string) => string): Choice[] {
+  const have = new Set(choices.map((c) => c.value))
+  const extra = picks.filter((v) => !have.has(v)).map((value) => ({ value, label: labelOf(value) }))
+  return extra.length ? [...choices, ...extra].sort(byLabel) : choices
+}
+
+/** Saved merchant picks as shown-name values: a merchant key from an earlier version becomes its name (when a loaded row has it); repeats go. */
+export function canonMerchantPicks(picks: readonly string[], rows: readonly Txn[]): string[] {
+  const byKey = new Map<string, string>()
+  for (const t of rows) if (!byKey.has(t.merchantKey)) byKey.set(t.merchantKey, merchantValue(t))
+  return [...new Set(picks.map((v) => byKey.get(v) ?? v))]
+}
+/**
+ * The Merchant filter's choices: every store name in the table's range, person, scope and drill (`facets`, from the server's
+ * first page, or its answer for the Filters dates when those are set: the caller passes the one that matches the range), not just
+ * the pages loaded so far; the loaded rows (inside the Filters dates, when set) stand in until the facets arrive. The picks and the search never narrow the list, and
+ * neither does Needs review. One option per shown name, whatever merchant keys sit under it: picking it keeps every row that shows it.
+ */
+export function merchantOptions(rows: readonly Txn[], facets: TxnFacets | null | undefined, p: Pick<TxnViewPrefs, 'from' | 'to' | 'merchants'>): Choice[] {
   const seen = new Map<string, string>()
-  for (const t of rows) if (!seen.has(categoryValue(t))) seen.set(categoryValue(t), categoryText(ctx, t))
-  return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => collator.compare(a.label, b.label))
+  const add = (label: string) => {
+    const key = storeNameKey(label)
+    if (key && !seen.has(key)) seen.set(key, label.replace(/\s+/g, ' ').trim())
+  }
+  if (facets) for (const m of facets.merchants) add(m.label)
+  for (const t of inFilterDates(rows, p)) add(merchantLabel(t))
+  const base = [...seen].map(([value, label]) => ({ value, label })).sort(byLabel)
+  const loaded = new Map(rows.map((t) => [merchantValue(t), merchantLabel(t)]))
+  return withPicks(base, canonMerchantPicks(p.merchants, rows), (v) => loaded.get(v) ?? v)
+}
+/** The Category filter's choices, the same way: every category with a row in the range and drill, 'Uncategorized' included. */
+export function categoryOptions(rows: readonly Txn[], facets: TxnFacets | null | undefined, ctx: TxnViewContext, p: Pick<TxnViewPrefs, 'from' | 'to' | 'categories'>): Choice[] {
+  const ids = new Set<string>()
+  if (facets) for (const id of facets.categories) ids.add(id)
+  for (const t of inFilterDates(rows, p)) ids.add(categoryValue(t))
+  const base = [...ids].map((value) => ({ value, label: categoryLabelOf(ctx, value) })).sort(byLabel)
+  return withPicks(base, p.categories, (v) => categoryLabelOf(ctx, v))
 }
 export function accountChoices(rows: readonly Txn[], ctx: TxnViewContext): Choice[] {
   const ids = new Set(rows.map((t) => t.accountId))

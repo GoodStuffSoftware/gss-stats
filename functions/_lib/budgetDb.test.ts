@@ -3,7 +3,7 @@
 // uses an index), the rule engine's write path, and the route wrapper.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  APPLY_CANDIDATES_SQL, BudgetHttpError, CHUNK_BYTES, DEBT_BANK_ONE_SQL, DEBT_PAYMENTS_SQL, LATEST_ONE_SQL, LOAN_LATEST_SQL, LOAN_PAYMENTS_SQL, LOAN_BANK_SQL, LOAN_PROMOS_SQL, LOAN_TERMS_SQL, PROMOS_ONE_SQL, RANGE_SQL, TERMS_SQL, applyRules, accountIdsFor, assertCategory, buildSummary, buildTxnList, chunkBySize, decodeCursor, defineRoute,
+  APPLY_CANDIDATES_SQL, BudgetHttpError, CHUNK_BYTES, DEBT_BANK_ONE_SQL, DEBT_PAYMENTS_SQL, LATEST_ONE_SQL, LOAN_LATEST_SQL, LOAN_PAYMENTS_SQL, LOAN_BANK_SQL, LOAN_PROMOS_SQL, LOAN_TERMS_SQL, PROMOS_ONE_SQL, RANGE_SQL, TERMS_SQL, applyRules, accountIdsFor, assertCategory, buildSummary, buildTxnFacets, buildTxnList, chunkBySize, facetsOf, decodeCursor, defineRoute,
   encodeCursor, getTxn, isIsoDate, loadDebtDetail, loadDebts, loadLoans, mapAccount, mapRule, mapTxn, nextStamp, parseManualBalance, parseRange, parseSummaryQuery,
   parseTxnQuery, readJsonObject, runSummary, runTxnList,
 } from './budgetDb'
@@ -720,5 +720,57 @@ describe('bank links: debt balances and loans from the bank', () => {
     const plan = db.explain(LOAN_BANK_SQL, ['all']).join('\n')
     expect(plan, plan).toContain('idx_bank_acct_on')
     expect(plan, plan).not.toMatch(/SCAN (ba|l|bank_accounts|bank_liabilities)\b/)
+  })
+})
+
+describe('transaction facets (the Merchant and Category choices)', () => {
+  const ALL_IDS = JSON.stringify(['chk-a'])
+  it('one store entry per shown name, across merchant keys and spellings; every row of the name matches the pick', async () => {
+    insertTxn(db, { merchant_key: 'dune-cafe-a', merchant_name: 'Dune Cafe', category_id: 'dining' })
+    insertTxn(db, { merchant_key: 'dune-cafe-b', merchant_name: 'DUNE  CAFE', category_id: 'dining' })
+    insertTxn(db, { merchant_key: 'dune-cafe-c', merchant_name: 'dune cafe ', category_id: null })
+    const page = await runTxnList(db.d1, { ...TXN_BASE, scope: 'all', limit: 500, facets: true })
+    const dune = page.facets!.merchants.filter((m) => m.label.toLowerCase().replace(/\s+/g, ' ').trim() === 'dune cafe')
+    expect(dune).toHaveLength(1)
+    expect(dune[0].key).toBe('dune cafe')
+    const shownAs = page.rows.filter((r) => (r.merchantName || r.description).toLowerCase().replace(/\s+/g, ' ').trim() === dune[0].key)
+    expect(shownAs.length).toBe(3)
+  })
+  it('Needs review does not narrow the choices: every category and store of the range, small ones included', async () => {
+    insertTxn(db, { merchant_name: 'Tiny Shop One', merchant_key: 'tiny-1', category_id: 'health', needs_review: 0 })
+    insertTxn(db, { merchant_name: 'Flagged Shop', merchant_key: 'flagged', category_id: 'dining', needs_review: 1, review_reason: 'low_confidence' })
+    const q = { ...TXN_BASE, scope: 'spending' as const, limit: 500, facets: true }
+    const all = await runTxnList(db.d1, q)
+    const review = await runTxnList(db.d1, { ...q, review: true })
+    expect(review.rows.length).toBeLessThan(all.rows.length)
+    expect([...review.facets!.categories].sort()).toEqual([...all.facets!.categories].sort())
+    expect(review.facets!.merchants.map((m) => m.key).sort()).toEqual(all.facets!.merchants.map((m) => m.key).sort())
+    expect(review.facets!.categories).toContain('health')
+  })
+  it('flagged rows of a non-spending kind add their category while Needs review is on, and only then', async () => {
+    insertTxn(db, { kind: 'transfer', merchant_name: 'Flagged Move', merchant_key: 'flagged-move', category_id: 'travel', needs_review: 1, review_reason: 'low_confidence' })
+    const q = { ...TXN_BASE, scope: 'spending' as const, limit: 500, facets: true }
+    const off = await runTxnList(db.d1, q)
+    const on = await runTxnList(db.d1, { ...q, review: true })
+    expect(on.rows.some((r) => r.categoryId === 'travel')).toBe(true) // the review list shows it
+    expect(on.facets!.categories).toContain('travel')
+    expect(on.facets!.merchants.map((m) => m.key)).toContain('flagged move')
+    expect(off.facets!.categories).not.toContain('travel') // the plain list does not
+  })
+  it('the date bounds are the only date limit: a small category inside the dates is offered, one outside is not', async () => {
+    insertTxn(db, { merchant_name: 'Early Shop', merchant_key: 'early', category_id: 'gifts', posted_date: '2026-11-03' })
+    insertTxn(db, { merchant_name: 'Late Shop', merchant_key: 'late', category_id: 'health', posted_date: '2026-12-20' })
+    const q = { ...TXN_BASE, scope: 'spending' as const, limit: 1, facets: true, review: true }
+    const early = await runTxnList(db.d1, { ...q, from: '2026-11-01', to: '2026-11-10' })
+    expect(early.facets!.categories).toContain('gifts')
+    expect(early.facets!.categories).not.toContain('health')
+    expect(early.facets!.merchants.map((m) => m.key)).not.toContain('late shop')
+    const built = buildTxnFacets({ ...q, from: '2026-11-01', to: '2026-11-10' }, ALL_IDS)
+    expect(built.params.slice(0, 2)).toEqual(['2026-11-01', '2026-11-10'])
+  })
+  it('facetsOf folds names and keeps the first spelling in sort order', () => {
+    const f = facetsOf([{ name_key: 'a', label: 'Zed  Shop', category_id: null }, { name_key: 'b', label: 'zed shop', category_id: 'fun' }] as never)
+    expect(f.merchants).toEqual([{ key: 'zed shop', label: 'Zed Shop' }])
+    expect(f.categories.sort()).toEqual(['__none__', 'fun'])
   })
 })

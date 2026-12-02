@@ -81,7 +81,7 @@ describe('BudgetTable loading and paging', () => {
     mockFetch(() => json({ rows: [txn('t1'), txn('t2', { merchantName: 'Shop Y', amountCents: -500 })], nextCursor: null }))
     const w = await mountTable()
     const req = gets()[0].url.searchParams
-    expect(Object.fromEntries(req)).toEqual({ from: '2026-10-01', to: '2026-10-31', person: 'all', scope: 'spending' })
+    expect(Object.fromEntries(req)).toEqual({ from: '2026-10-01', to: '2026-10-31', person: 'all', scope: 'spending', facets: '1' })
     expect(w.findAll('tbody tr[data-row-key]')).toHaveLength(2)
     const first = rowEl(w, 't1').text()
     expect(first).toContain('Oct 5')
@@ -176,7 +176,7 @@ describe('BudgetTable editing', () => {
     release(json({ txn: txn('t1', { categoryId: 'fuel', categorySource: 'manual', updatedAt: '2026-10-07T00:00:00Z' }) }))
     await flushPromises()
     expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0 } satisfies BudgetEditedEvent]])
-    expect(w.get('[role="status"]').text()).toContain('Fuel')
+    expect(w.findAll('[role="status"]').map((s) => s.text()).join(' ')).toContain('Fuel')
   })
 
   it('409: the row shows the server value and a message; no edited', async () => {
