@@ -292,7 +292,9 @@ onBeforeUnmount(() => {
           :max="bounds?.to"
           label="Dates"
           testid="txn-date"
+          clearable
           @change="set({ from: $event.from, to: $event.to })"
+          @clear="set({ from: '', to: '' })"
         />
       </span>
       <span class="tt-sort">

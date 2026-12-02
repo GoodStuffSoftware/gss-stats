@@ -163,7 +163,9 @@ describe('BudgetSection: data', () => {
     expect(callsTo('/api/budget/summary')).toHaveLength(2)
     expect(new URL(callsTo('/api/budget/summary')[1][0], 'http://x').searchParams.get('person')).toBe('p2')
     expect(callsTo('/api/budget/debts')).toHaveLength(2)
-    await w.get('[data-testid="budget-range"]').setValue('last-month')
+    const dates = w.get('[data-testid="budget-date-input"]')
+    await dates.setValue('Oct 1 to Oct 31 2026')
+    await dates.trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(callsTo('/api/budget/summary')).toHaveLength(3)
     expect(callsTo('/api/budget/debts')).toHaveLength(2)
@@ -318,7 +320,7 @@ describe('BudgetSection: data', () => {
     route()
     const w = await mountSection('/?section=budget&b_page=loans&b_person=p1')
     expect(w.findComponent(LoansPage).props('person')).toBe('p1')
-    expect(w.find('[data-testid="budget-range"]').exists()).toBe(false)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(false)
     expect(w.find('.bf-show').exists()).toBe(false)
     expect(w.findComponent(SpendingPanel).exists()).toBe(false)
     expect(w.findComponent(BudgetTable).exists()).toBe(false)
@@ -329,7 +331,7 @@ describe('BudgetSection: data', () => {
     route()
     const w = await mountSection('/?section=budget&b_page=receipts&email=connected')
     expect(w.findComponent(ReceiptsPage).exists()).toBe(true)
-    expect(w.find('[data-testid="budget-range"]').exists()).toBe(false)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(false)
     expect(w.findComponent(BudgetTable).exists()).toBe(false)
     expect(w.findComponent(LoansPage).exists()).toBe(false)
     expect(w.emitted('page')?.[0]).toEqual(['receipts'])
@@ -346,7 +348,7 @@ describe('BudgetSection: data', () => {
     vm.goPage('overview')
     await flushPromises()
     expect(w.findComponent(ReceiptsPage).exists()).toBe(false)
-    expect(w.find('[data-testid="budget-range"]').exists()).toBe(true)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(true)
   })
 
   it('an unknown b_page still opens Overview', async () => {
@@ -364,12 +366,12 @@ describe('BudgetSection: data', () => {
     vm.goPage('loans')
     await flushPromises()
     expect(w.findComponent(LoansPage).exists()).toBe(true)
-    expect(w.find('[data-testid="budget-range"]').exists()).toBe(false)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(false)
     expect(w.emitted('page')?.at(-1)).toEqual(['loans'])
     vm.goPage('overview')
     await flushPromises()
     expect(w.findComponent(LoansPage).exists()).toBe(false)
-    expect(w.find('[data-testid="budget-range"]').exists()).toBe(true)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(true)
     expect(w.emitted('page')?.at(-1)).toEqual(['overview'])
   })
 
@@ -400,7 +402,7 @@ describe('BudgetSection: states', () => {
     route({ summary: () => json({ level: 'category', slices: [], totalCents: 0, reviewCount: 0 }) })
     const w = await mountSection()
     expect(w.get('[data-testid="budget-empty-range"]').text()).toBe('No spending in this range')
-    expect(w.find('[data-testid="budget-range"]').exists()).toBe(true)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(true)
     expect(w.find('[data-testid="spending-panel"]').exists()).toBe(false)
   })
 
@@ -467,7 +469,7 @@ describe('BudgetSection: states', () => {
     fail = false
     await w.get('[data-testid="budget-retry-meta"]').trigger('click')
     await flushPromises()
-    expect(w.find('[data-testid="budget-range"]').exists()).toBe(true)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(true)
   })
 
   it('debts: error with Retry, and "No debts recorded" when empty', async () => {

@@ -170,4 +170,15 @@ describe('TxnToolbar dates', () => {
     expect(w.emitted('update:modelValue')).toBeFalsy()
     expect(w.find('[data-testid="txn-date-hint"]').exists()).toBe(true)
   })
+  it('Clear dates shows only when a date is set and removes the date filter', async () => {
+    const w = mountDates({ from: '', to: '' })
+    expect(w.find('[data-testid="txn-date-clear"]').exists()).toBe(false)
+    await w.setProps({ modelValue: { ...defaultTxnViewPrefs(), from: '2026-10-01', to: '2026-10-15' } })
+    await w.get('[data-testid="txn-date-clear"]').trigger('click')
+    const emitted = w.emitted('update:modelValue')!
+    expect(emitted[emitted.length - 1][0]).toMatchObject({ from: '', to: '' })
+    await w.setProps({ modelValue: defaultTxnViewPrefs() })
+    expect((w.get('[data-testid="txn-date-input"]').element as HTMLInputElement).value).toBe('')
+    expect(w.find('[data-testid="txn-date-clear"]').exists()).toBe(false)
+  })
 })

@@ -10,11 +10,11 @@ function mountFilters(over: Record<string, unknown> = {}) {
 }
 
 describe('BudgetFilters', () => {
-  it('lists the five presets and marks the matching one', () => {
+  it('has no Range dropdown: the smart Dates field is the one range control', () => {
     const w = mountFilters()
-    const sel = w.get('[data-testid="budget-range"]')
-    expect(sel.findAll('option').map((o) => o.text())).toEqual(['This month · November 2026', 'Last month · October 2026', 'Last 3 months · Sep – Nov 2026', 'Year to date · Jan – Nov 2026', 'Custom'])
-    expect((sel.element as unknown as HTMLSelectElement).value).toBe('this-month')
+    expect(w.find('[data-testid="budget-range"]').exists()).toBe(false)
+    expect(w.find('select').exists()).toBe(false)
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(true)
   })
 
   it('says the months covered under the picker, with to date when it runs to today', async () => {
@@ -26,19 +26,9 @@ describe('BudgetFilters', () => {
     expect(custom.get('[data-testid="budget-range-months"]').text()).toBe('Covers Dec 2025 – Feb 2026')
   })
 
-  it('picking a preset emits its range', async () => {
-    const w = mountFilters()
-    await w.get('[data-testid="budget-range"]').setValue('last-month')
-    expect(w.emitted('range')).toEqual([[{ from: '2026-10-01', to: '2026-10-31' }]])
-    await w.get('[data-testid="budget-range"]').setValue('ytd')
-    expect(w.emitted('range')![1]).toEqual([{ from: '2026-01-01', to: '2026-11-20' }])
-  })
-
-  it('the smart date field shows the range as text; a range that matches no preset shows Custom', () => {
+  it('the smart date field shows the range as text', () => {
     const w = mountFilters({ from: '2026-10-05', to: '2026-10-09' })
-    expect((w.get('[data-testid="budget-range"]').element as unknown as HTMLSelectElement).value).toBe('custom')
     expect((w.get('[data-testid="budget-date-input"]').element as unknown as HTMLInputElement).value).toBe('Oct 5 – Oct 9, 2026')
-    expect(mountFilters().find('[data-testid="budget-date-input"]').exists()).toBe(true)
   })
 
   it('typing words in the smart field emits the range', async () => {
@@ -60,10 +50,8 @@ describe('BudgetFilters', () => {
     expect(w.emitted('range')!.at(-1)).toEqual([{ from: '2026-11-03', to: '2026-11-12' }])
   })
 
-  it('choosing Custom changes nothing; a range longer than the server accepts shows a hint and emits nothing', async () => {
+  it('a range longer than the server accepts shows a hint and emits nothing', async () => {
     const w = mountFilters()
-    await w.get('[data-testid="budget-range"]').setValue('custom')
-    expect(w.emitted('range')).toBeUndefined()
     await w.get('[data-testid="budget-date-input"]').setValue('since 2024')
     await w.get('[data-testid="budget-date-input"]').trigger('keydown', { key: 'Enter' })
     expect(w.get('[data-testid="budget-date-hint"]').text()).toContain('400')
