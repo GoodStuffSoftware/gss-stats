@@ -120,7 +120,7 @@ describe('GET /email/receipts/<id>/original', () => {
     expect(worker).not.toHaveBeenCalled()
   })
 
-  it('sets exactly the five headers, on a 200 and on a passed-on 404', async () => {
+  it('sets exactly the five headers at the route, on a 200, a passed-on 404, a 502 and a bad-id 404', async () => {
     const id = mail(1, CONN_A)
     const want = {
       'cache-control': 'private, no-store',
@@ -135,6 +135,8 @@ describe('GET /email/receipts/<id>/original', () => {
     const nf = await get(id, A)
     expect(nf.status).toBe(404)
     expect(Object.fromEntries([...nf.headers.entries()].sort())).toEqual(want)
+    worker.mockResolvedValueOnce(new Response('boom', { status: 500 }))
+    expect(Object.fromEntries([...(await get(id, A)).headers.entries()].sort())).toEqual(want)
     const bad = await get('nope', A)
     expect(Object.fromEntries([...bad.headers.entries()].sort())).toEqual(want)
   })
@@ -231,8 +233,8 @@ describe('mayViewOriginal and mayViewImage', () => {
   it('the access check is one read, and its query plan is primary-key lookups only (no scan)', async () => {
     const plan = db.explain(VIEW_ACCESS_SQL, [rid(1), 'email']).join('\n')
     expect(plan, plan).not.toMatch(/\bSCAN\b/)
-    expect(plan, plan).toMatch(/SEARCH r USING (INTEGER )?PRIMARY KEY|SEARCH r USING INDEX sqlite_autoindex_receipts_1|SEARCH receipts AS r USING/)
-    expect(plan, plan).toMatch(/SEARCH c USING|SEARCH email_connections AS c USING/)
+    expect(plan, plan).toContain("SEARCH r USING INDEX sqlite_autoindex_receipts_1 (id=?)")
+    expect(plan, plan).toContain("SEARCH c USING INDEX sqlite_autoindex_email_connections_1 (id=?)")
     const mail1 = mail(1, CONN_A)
     const before = db.statements.length
     await orig(mail1, A, true, true)
