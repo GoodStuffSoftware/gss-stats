@@ -47,11 +47,13 @@ const TYPE_LABEL: Record<AssetType, string> = {
 const TYPE_CHIP: Record<AssetType, string> = {
   cash: 'Cash', savings: 'Savings', investment: 'Investment', retirement: 'Retirement', property: 'Property',
 }
-const TAX_LABEL: Record<TaxGroup, string> = { taxable: 'Taxable', retirement: 'Retirement', property: 'Property' }
+// Names the tax treatment, never the asset type (the Type chip already says Retirement or Property).
+const TAX_LABEL: Record<TaxGroup, string> = { taxable: 'Taxable', retirement: 'Tax-advantaged', property: 'Property' }
+const TAX_CHIP: Record<TaxGroup, string> = { taxable: 'Taxable', retirement: 'Tax-advantaged', property: 'No tax group' }
 const APR_SOURCE: Record<NonNullable<AprSource>, string> = {
   statement: 'from statement', bank: 'from bank', typed: 'entered', account: 'from account',
 }
-const KIND_LABEL: Record<string, string> = { card: 'Card', loan: 'Loan', line_of_credit: 'Line of credit' }
+const KIND_LABEL: Record<string, string> = { card: 'Card', loan: 'Loan', line_of_credit: 'Line of credit', external_debt: 'Other debt' }
 const TOP_LABEL = 'All assets'
 
 // ── Editor (typed-in assets) ──────────────────────────────────────────────────────────────────────────────
@@ -186,7 +188,7 @@ const ASSET_COLUMNS: Col<AssetRow>[] = [
   { key: 'label', label: 'Account', cell: (a) => (mask(a) ? `${a.label} ••${mask(a)}` : a.label) },
   { key: 'type', label: 'Type', chip: true, testid: 'chip-type', cell: (a) => TYPE_CHIP[a.assetType] ?? a.assetType },
   { key: 'balance', label: 'Balance', num: true, cell: (a) => (a.balanceCents === null ? 'No balance yet' : formatAmount(a.balanceCents)) },
-  { key: 'tax', label: 'Tax group', chip: true, testid: 'chip-tax', cell: (a) => TAX_LABEL[taxGroupOf(a)] },
+  { key: 'tax', label: 'Tax group', chip: true, testid: 'chip-tax', cell: (a) => TAX_CHIP[taxGroupOf(a)] },
   { key: 'person', label: 'Person', cell: (a) => personName(a.personId) },
   { key: 'asOf', label: 'As of', cell: (a) => asOfText(a.asOf) },
   { key: 'source', label: 'Source', cell: (a) => (a.ref.kind === 'bank' ? 'from bank' : 'entered') + (a.counted ? '' : ' (not counted)') },
@@ -199,15 +201,17 @@ const DEBT_COLUMNS: Col<DebtRow>[] = [
   { key: 'rate', label: 'Rate', testid: 'debt-rate', cell: (d) => rateText(d) },
   { key: 'rateSource', label: 'Rate source', cell: (d) => (d.aprBp !== null && d.aprSource ? APR_SOURCE[d.aprSource] : '') },
   { key: 'asOf', label: 'As of', cell: (d) => asOfText(d.asOf) },
-  { key: 'intMonth', label: 'Interest / month (about)', num: true, testid: 'debt-int-month', pre: 'About ', post: ' / mo', cell: (d) => interestText(monthlyInterestCents(d.balanceCents, d.aprBp)) },
-  { key: 'intYear', label: 'Interest / year (about)', num: true, testid: 'debt-int-year', pre: 'About ', post: ' / yr', cell: (d) => interestText(yearlyInterestCents(d.balanceCents, d.aprBp)) },
+  { key: 'intMonth', label: 'Interest / month (about)', num: true, testid: 'debt-int-month', pre: 'About ', post: ' / mo', cell: (d) => interestText(monthlyInterestCents(d.balanceCents, d.aprBp), true) },
+  { key: 'intYear', label: 'Interest / year (about)', num: true, testid: 'debt-int-year', pre: 'About ', post: ' / yr', cell: (d) => interestText(yearlyInterestCents(d.balanceCents, d.aprBp), false) },
 ]
 const COLS = DEBT_COLUMNS.length
-const interestText = (c: number | null) => (c === null ? '–' : formatAmount(c))
+// No rate: "Rate not known" once (in the monthly cell), the yearly cell left empty, and no "About" around either.
+const interestText = (c: number | null, first: boolean) => (c === null ? (first ? 'Rate not known' : '') : formatAmount(c))
+const affix = (v: string | undefined, d: DebtRow) => (d.aprBp === null || yearlyInterestCents(d.balanceCents, d.aprBp) === null ? undefined : v)
 const rateText = (d: DebtRow) => (d.aprBp === null ? 'Rate not known' : formatApr(d.aprBp))
 // ── Interest ─────────────────────────────────────────────────────────────────────────────────────────────
 const interest = computed(() => debtInterestSummary((data.value?.debts ?? []).map((d) => ({ ...d, cosigned: !!d.cosigned }))))
-const kindLabel = (k: string) => KIND_LABEL[k] ?? k
+const kindLabel = (k: string) => KIND_LABEL[k] ?? (k ? k.charAt(0).toUpperCase() + k.slice(1).replace(/_/g, ' ') : k)
 const interestBars = computed(() => interest.value.byKind.map((b) => ({ label: kindLabel(b.kind), cents: b.cents })))
 const interestConfig = computed(() => interestBarConfig(interestBars.value, props.dark))
 // ── Compare ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -322,7 +326,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               </tr>
               <tr v-if="!ownDebts.length"><td :colspan="COLS" class="ap-note" data-testid="debts-empty">No debts.</td></tr>
               <tr v-for="d in ownDebts" :key="d.accountId" class="ap-row" data-testid="debt-row">
-                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid" :data-pre="c.pre" :data-post="c.post">
+                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid" :data-pre="affix(c.pre, d)" :data-post="affix(c.post, d)">
                   {{ c.cell(d) }}
                   <button
                     v-if="c.key === 'rate' && d.aprBp === null && canEdit"
@@ -349,7 +353,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
             <tbody v-if="cosignedDebts.length" data-testid="group-cosigned">
               <tr class="ap-group"><th :colspan="COLS" scope="colgroup"><h3 class="ap-h3">Cosigned debts (not in the totals)</h3></th></tr>
               <tr v-for="d in cosignedDebts" :key="d.accountId" class="ap-row" data-testid="cosigned-row">
-                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-pre="c.pre" :data-post="c.post">{{ c.cell(d) }}</td>
+                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-pre="affix(c.pre, d)" :data-post="affix(c.post, d)">{{ c.cell(d) }}</td>
               </tr>
             </tbody>
 

@@ -84,7 +84,56 @@ describe('AssetsPage', () => {
     const cabin = rows.find((r) => r.text().includes('Lake cabin'))!
     expect(cabin.text()).toContain('entered')
     expect(cabin.text()).toContain('Shared')
-    expect(cabin.get('[data-testid=chip-tax]').text()).toBe('Property')
+    expect(cabin.get('[data-testid=chip-tax]').text()).toBe('No tax group')
+  })
+
+  it('names the tax treatment, never the asset type, on the tax chip', async () => {
+    const w = await mountPage({ ...DATA, assets: [asset({ id: 'k401', label: '401k', assetType: 'retirement', taxType: 'retirement', balanceCents: 500_000 })] })
+    const row = w.get('[data-testid=asset-row]')
+    expect(row.get('[data-testid=chip-type]').text()).toBe('Retirement')
+    expect(row.get('[data-testid=chip-tax]').text()).toBe('Tax-advantaged')
+  })
+
+  it('shows people by name, Shared for none, and human debt kinds in the rows and the interest chart', async () => {
+    const w = await mountPage({ ...DATA, debts: [
+      debt({ accountId: 'd1', label: 'Card A', kind: 'card', balanceCents: 100_000, aprBp: 1999, aprSource: 'statement' }),
+      debt({ accountId: 'd2', label: 'Other', kind: 'external_debt', balanceCents: 50_000, aprBp: 500, aprSource: 'typed' }),
+    ] })
+    const txt = w.get('[data-testid=group-assets]').text()
+    expect(txt).toContain('Alex')
+    expect(txt).not.toContain('p1')
+    const debts = w.findAll('[data-testid=debt-row]').map((r) => r.text()).join(' ')
+    expect(debts).toContain('Card')
+    expect(debts).toContain('Other debt')
+    expect(debts).not.toContain('external_debt')
+    const labels = (w.findAllComponents(BaseChart).at(-1)!.props('config') as { data: { labels: string[] } }).data.labels
+    expect(labels).toEqual(expect.arrayContaining(['Card', 'Other debt']))
+  })
+
+  it('shows the donut whenever a type has a balance above zero', async () => {
+    const w = await mountPage()
+    expect(w.findComponent(DrillPie).exists()).toBe(true)
+    expect(w.find('[data-testid=assets-none]').exists()).toBe(false)
+  })
+
+  it('a debt with no rate says "Rate not known" once in the interest cells and no "About"', async () => {
+    const w = await mountPage({ ...DATA, debts: [debt({ accountId: 'd2', label: 'Car loan', kind: 'loan', balanceCents: 200_000, aprBp: null })] })
+    const m = w.get('[data-testid=debt-int-month]'), y = w.get('[data-testid=debt-int-year]')
+    expect(m.text()).toBe('Rate not known')
+    expect(y.text()).toBe('')
+    expect(m.attributes('data-pre')).toBeUndefined()
+    expect(y.attributes('data-pre')).toBeUndefined()
+    expect(y.attributes('data-post')).toBeUndefined()
+  })
+
+  it('the row Compare button opens the Compare panel with that asset picked', async () => {
+    const w = await mountPage()
+    const rows = w.findAll('[data-testid=asset-row]')
+    const brk = rows.find((r) => r.text().includes('Brokerage A'))!
+    await brk.get('[data-testid=asset-compare]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=compare-panel]').exists()).toBe(true)
+    expect((w.get('[data-testid=compare-asset]').element as unknown as HTMLSelectElement).value).toBe('bank:brk')
   })
 
   it('shows "Rate not known", keeps cosigned debts apart, and sorts by Balance then Rate', async () => {
@@ -156,7 +205,8 @@ describe('AssetsPage', () => {
     expect(card.get('[data-testid=debt-int-month]').text()).toBe('$16.66')
     expect(card.get('[data-testid=debt-int-year]').text()).toBe('$199.92')
     const car = w.findAll('[data-testid=debt-row]').find((r) => r.text().includes('Car loan'))!
-    expect(car.get('[data-testid=debt-int-year]').text()).toBe('–')
+    expect(car.get('[data-testid=debt-int-month]').text()).toBe('Rate not known')
+    expect(car.get('[data-testid=debt-int-year]').text()).toBe('')
     const cos = w.get('[data-testid=cosigned-row]')
     expect(cos.text()).toContain('$45.00') // $900.00 at 5%: 375 a month, 4500 a year
     expect(w.get('[data-testid=debts-interest-year]').text()).toBe('$199.92')
