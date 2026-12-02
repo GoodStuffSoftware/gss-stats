@@ -97,7 +97,10 @@ return its slot, so a careless link is a permanent cost.
 9. **Bank data is household data; management is the linker's.** Both listed Budget people see every linked
    account and row (the person filter is only a view), as with statement files. Only the person who linked an Item
    maps its accounts, reconnects, shares new accounts and unlinks it. Anyone listed can ask for a sync. The slot
-   count is household-wide.
+   count is household-wide. One exception: the Banks status read, when `BANKS` is bound (never from the preview), fills
+   the Budget account of a never-set-up bank account that matches exactly one Budget account by last 4 (kind fitting
+   the account type); it only fills an empty mapping on a Sync-off row, so nothing imports until the linker turns Sync
+   on, and a person's choice (including none) is never changed.
 10. **No Item from the preview.** `dev.gss-stats.pages.dev` shares the production budget database, so it does not
     bind `BANKS`: every bank route but the status read answers 503 `banks_not_configured` there, and so does the
     webhook path. No agent, test or script creates a production Item; development uses Plaid's sandbox, locally.

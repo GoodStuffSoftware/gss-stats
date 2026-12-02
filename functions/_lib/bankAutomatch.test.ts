@@ -51,4 +51,17 @@ describe('autoMatchBankAccounts', () => {
     expect(await autoMatchBankAccounts(db.d1)).toBe(0)
     expect(db.statements.length).toBe(1)
   })
+  it('a Budget account held only by a revoked Item is free to match', async () => {
+    seedBankItem(db, { id: 'i000000000000a002', status: 'revoked', plaidItemId: 'plaid-item-made-up' })
+    seedBankAccount(db, { id: 'b000000000000c001', itemId: 'i000000000000a002', mask: '1111', sync: 'off', accountId: 'chk-x' })
+    seedBankAccount(db, { id: 'b000000000000c002', mask: '1111' })
+    expect(await autoMatchBankAccounts(db.d1)).toBe(1)
+    expect(rowOf('b000000000000c002').account_id).toBe('chk-x')
+  })
+  it('an account type that never maps (investment) is not a candidate: one read, no writes', async () => {
+    seedBankAccount(db, { id: 'b000000000000c001', mask: '1111', type: 'investment', subtype: null })
+    db.statements.length = 0
+    expect(await autoMatchBankAccounts(db.d1)).toBe(0)
+    expect(db.statements.length).toBe(1)
+  })
 })

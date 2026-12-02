@@ -57,6 +57,14 @@ describe('slot math', () => {
     expect(body.linkEnabled).toBe(false)
     expect(body.slots.used).toBe(1)
   })
+
+  it('without the BANKS binding (the preview) the status read writes nothing, not even a last-4 match', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, last4, sort) VALUES ('chk-p', 'Bills', 'checking', '5252', 91)`)
+    seedBankItem(db)
+    seedBankAccount(db, { id: 'b000000000000c001', mask: '5252' })
+    await get({ bound: false })
+    expect((db.sqlite.prepare('SELECT account_id FROM bank_accounts').get() as { account_id: string | null }).account_id).toBeNull()
+  })
 })
 
 describe('items, accounts and the dropped list', () => {

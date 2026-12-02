@@ -1,8 +1,8 @@
 /// <reference types="@cloudflare/workers-types" />
 //
 // GET /api/budget/banks/status: what the Banks page shows (BanksStatus). D1 only: it answers 200 even when the BANKS
-// binding is absent (`configured: false`, no link button), so the page can say so calmly. Five narrow reads, each an
-// indexed lookup: the slot count, the live Items, their accounts (one json_each list), and the dropped rows (max 200).
+// binding is absent (`configured: false`, no link button), so the page can say so calmly. Narrow reads: the slot count, the live Items, their accounts (one json_each list), and the dropped rows (max 200),
+// plus the auto-match pass (one small read when no account waits for a match).
 // Accounts are masked to the last 4 (the stored `mask` is already only 4 digits). No Plaid id, token or cursor, and no
 // owner address, leaves this route; `mine` says whether the Item is the caller's.
 
@@ -40,7 +40,9 @@ export const onRequest = defineRoute({
     const left = Math.max(0, PLAID_SLOT_LIMIT - used)
 
     // Fill the Budget account of never-set-up bank accounts that match one by last 4 (a failure must not hide the page).
-    try { await autoMatchBankAccounts(db) } catch { /* the page still lists them, unmatched */ }
+    if (configured) {
+      try { await autoMatchBankAccounts(db) } catch (e) { console.warn('banks automatch failed', e instanceof Error ? e.message : e) }
+    }
 
     const itemRows = (await db.prepare(ITEMS_SQL).all<Row>()).results
     const byItem = new Map<string, BankItemView>()

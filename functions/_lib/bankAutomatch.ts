@@ -9,9 +9,11 @@
 import { planAutomatch } from '../../src/lib/budget/bankAutomatch'
 
 export const CANDIDATES_SQL = `SELECT a.id, a.mask, a.type FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id
-  WHERE a.sync = 'unmapped' AND a.account_id IS NULL AND a.mask IS NOT NULL AND i.status IN ('active','needs_reconnect','pending_disconnect')`
+  WHERE a.sync = 'unmapped' AND a.account_id IS NULL AND a.mask IS NOT NULL AND a.type IN ('depository','credit','loan') AND i.status IN ('active','needs_reconnect','pending_disconnect')`
 export const BUDGET_ACCOUNTS_SQL = 'SELECT id, kind, last4 FROM accounts WHERE archived = 0 AND last4 IS NOT NULL'
-export const TAKEN_ACCOUNTS_SQL = 'SELECT DISTINCT account_id FROM bank_accounts WHERE account_id IS NOT NULL'
+// Live Items only: the rows of a removed or revoked Item keep their account_id but no longer hold the Budget account.
+export const TAKEN_ACCOUNTS_SQL = `SELECT DISTINCT a.account_id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id
+  WHERE a.account_id IS NOT NULL AND i.status IN ('active','needs_reconnect','pending_disconnect')`
 export const FILL_SQL = "UPDATE bank_accounts SET account_id = ?1, updated_at = ?2 WHERE id = ?3 AND sync = 'unmapped' AND account_id IS NULL"
 
 /** Returns how many accounts were matched. */
