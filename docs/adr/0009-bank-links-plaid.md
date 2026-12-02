@@ -214,11 +214,39 @@ at high confidence, and a person's edit or rule always wins.
 **Undo.** Stop reading it (the classifier slot) and drop the four `bank_txns.pfc_*` columns with 0007's rollback block.
 
 **Amended 0.94.0 (statement rows).** Plaid's category is for synced rows only; a statement row, even a bank row's later match,
-never takes it. The hourly pass now also covers statement rows (a transaction with no `bank_txns` row, or one whose role is not
+never takes it. The hourly pass now also covers statement rows (`transactions.statement_end` set: no `bank_txns` row, or one whose role is not
 `inserted`) that are still uncategorized or in review for low confidence or a hidden merchant, in the first run of each hour (UTC
 minute under 10, `statementsDue`) and in production only, never in a pass that runs only because a sync inserted rows or a backfill
-filled some. Same order, same guards, same caps (500 writes, 10 queries, 2,000 candidates) and the same compare-and-set as for synced rows.
-Why hourly: one cadence for both kinds, so a category set by hand reaches matching rows within the hour; the extra read is the
-history lookup for their merchants, about 3% or less of the daily read budget at today's size. Undo: stop passing `statements` in
-`handleScheduled`; the pass reverts to synced rows only.
+filled some. Same order, same guards and the same compare-and-set as for synced rows.
+
+**Amended 0.94.0 (capped statement pass).** The first version of that pass read every unsettled statement row on every tick and a history
+lookup for all their merchants; at today's size that was a large share of the daily read budget, and it grew with the backlog. It is now
+capped, so one run reads a fixed worst case however many rows are stuck:
+
+- **One window a run.** `recategorizeStatements` takes `STMT_WINDOW` (40) rows, newest first, strictly older than a cursor kept in the
+  one-row table `recat_state` (migration 0010), and writes the cursor once per run, before the writes (a row that cannot be written cannot
+  hold the walk). A window that comes back short wraps the cursor to the newest. A row the guards refuse (a person touched it, a possible
+  duplicate) is only passed over.
+- **The window query.** Two index branches on `idx_txn_recat_stmt` (`posted_date = ? AND rowid < ?`, then `posted_date < ?`), each
+  `LIMIT 40`, merged and limited to 40 again before any table row, `bank_txns` or guard probe is read. Deviation from the plan: the row-value
+  form `(posted_date, rowid) < (?, ?)` is served by SQLite only as `posted_date < ?`, which would walk and discard the cursor day.
+- **Capped companions.** Accounts `LIMIT 101` and rules `LIMIT 401` (more than 100 accounts or 400 rules skips the part and logs
+  `accounts_cap` or `rules_cap`); at most 12 distinct history lookups a run and 4 per row (a row needing more takes rules only); one
+  size-check query (`LIMIT 51` per lookup) before the history read: a merchant with more than 50 rows of history is "too big this run" and
+  its rows get the rules only (no history, no keywords, so a keyword cannot override what history might have said), counted in the log
+  (`big_rows`, `big_lookups`), and the cursor still moves past them. `HISTORY_SQL` is unchanged (the statement load tool shares it).
+- **The bound.** At most 8 queries and 3,888 rows read a run (`STMT_ROWS_READ_MAX`, computed from the caps by `stmtRowsReadMax`: index
+  entry 1, table row 1, an empty probe 1): 24 runs a day is 93,312 rows, 1.87% of the 5M daily budget. Every cap is a constant pinned by a
+  test, and every query's plan (index named, no scan of `transactions`) is pinned before and after `ANALYZE`.
+- **The backlog bound.** A run takes at least 3 eligible rows (12 lookups / 4 per row), so one cycle over U stuck rows is at most
+  ceil(U/3) + 1 runs and any row is attempted within 2 x that (U = 45 today: at most 16 runs a cycle, any row within 32 hours). Stuck rows
+  with no evidence are retried every cycle; rows a person must settle only cost a pass-over.
+- **Synced ticks no longer walk statement rows.** Migration 0010 adds `idx_txn_recat_sync` (the unsettled rows with `statement_end IS
+  NULL`) and `idx_txn_recat_stmt` (`statement_end IS NOT NULL`) next to the unchanged `idx_txn_recat`; the synced candidate read names the
+  first, returns the rows 0.93.0 returned in the same order, and reads about 5 fewer rows per statement row per pass.
+- **Failure.** A missing `recat_state` (0010 not applied yet) logs `no_state` and skips; the statement part has its own try/catch in
+  `handleScheduled`, so it never stops the sync or the synced pass.
+
+Undo: stop calling `recategorizeStatements` in `handleScheduled` (the pass reverts to synced rows only); the 0010 rollback block drops the
+indexes and the table (apply it only after that Worker is reverted).
 

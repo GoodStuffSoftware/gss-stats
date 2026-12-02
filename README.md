@@ -2916,10 +2916,14 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     is categorized by the same order. Plaid's `merchant_name` is tried as a second wording of the merchant; the stored
     description is unchanged. Plaid's category (primary, detailed, confidence, taxonomy version) is stored with each synced
     transaction (`bank_txns.pfc_*`). An hourly pass (also after a sync that inserted rows) re-categorizes synced rows still
-    uncategorized or in Needs review for low confidence or a hidden merchant (at most 2,000 candidates and 500 writes per run). The
-    first run of each hour (the ticks in the first ten minutes) also covers statement rows still uncategorized or in Needs review for
-    low confidence or a hidden merchant, in production only, so a category you set once reaches matching older statement rows within
-    the hour; a pass that runs only because a sync inserted rows leaves statement rows out. Either kind: it never changes a category set
+    uncategorized or in Needs review for low confidence or a hidden merchant (at most 2,000 candidates and 500 writes per run). Statement rows are retried a window at a time: in production, the first run of each hour (the ticks in the first ten
+    minutes; a pass that runs only because a sync inserted rows leaves them out) takes the next 40 statement rows still uncategorized or in
+    Needs review for low confidence or a hidden merchant, newest first, from where the last run stopped (a cursor in `recat_state`), and
+    starts again from the newest when it runs out. So older statement rows catch up on categories from past purchases over a day or two,
+    not in one run. A merchant with more than 50 past rows gets your rules only that run. One run reads at most 3,888 rows (about 93,000
+    rows a day, 1.87% of the 5 million daily read budget); the synced pass no longer walks statement rows at all. Either kind: it never
+    changes a category set
+    by hand, nor touches a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account). Either kind: it never changes a category set
     by hand, nor touches a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account).
     Rows synced before 0.93.0 get Plaid's category once per bank link by a read-only fetch, so the pass can re-categorize them.
     After a sync that inserted rows the Worker also asks the receipts Worker to re-match receipts (`RECEIPTS` service binding,
