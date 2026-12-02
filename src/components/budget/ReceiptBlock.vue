@@ -4,13 +4,15 @@
 // bidi characters and caps its length. No v-html, no markdown. The only link is "Open in Gmail", built from `gmailMsgId`
 // after re-checking it against a strict pattern (gmailUrl); without a valid id there is no link.
 import { computed } from 'vue'
-import { photoUrlOf, type ReceiptLink } from '../../lib/budget/receiptsClient'
+import type { ReceiptLink } from '../../lib/budget/receiptsClient'
 import { formatDate, gmailUrl, receiptMoney, receiptText } from '../../lib/budget/tableModel'
 
-// "View photo" only asks the host to show it (`view-photo`): the viewer lives at table level, outside the tip, so a touch or
-// scroll on the photo cannot close the tip that holds this block.
-const props = defineProps<{ link: ReceiptLink }>()
-const emit = defineEmits<{ 'view-photo': [url: string] }>()
+// "View receipt" only asks the host to show it (`view`): the viewer lives at table level, outside the tip, so a touch or
+// scroll in the viewer cannot close the tip that holds this block. What opens (photo, stored email or this card) is the
+// viewer's call, so the button shows for every receipt.
+// `inLightbox`: the lightbox draws this block as its fallback card, so its own View button is hidden there.
+const props = defineProps<{ link: ReceiptLink; inLightbox?: boolean }>()
+const emit = defineEmits<{ view: [] }>()
 
 const MAX_ITEMS = 8
 
@@ -34,8 +36,6 @@ const items = computed(() =>
 )
 const more = computed(() => Math.max(0, allItems.value.length - MAX_ITEMS))
 const href = computed(() => gmailUrl(props.link.gmailMsgId))
-/** The photo, only when the server sent a same-origin path for this viewer (it decides who may see it). */
-const photoUrl = computed(() => photoUrlOf(props.link.imageUrl))
 </script>
 
 <template>
@@ -59,7 +59,7 @@ const photoUrl = computed(() => photoUrlOf(props.link.imageUrl))
       <li v-if="more" class="rb-more">+{{ more }} more</li>
     </ul>
     <a v-if="href" class="rb-link" :href="href" target="_blank" rel="noopener noreferrer" data-testid="receipt-gmail">Open in Gmail</a>
-    <button v-if="photoUrl" type="button" class="btn btn-ghost rb-photo" data-testid="receipt-photo-btn" @click="emit('view-photo', photoUrl)">View photo</button>
+    <button v-if="!inLightbox" type="button" class="btn btn-ghost rb-view" data-testid="receipt-view-btn" @click="emit('view')">View receipt</button>
   </section>
 </template>
 
@@ -126,7 +126,7 @@ const photoUrl = computed(() => photoUrlOf(props.link.imageUrl))
 .rb-more {
   color: rgb(var(--ink-2));
 }
-.rb-photo {
+.rb-view {
   min-height: 36px;
   margin-top: 4px;
   padding: 0 8px;
@@ -139,5 +139,13 @@ const photoUrl = computed(() => photoUrlOf(props.link.imageUrl))
   margin-top: 4px;
   color: rgb(var(--amber-hover));
   text-decoration: underline;
+}
+/* A 44px touch target on a phone (this link is the lightbox's fallback card too). */
+@media (max-width: 599px) {
+  .rb-link,
+  .rb-view {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 </style>

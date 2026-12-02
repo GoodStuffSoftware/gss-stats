@@ -12,12 +12,15 @@
 //   fields_and_link every listed person's fields and `gmailMsgId`
 // An upload (photo) receipt follows the same modes; it has no gmailMsgId. Its `imageUrl` goes to the uploader always and to the
 // other listed person only when RECEIPTS_IMAGE_SHARE is `both` (the default; `owner` = uploader only).
+// An email receipt's `originalUrl` (the kept copy of the mail): its mailbox owner always, the other listed person only when
+// RECEIPTS_SHARE is not `none` and RECEIPTS_ORIGINAL_SHARE is `both` (default `owner`: it is the owner's mail, not a receipt field).
+// `mine` in the row already tells the owner from the other person, so the query is unchanged.
 // Never returned: tokens, key_id, the Google sub, any email address, connection ids, or raw email text.
 
 import { budgetJson, type BudgetEnv } from '../../../_lib/budgetAccess'
 import { badRequest, defineRoute, readJsonObject } from '../../../_lib/budgetDb'
-import { imageUrlFor } from '../../../_lib/receiptsDb'
-import { imageShareBoth } from '../../../_lib/receiptUploads'
+import { imageUrlFor, originalUrlFor } from '../../../_lib/receiptsDb'
+import { imageShareBoth, originalShareBoth } from '../../../_lib/receiptUploads'
 
 export const MAX_LINK_TXNS = 200
 const TXN_ID_RE = /^[0-9a-f]{32}$/
@@ -83,10 +86,12 @@ export interface ReceiptLink {
   cardLast4: string | null
   items: ReceiptLinkItem[]
   gmailMsgId?: string
-  source?: 'email' | 'upload'
+  source: 'email' | 'upload'
   hasImage?: boolean
   /** Only when this viewer may see the photo (RECEIPTS_IMAGE_SHARE). */
   imageUrl?: string
+  /** An email receipt only, when this viewer may see the kept copy of the mail (owner always; the other person only on RECEIPTS_ORIGINAL_SHARE=both). An opaque path: no address or Gmail id. */
+  originalUrl?: string
 }
 
 export function parseTxnIds(body: Record<string, unknown>): string[] {
@@ -99,11 +104,12 @@ export function parseTxnIds(body: Record<string, unknown>): string[] {
 
 export const onRequest = defineRoute({
   POST: async (ctx) => {
-    const env = ctx.env as BudgetEnv & { RECEIPTS_SHARE?: string; RECEIPTS_IMAGE_SHARE?: string }
+    const env = ctx.env as BudgetEnv & { RECEIPTS_SHARE?: string; RECEIPTS_IMAGE_SHARE?: string; RECEIPTS_ORIGINAL_SHARE?: string }
     const ids = parseTxnIds(await readJsonObject(ctx.request, MAX_BODY_BYTES))
     if (ids.length === 0) return budgetJson(200, { links: {} })
     const mode = shareMode(env.RECEIPTS_SHARE)
     const imageBoth = imageShareBoth(env.RECEIPTS_IMAGE_SHARE)
+    const originalBoth = originalShareBoth(env.RECEIPTS_ORIGINAL_SHARE)
     const email = ctx.data.budgetEmail!
     const { results } = await env
       .BUDGET_DB!.prepare(LINKS_SQL)
@@ -123,12 +129,17 @@ export const onRequest = defineRoute({
           orderRef: r.order_ref,
           cardLast4: r.card_last4,
           items: [],
+          source: r.source === 'upload' ? 'upload' : 'email',
         }
         if (r.source === 'upload') {
-          link.source = 'upload'
           link.hasImage = r.has_image === 1
           if (r.has_image === 1 && (r.mine === 1 || imageBoth)) link.imageUrl = imageUrlFor(r.receipt_id)
-        } else if (r.gmail_msg_id !== null && (r.mine === 1 || mode === 'fields_and_link')) link.gmailMsgId = r.gmail_msg_id
+        } else {
+          if (r.gmail_msg_id !== null && (r.mine === 1 || mode === 'fields_and_link')) link.gmailMsgId = r.gmail_msg_id
+          // The kept copy of the email: the owner's mail, so the other person only on RECEIPTS_ORIGINAL_SHARE=both (the row is applied
+          // here; mode `none` returns only the caller's own). Never offered when the route would 404.
+          if (r.mine === 1 || (mode !== 'none' && originalBoth)) link.originalUrl = originalUrlFor(r.receipt_id)
+        }
       }
       if (r.seq !== null && r.description !== null) {
         link.items.push({ description: r.description, quantity: r.quantity, amountCents: r.amount_cents, categoryId: r.category_id, category: r.category_label })

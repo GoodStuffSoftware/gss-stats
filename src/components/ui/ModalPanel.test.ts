@@ -51,6 +51,37 @@ describe('ModalPanel', () => {
     dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
     expect(document.activeElement?.id).toBe('act')
   })
+  it('an iframe is a tab stop: Shift+Tab from the first control wraps to it', async () => {
+    // (Keys pressed inside the frame never reach this handler; the `sentinel` prop covers leaving it, see below.)
+    wrapper = mount(ModalPanel as never, {
+      props: { open: true, title: 'Hello' },
+      slots: { default: '<button id="first">One</button><iframe id="frame" title="x"></iframe>' },
+      attachTo: document.body,
+    } as never) as unknown as VueWrapper
+    await nextTick()
+    await nextTick()
+    const dlg = document.querySelector('[role="dialog"]')!
+    ;(document.getElementById('first') as HTMLElement).focus()
+    dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    expect(document.activeElement?.id).toBe('frame')
+  })
+  it('sentinel: absent by default; when on, it comes last, redirects focus to the first control and is not counted by the Tab trap', async () => {
+    mountPanel()
+    await nextTick()
+    expect(document.querySelector('[data-mp-sentinel]')).toBeNull()
+    wrapper!.unmount()
+    mountPanel({ sentinel: true })
+    await nextTick()
+    await nextTick()
+    const dlg = document.querySelector('[role="dialog"]')!
+    const s = document.querySelector('[data-mp-sentinel]') as HTMLElement
+    expect(dlg.lastElementChild).toBe(s)
+    s.focus()
+    expect(document.activeElement?.id).toBe('first')
+    ;(document.getElementById('act') as HTMLElement).focus()
+    dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement?.id).toBe('first') // wrapped from the last real control, not onto the sentinel
+  })
   it('a radio group is one tab stop: Shift+Tab on the checked 2nd radio wraps to the last button', async () => {
     wrapper = mount(ModalPanel as never, {
       props: { open: true, title: 'Hello', initialFocus: 'input:checked' },

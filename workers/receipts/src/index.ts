@@ -1,12 +1,15 @@
 // gss-budget-receipts: the cron (hourly) and the Service Binding entry (no public URL, no route). Every request is treated as
 // untrusted anyway: a fixed route table, fixed-code answers, no echo of input, no stack or message text in a response.
 // Plan: email receipts sections 1, 5 and 9; ADR 0008.
-import { loadActiveConnectionIds, loadConnection } from './store'
+import { loadActiveConnectionIds, loadConnection, loadRevokedConnectionIds, BACKFILL_STATUSES } from './store'
+import { backfillMayFollow, backfillOriginals } from './backfill'
 import { MANUAL_BUDGET_MS, allowedEmails, jsonResponse, runConnection, runIsOpen, runUploads, sweepImages, type Env } from './run'
 import { handleDisconnect } from './disconnect'
 import { handleExchange } from './exchange'
 import { log } from './log'
-import { handleImage, handleUpload, handleUploadDelete } from './upload'
+import { getOriginal, isExpired, loadOriginalRow, originalsOn, purgeOriginals } from './originalStore'
+import { keepDays } from './imageStore'
+import { caller, handleImage, handleUpload, handleUploadDelete } from './upload'
 
 export type { Env } from './run'
 type Handler = (request: Request, env: Env, ctx: ExecutionContext) => Promise<Response>
@@ -45,14 +48,45 @@ export const handleSync: Handler = async (request, env, ctx) => {
   return jsonResponse(202, { ok: true })
 }
 
+const RECEIPT_ID = /^r[0-9a-f]{16}$/
+/** Statuses whose email copy is still to come: the backfill's stages, and a row whose read is still being retried. */
+const COPY_COMING: ReadonlySet<string> = new Set<string>([...BACKFILL_STATUSES, 'pending'])
+const missing = (code: 'pending' | 'expired' | 'gone' | 'too_large' | 'not_found'): Response => jsonResponse(404, { code })
+
+/** GET /original?id=<receiptId> (service binding only, like /image): the kept sanitized copy of an email receipt.
+ *  200 {kind: 'html'|'text', body}; 404 {code: 'pending'|'expired'|'gone'|'too_large'|'not_found'} (lightbox plan section 2).
+ *  Pages decides who may see which receipt; this checks the allowlist only. One read of the receipt row, then one KV get. */
+export const handleOriginal: Handler = async (request, env) => {
+  if (request.method !== 'GET') return fail(405, 'method_not_allowed')
+  const who = await caller(request, env)
+  if ('res' in who) return who.res
+  const id = new URL(request.url).searchParams.get('id') ?? ''
+  if (!RECEIPT_ID.test(id)) return missing('not_found')
+  if (!originalsOn(env) || !env.RECEIPT_IMAGES_KV) return missing('not_found') // kill switch or no store: 404 not_found (the button hides) before any read; never `pending` forever
+  const row = await loadOriginalRow(env.BUDGET_DB, id)
+  if (!row || row.source !== 'email' || !row.connectionId) return missing('not_found')
+  // A disconnected (revoked or removed) connection keeps no copies and gets none: not_found before any KV read, never `pending`.
+  if (row.connectionStatus === null || row.connectionStatus === 'revoked') return missing('not_found')
+  const days = keepDays(env.RECEIPTS_IMAGE_KEEP_DAYS)
+  if (isExpired(row.createdAt, days, Date.now())) return missing('expired')
+  const stored = await getOriginal(env.RECEIPT_IMAGES_KV, row.connectionId, id)
+  // No copy yet: `pending` only for a receipt the backfill (or a retried read) will still copy. A skipped or unreadable one never gets
+  // one, so it answers not_found at once instead of pending forever.
+  if (!stored) return missing(COPY_COMING.has(row.status) ? 'pending' : 'not_found')
+  if (stored.kind === 'none') return missing('not_found')
+  if (stored.kind === 'gone' || stored.kind === 'too_large') return missing(stored.kind)
+  return jsonResponse(200, { kind: stored.kind, body: stored.body ?? '' })
+}
+
 // ---- ROUTE TABLE: one line per route, exact path match. Add a route here and nowhere else. ----
 export const ROUTES: Readonly<Record<string, Handler>> = {
   '/sync': handleSync,
   '/exchange': (request, env) => handleExchange(request, env),
-  '/disconnect': (request, env) => handleDisconnect(request, env),
+  '/disconnect': (request, env, ctx) => handleDisconnect(request, env, ctx),
   '/upload': handleUpload,
   '/upload-delete': handleUploadDelete,
   '/image': handleImage,
+  '/original': handleOriginal,
 }
 // ---- END ROUTE TABLE ----
 
@@ -72,16 +106,23 @@ export async function handleFetch(request: Request, env: Env, ctx: ExecutionCont
   }
 }
 
-/** The hourly cron: one run per active connection, one after another; one failure never blocks the other. Then the upload retries, and at 03:xx UTC the image retention sweep. */
+/** The hourly cron: one run per active connection, one after another (each followed by its email-copy backfill step); one failure never blocks the other.
+ *  Then the purge of disconnected connections' copies, the upload retries, and at 03:xx UTC the image retention sweep. */
 export async function handleScheduled(env: Env, now: Date = new Date()): Promise<void> {
   const ids = await loadActiveConnectionIds(env.BUDGET_DB)
   log('scheduled_start', { connections: ids.length })
   for (const id of ids) {
     try {
-      await runConnection(env, id, null, 'cron')
+      const out = await runConnection(env, id, null, 'cron')
+      if (backfillMayFollow(out.errorCode)) await backfillOriginals(env, id) // never throws; reads Gmail only, no model call, no D1 write
     } catch {
       log('connection_failed')
     }
+  }
+  try {
+    await purgeRevoked(env)
+  } catch {
+    log('purge_failed')
   }
   try {
     await runUploads(env)
@@ -89,6 +130,21 @@ export async function handleScheduled(env: Env, now: Date = new Date()): Promise
   } catch {
     log('uploads_failed')
   }
+}
+
+/** Every disconnected connection's copies and cursor are deleted (idempotent, paged): the immediate purge at /disconnect is best effort,
+ *  this finishes what it left and removes a copy that a run put just before the disconnect landed. Runs with the kill switch off too. */
+export async function purgeRevoked(env: Env): Promise<void> {
+  const kv = env.RECEIPT_IMAGES_KV
+  if (!kv) return
+  let deleted = 0
+  let incomplete = 0
+  for (const id of await loadRevokedConnectionIds(env.BUDGET_DB)) {
+    const r = await purgeOriginals(kv, id)
+    deleted += r.deleted
+    if (!r.complete) incomplete++
+  }
+  if (deleted > 0 || incomplete > 0) log('original_purge', { deleted, incomplete })
 }
 
 export default {

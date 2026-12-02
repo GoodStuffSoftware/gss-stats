@@ -157,11 +157,48 @@ describe('error mapping on Gmail calls', () => {
   })
 })
 
+describe('getAttachment', () => {
+  const att = (status = 200) => (url: string) => (url.includes('/token') ? tokenOk() : url.includes('/attachments/') ? json({ size: 4, data: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64url') }, status) : json({}, 500))
+
+  it('GETs messages/{id}/attachments/{attachmentId} and returns the decoded bytes', async () => {
+    const { client, calls } = setup(att())
+    const bytes = await client.getAttachment(ID1, 'ANGjdJ_att-1')
+    expect([...bytes]).toEqual([0x89, 0x50, 0x4e, 0x47])
+    const c = calls.find((x) => x.url.includes('/attachments/'))!
+    expect(c.url).toBe(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${ID1}/attachments/ANGjdJ_att-1`)
+    expect(c.init.method).toBe('GET')
+  })
+
+  it('a 404 or 410 is not_found (the message or part is gone); getMessage keeps client_error for a 404', async () => {
+    for (const status of [404, 410]) {
+      const { client } = setup(att(status))
+      await expect(client.getAttachment(ID1, 'A1')).rejects.toMatchObject({ code: 'not_found' })
+    }
+    const { client } = setup((url) => (url.includes('/token') ? tokenOk() : json({}, 404)))
+    await expect(client.getMessage(ID1)).rejects.toMatchObject({ code: 'client_error' })
+  })
+
+  it('maps 429 to rate_limited and 503 to server_error; an unusable answer is bad_response', async () => {
+    await expect(setup(att(429)).client.getAttachment(ID1, 'A1')).rejects.toMatchObject({ code: 'rate_limited' })
+    await expect(setup(att(503)).client.getAttachment(ID1, 'A1')).rejects.toMatchObject({ code: 'server_error' })
+    const noData = setup((url) => (url.includes('/token') ? tokenOk() : json({ size: 0 })))
+    await expect(noData.client.getAttachment(ID1, 'A1')).rejects.toMatchObject({ code: 'bad_response' })
+  })
+
+  it('refuses a malformed message or attachment id before any request', async () => {
+    const { client, calls } = setup(att())
+    for (const [m, a] of [['nothex!', 'A1'], [ID1, 'a/../b'], [ID1, ''], [ID1, 'x'.repeat(3000)]]) {
+      await expect(client.getAttachment(m, a)).rejects.toMatchObject({ code: 'client_error' })
+    }
+    expect(calls).toEqual([])
+  })
+})
+
 describe('read-only guarantee', () => {
   it('the client has no modify, send, label, trash, delete or insert method', () => {
     const { client } = setup(() => tokenOk())
     const names = Object.keys(client as GmailClient)
-    expect(names.sort()).toEqual(['getMessage', 'listMessageIds', 'refreshAccessToken'])
+    expect(names.sort()).toEqual(['getAttachment', 'getMessage', 'listMessageIds', 'refreshAccessToken'])
     for (const n of names) expect(n).not.toMatch(/modify|send|label|trash|delete|insert|import|draft|batch|untrash/i)
   })
 
@@ -172,11 +209,13 @@ describe('read-only guarantee', () => {
     })
     await client.listMessageIds('q')
     await client.getMessage(ID1)
+    await client.getAttachment(ID1, 'ANGjdJ_att-1').catch(() => {})
+    expect(calls.some((c) => c.url.includes('/attachments/'))).toBe(true)
     for (const c of calls) {
       const isToken = c.url === 'https://oauth2.googleapis.com/token'
       expect(c.init.method).toBe(isToken ? 'POST' : 'GET')
       if (!isToken) {
-        expect(c.url).toMatch(/^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages(\/[0-9a-f]{8,32})?\?/)
+        expect(c.url).toMatch(/^https:\/\/gmail\.googleapis\.com\/gmail\/v1\/users\/me\/messages(\/[0-9a-f]{8,32}(\/attachments\/[A-Za-z0-9_%-]+)?)?(\?|$)/)
         expect(c.url.split('?')[0]).not.toMatch(/modify|send|labels|trash|untrash|delete|import|insert|batch|drafts/i)
       }
     }

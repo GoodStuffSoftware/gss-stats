@@ -6,6 +6,13 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Receipt button and viewer** — a transaction with a matched receipt now has a button that opens the receipt, the photo or the saved email, with Previous and Next to step through the other receipts in the list.
+- **Saved copies of email receipts** — each matched email receipt is kept as a cleaned copy for 183 days, visible only to you, so the viewer can show the original; existing receipts are filled in automatically, and disconnecting Gmail removes every copy.
+- **Gmail consent names the email copies** — the Connect card says a cleaned copy of each receipt email is kept for 183 days; a connection made under the old wording agrees with one click on Agree, with no trip through Google, and copies start only after it agrees.
+- **Clearer Suggested receipts** — each row shows the transaction's current category beside the receipt's suggestion in a searchable picker, and a category you set stays as it is, shown as text with a note.
+- **Clearer match strength** — Strong now means the amounts match to the cent; split, refund and retried-charge matches show Likely, and every row says "Amount matches" or how much the bank amount differs.
+
 ## [0.91.0] — 2026-12-02
 
 ### Added

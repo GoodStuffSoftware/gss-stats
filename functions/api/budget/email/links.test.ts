@@ -76,7 +76,7 @@ describe('email/links: sharing', () => {
     const own = await j(await post(A, { txnIds: [ta, tb] }, 'fields'))
     expect(Object.keys(own.links).sort()).toEqual([ta, tb].sort())
     expect(own.links[ta]).toEqual({
-      merchant: 'Shop A', date: '2026-11-09', totalCents: 1234, taxCents: 100, currency: 'USD', orderRef: '111-222', cardLast4: '4242', gmailMsgId: MSG_A,
+      merchant: 'Shop A', date: '2026-11-09', totalCents: 1234, taxCents: 100, currency: 'USD', orderRef: '111-222', cardLast4: '4242', gmailMsgId: MSG_A, source: 'email', originalUrl: '/api/budget/email/receipts/r0000000000000001/original',
       items: [
         { description: 'first item', quantity: 2, amountCents: 934, categoryId: 'groceries', category: 'Groceries' },
         { description: 'second item', quantity: 1, amountCents: 300, categoryId: null, category: null },
@@ -88,6 +88,15 @@ describe('email/links: sharing', () => {
     expect(other.links[ta].merchant).toBe('Shop A')
     expect('gmailMsgId' in other.links[ta]).toBe(false)
     expect(other.links[tb].gmailMsgId).toBe(MSG_B)
+    expect(other.links[ta].source).toBe('email')
+    expect('originalUrl' in other.links[ta]).toBe(false)
+  })
+
+  it('an applied email receipt comes back as source email with an originalUrl, for the owner', async () => {
+    const { ta } = seed()
+    const own = await j(await post(A, { txnIds: [ta] }, 'fields'))
+    expect(own.links[ta].source).toBe('email')
+    expect(own.links[ta].originalUrl).toBe('/api/budget/email/receipts/r0000000000000001/original')
   })
 
   it('none mode (and unset or unknown values): only the caller\'s own receipts', async () => {

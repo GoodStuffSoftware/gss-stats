@@ -6,7 +6,7 @@
 import { checkSessionExpired, isAuthError, isNetworkError } from '../../session'
 
 /** The consent text version the connect call sends (the server refuses any other). */
-export const CONSENT_VERSION = 1
+export const CONSENT_VERSION = 2
 
 export interface ReceiptsConnection {
   status: string
@@ -132,10 +132,12 @@ export interface ReceiptLink {
   cardLast4: string | null
   items: ReceiptLinkItem[]
   gmailMsgId?: string
-  source?: ReceiptSource
+  source: ReceiptSource
   hasImage?: boolean
   /** Present only when this viewer may see the photo; "View photo" shows only then. */
   imageUrl?: string
+  /** Present only for an email receipt this viewer may open: the stored, cleaned copy of the email (see `fetchOriginal`). */
+  originalUrl?: string
 }
 /** `photos` is the person's own receipt photos in every state, newest first (so each one can be deleted). */
 export type ReceiptsListStatus = 'suggested' | 'unmatched' | 'applied' | 'photos'
@@ -143,6 +145,11 @@ export type ReceiptsListStatus = 'suggested' | 'unmatched' | 'applied' | 'photos
 /** The photo path the server sent, only when it is a same-origin uploads path; anything else is not shown. */
 export function photoUrlOf(u: unknown): string {
   return typeof u === 'string' && u.startsWith('/api/budget/uploads/') ? u : ''
+}
+
+/** The original-email path the server sent, only when it is a same-origin receipt path with an opaque id; anything else is not fetched. */
+export function originalUrlOf(u: unknown): string {
+  return typeof u === 'string' && /^\/api\/budget\/email\/receipts\/r[0-9a-f]{16}\/original$/.test(u) ? u : ''
 }
 
 /** Plain-English text for every fixed code the receipts routes, the connect callback and the sync runs return. */
@@ -269,6 +276,11 @@ export function startReceiptsConnect(): Promise<{ url: string }> {
   return call<{ url: string }>('/connect', post({ consent: CONSENT_VERSION }))
 }
 
+/** Accepts the current consent wording for the connection already linked; no Google step. 404 `not_connected` otherwise. */
+export function acceptReceiptsConsent(): Promise<{ ok: true; consentVersion: number }> {
+  return call('/consent', { method: 'POST' })
+}
+
 /** "Check now". 429 `rate_limited` (retryAfterSec), 503 `receipts_unavailable`, 502 `receipts_failed`. */
 export function syncReceiptsNow(): Promise<{ ok: true }> {
   return call<{ ok: true }>('/sync', { method: 'POST' })
@@ -302,6 +314,45 @@ export function applyReceipts(items: ApplyItem[], reject: number[] = []): Promis
 export async function fetchReceiptLinks(txnIds: string[]): Promise<Record<string, ReceiptLink>> {
   const r = await call<{ links: Record<string, ReceiptLink> }>('/links', post({ txnIds }))
   return r.links
+}
+
+/** The 404 codes of the original route: still being copied, past the keep time, gone from Gmail, or too big to keep. */
+export type OriginalCode = 'pending' | 'expired' | 'gone' | 'too_large'
+/** A stored original: sanitized HTML (shown in a sandboxed frame) or plain text (shown escaped). */
+export interface OriginalBody {
+  kind: 'html' | 'text'
+  body: string
+}
+/** The route's reason for no original (404); `code` is a fixed word, or 'unknown' for one this client does not know. */
+export interface OriginalMissing {
+  code: OriginalCode | 'unknown'
+}
+const ORIGINAL_CODES: ReadonlySet<string> = new Set(['pending', 'expired', 'gone', 'too_large'])
+
+/**
+ * The cleaned copy of one email receipt. 200 gives `{kind, body}`; 404 gives `{code}` (the caller falls back to the parsed
+ * receipt and says why). A 502 (the reader is down), any other status, a malformed 200 or a network failure throws, so the
+ * caller can offer Retry. A path that is not the server's own original path is never fetched.
+ */
+export async function fetchOriginal(url: string, signal?: AbortSignal): Promise<OriginalBody | OriginalMissing> {
+  const path = originalUrlOf(url)
+  if (!path) throw new ReceiptsApiError(404, 'not_found')
+  let res: Response
+  try {
+    res = await fetch(path, { cache: 'no-store', headers: { Accept: 'application/json' }, signal })
+  } catch (e) {
+    // An abort is the caller moving on (stepped away, closed): not a session problem.
+    if (!signal?.aborted && (isNetworkError(e) || isAuthError(e))) await checkSessionExpired()
+    throw e
+  }
+  const j = (await res.json().catch(() => null)) as { kind?: unknown; body?: unknown; code?: unknown; error?: unknown } | null
+  if (res.status === 200) {
+    if (j && (j.kind === 'html' || j.kind === 'text') && typeof j.body === 'string') return { kind: j.kind, body: j.body }
+    throw new ReceiptsApiError(502, 'bad_response')
+  }
+  if (res.status === 404) return { code: typeof j?.code === 'string' && ORIGINAL_CODES.has(j.code) ? (j.code as OriginalCode) : 'unknown' }
+  if (res.status === 401) await checkSessionExpired()
+  throw new ReceiptsApiError(res.status, typeof j?.code === 'string' ? j.code : typeof j?.error === 'string' ? j.error : 'unavailable')
 }
 
 // ---- Receipt photos (/api/budget/uploads) ----

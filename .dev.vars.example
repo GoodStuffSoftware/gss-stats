@@ -34,6 +34,8 @@ AUTH_DEV_BYPASS=1
 RECEIPTS_GMAIL_CLIENT_ID=your-gmail-oauth-client-id
 # "fields" = each listed Budget person sees the other's receipt fields; "none" = owner only.
 RECEIPTS_SHARE=fields
+# "owner" (default) = only the mailbox owner opens the cleaned copy of an email receipt; "both" = the other listed person too.
+RECEIPTS_ORIGINAL_SHARE=owner
 # Worker-only secrets (Secrets Store, never in .dev.vars or the repo): RECEIPTS_GMAIL_CLIENT_SECRET,
 # RECEIPTS_TOKEN_KEY, RECEIPTS_TOKEN_KEY_OLD, RECEIPTS_ANTHROPIC_KEY, RECEIPTS_ALLOWED_EMAILS.
 

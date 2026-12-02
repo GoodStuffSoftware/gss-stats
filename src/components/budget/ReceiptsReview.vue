@@ -6,14 +6,15 @@
 // One row per receipt. Its best match is the highest score; matches of the same split (same groupKey) are applied and
 // rejected together; the other candidates show as "Also matches". The Gmail message id never appears as text.
 // Batches: at most MAX_BATCH match ids per apply call (whole splits stay together, so a big selection goes in several calls).
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import EditableTable, { type EditableColumn, type RowStatus } from '../table/EditableTable.vue'
 import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
-import ReceiptPhotoModal from './ReceiptPhotoModal.vue'
+import ReceiptLightbox from './ReceiptLightbox.vue'
 import CategorySelect from './CategorySelect.vue'
 import { formatCents } from '../../lib/budget/money'
 import { receiptText } from '../../lib/budget/tableModel'
+import { receiptLabel, type ReceiptView } from '../../lib/budget/receiptView'
 import {
   applyReceipts,
   deleteUpload,
@@ -23,6 +24,7 @@ import {
   ReceiptsApiError,
   photoUrlOf,
   type ApplyItem,
+  type ReceiptLink,
   type ReceiptMatch,
   type ReceiptRow,
   type ReceiptsListStatus,
@@ -92,14 +94,39 @@ const othersOf = (r: ReceiptRow): ReceiptMatch[] => {
   const g = new Set(groupOf(r).map((m) => m.matchId))
   return sorted(r).filter((m) => !g.has(m.matchId))
 }
-const strength = (m: ReceiptMatch) => (m.score >= 90 ? 'Strong' : 'Likely')
+/** Strong needs the exact rule (equal cents) and a high score; a split, refund or declined-then-retried match is at most Likely. */
+const strength = (m: ReceiptMatch) => (m.rule === 'exact' && m.score >= 90 ? 'Strong' : 'Likely')
+/** The split note: charges that add up to the total say so; otherwise just the count. */
+const splitText = (r: ReceiptRow): string => {
+  const n = groupOf(r).length
+  return amountLine(r) === 'Amount matches' ? `Split: ${n} charges add up to the total` : `${n} charges`
+}
+/** The amount line under the bank row: the bank amount(s) of the shown group against the receipt total, or null when the receipt has no total. */
+const amountLine = (r: ReceiptRow): string | null => {
+  if (r.totalCents === null || !bestOf(r)) return null
+  const bank = groupOf(r).reduce((sum, m) => sum + Math.abs(m.txn.amountCents), 0)
+  const diff = Math.abs(bank - Math.abs(r.totalCents))
+  return diff === 0 ? 'Amount matches' : `Bank amount differs by ${formatCents(diff)}`
+}
 
 const categoryLabel = (id: string | null) => props.categories.find((c) => c.id === id)?.label ?? 'No category'
-const options = computed(() => [
-  { value: KEEP, label: 'Keep current category' },
-  ...[...props.categories].sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label)).map((c) => ({ value: c.id, label: c.label })),
-])
-const chosenFor = (r: ReceiptRow): string => chosen.value[r.id] ?? bestOf(r)?.proposedCategoryId ?? KEEP
+const categoryChoices = computed(() => [...props.categories].sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label)).map((c) => ({ value: c.id, label: c.label })))
+/** The picker's choices for an unprotected row: Keep first, then every category. */
+const pickerOptions = computed(() => [{ value: KEEP, label: 'Keep current category' }, ...categoryChoices.value])
+/** Who set the bank row's category by hand ('manual' or 'person_edit'), or null when nothing a person set would be overwritten. */
+const protectedOf = (r: ReceiptRow): string | null => bestOf(r)?.categoryProtectedBy ?? null
+/** A person-set category is always KEEP (the server never changes it, so there is no picker); otherwise the pick, else the receipt's proposal (KEEP when it has none). */
+const chosenFor = (r: ReceiptRow): string => (protectedOf(r) ? KEEP : chosen.value[r.id] ?? bestOf(r)?.proposedCategoryId ?? KEEP)
+/** The two categories of a row: what the bank row has now, and what the receipt suggests (null: no suggestion, or the same one). */
+const currentCat = (r: ReceiptRow) => categoryLabel(bestOf(r)?.txn.categoryId ?? null)
+const proposedCat = (r: ReceiptRow): string | null => {
+  const m = bestOf(r)
+  return m?.proposedCategoryId && m.proposedCategoryId !== m.txn.categoryId ? categoryLabel(m.proposedCategoryId) : null
+}
+const agrees = (r: ReceiptRow) => {
+  const m = bestOf(r)
+  return !!m?.proposedCategoryId && m.proposedCategoryId === m.txn.categoryId
+}
 
 const money = (c: number | null) => (c === null ? '' : formatCents(c))
 const day = (iso: string | null) => iso ?? ''
@@ -120,7 +147,7 @@ const columns = computed<EditableColumn<ReceiptRow>[]>(() => {
     { key: 'total', label: 'Total', editor: null, align: 'end', value: (r) => money(r.totalCents), minWidth: 80 },
     { key: 'bank', label: 'Bank row', editor: null, cardLine: 1, minWidth: 190 },
   ]
-  if (tab.value === 'suggested' || tab.value === 'applied') cols.push({ key: 'category', label: 'Category', editor: 'select', value: (r) => chosenFor(r), options: options.value, cardLine: 2, minWidth: 170 })
+  if (tab.value === 'suggested' || tab.value === 'applied') cols.push({ key: 'category', label: 'Category', editor: 'select', value: (r) => chosenFor(r), options: () => pickerOptions.value, cardLine: 2, minWidth: 230 })
   cols.push({ key: 'items', label: 'Items', editor: null, value: (r) => itemNames(r), cardLine: 2, minWidth: 140 })
   if (tab.value === 'suggested') cols.push({ key: 'strength', label: 'Match', editor: null, value: (r) => (bestOf(r) ? strength(bestOf(r)!) : ''), cardLine: 1, minWidth: 70 })
   cols.push({ key: 'actions', label: '', editor: null, cardLine: 2, minWidth: 190 })
@@ -130,6 +157,35 @@ const columns = computed<EditableColumn<ReceiptRow>[]>(() => {
 function selectDisabled(r: ReceiptRow): string | null {
   return !editable.value || !bestOf(r) ? 'No match to apply' : null
 }
+
+// The secondary actions (View photo, Dismiss, Delete) sit in their own group so a phone card shows them on one row, never one alone.
+const canView = (r: ReceiptRow) => r.source === 'upload' && !!photoUrlOf(r.imageUrl)
+const canDismiss = () => tab.value !== 'applied' && tab.value !== 'photos'
+const canDelete = (r: ReceiptRow) => r.source === 'upload' && !!r.mine
+const hasMore = (r: ReceiptRow) => canView(r) || canDismiss() || canDelete(r)
+
+// The tab strip: four tabs and the Refresh icon do not fit one 320px line, so the shared SegmentedControl folds into its own
+// dropdown (its `collapsed` option) when the buttons overflow, and unfolds again once the line is wide enough for them.
+const barEl = ref<HTMLElement | null>(null)
+const tabsEl = ref<{ $el: HTMLElement } | null>(null)
+const tabsCollapsed = ref(false)
+let tabsNeed = 0
+let barObserver: ResizeObserver | null = null
+const REFRESH_SPACE = 44 // the Refresh button (36px) and the gap before it
+function fitTabs() {
+  const bar = barEl.value
+  if (!bar) return
+  if (!tabsCollapsed.value) {
+    const seg = tabsEl.value?.$el
+    if (seg && seg.scrollWidth > seg.clientWidth + 1) {
+      tabsNeed = seg.scrollWidth
+      tabsCollapsed.value = true
+    }
+  } else if (bar.clientWidth - REFRESH_SPACE >= tabsNeed) {
+    tabsCollapsed.value = false
+  }
+}
+onBeforeUnmount(() => barObserver?.disconnect())
 
 async function load(more = false) {
   // A fresh load (or a tab switch) supersedes everything still in flight: its answer is dropped when it arrives.
@@ -158,6 +214,10 @@ async function load(more = false) {
 
 onMounted(() => {
   void load()
+  if (typeof ResizeObserver !== 'undefined' && barEl.value) {
+    barObserver = new ResizeObserver(() => fitTabs())
+    barObserver.observe(barEl.value)
+  }
 })
 
 function setTab(v: string) {
@@ -183,11 +243,12 @@ function removeRows(ids: Set<string>) {
 const nameOf = (r: ReceiptRow) => receiptText(r.merchant, 60) || 'A receipt'
 function itemsFor(r: ReceiptRow): ApplyItem[] {
   const pick = chosenFor(r)
-  return groupOf(r).map((m, i) => ({
+  // The server reads a missing categoryId as "use the match's own proposal", so Keep is sent as null (change nothing).
+  // The pick goes on every charge of a split: each charge is planned on its own.
+  return groupOf(r).map((m) => ({
     matchId: m.matchId,
     expectedUpdatedAt: m.txn.updatedAt,
-    // The category rides on the first charge of a split only; the rest follow it.
-    ...(pick !== KEEP && i === 0 ? { categoryId: pick } : {}),
+    categoryId: pick === KEEP ? null : pick,
   }))
 }
 
@@ -299,11 +360,24 @@ function askDelete(r: ReceiptRow, ev: Event) {
   confirmReturn.value = ev.currentTarget as HTMLElement
   confirmRow.value = r
 }
-/** The photo viewer: one at a time, opened from a row's View photo. */
-const viewing = ref<{ url: string; returnTo: HTMLElement | null } | null>(null)
+/** The viewer (the shared receipt lightbox): one photo at a time, opened from a row's View photo; closed when `index` is -1. */
+const viewing = ref<{ items: ReceiptView[]; index: number; returnTo: HTMLElement | null }>({ items: [], index: -1, returnTo: null })
 function viewPhoto(r: ReceiptRow, ev: Event) {
-  const url = photoUrlOf(r.imageUrl)
-  if (url) viewing.value = { url, returnTo: ev.currentTarget as HTMLElement }
+  if (!photoUrlOf(r.imageUrl)) return
+  const link: ReceiptLink = {
+    merchant: r.merchant,
+    date: r.receiptDate,
+    totalCents: r.totalCents,
+    taxCents: r.taxCents,
+    currency: r.currency,
+    orderRef: r.orderRef,
+    cardLast4: r.cardLast4,
+    items: r.items.map((it) => ({ description: it.description, quantity: it.quantity, amountCents: it.amountCents, categoryId: null, category: null })),
+    source: r.source ?? 'email',
+    hasImage: r.hasImage,
+    imageUrl: r.imageUrl,
+  }
+  viewing.value = { items: [{ txnId: r.id, label: receiptLabel(link), link }], index: 0, returnTo: ev.currentTarget as HTMLElement }
 }
 
 /** Deletes the viewer's own photo receipt (and its photo) for good; the server refuses anyone else. */
@@ -331,8 +405,8 @@ const emptyText = computed(() =>
 
 <template>
   <section class="rr" data-testid="receipts-review">
-    <div class="rr-bar">
-      <SegmentedControl class="rr-tabs" :options="TABS" :model-value="tab" label="Receipts shown" size="compact" @update:model-value="setTab" />
+    <div ref="barEl" class="rr-bar">
+      <SegmentedControl ref="tabsEl" class="rr-tabs" :options="TABS" :model-value="tab" label="Receipts shown" size="compact" :collapsed="tabsCollapsed" @update:model-value="setTab" />
       <button type="button" class="btn rr-btn rr-refresh" :disabled="loading || busy" aria-label="Refresh" title="Refresh" data-testid="rr-refresh" @click="load()">
         <span aria-hidden="true">&#8635;</span>
       </button>
@@ -377,7 +451,7 @@ const emptyText = computed(() =>
           <span v-if="tab === 'photos'" class="rr-sub" data-testid="rr-state"> · {{ STATE_TEXT[row.status] ?? row.status }}</span>
         </template>
         <template #cell-bank="{ row }">
-          <template v-if="bestOf(row)">
+          <div v-if="bestOf(row)" class="rr-bankcell">
             <span class="rr-bank" data-testid="rr-bank">
               <template v-for="(m, i) in groupOf(row)" :key="m.matchId">
                 <span v-if="i" class="rr-sep"> + </span>
@@ -385,30 +459,50 @@ const emptyText = computed(() =>
                 <span v-if="receiptText(m.txn.accountLabel, 40)" class="rr-sub">({{ receiptText(m.txn.accountLabel, 40) }})</span>
               </template>
             </span>
-            <span v-if="groupOf(row).length > 1" class="rr-sub" data-testid="rr-split"> {{ groupOf(row).length }} charges</span>
+            <span v-if="groupOf(row).length > 1" class="rr-sub" data-testid="rr-split"> {{ splitText(row) }}</span>
+            <span v-if="amountLine(row)" class="rr-sub" data-testid="rr-amount-line">{{ amountLine(row) }}</span>
             <span v-if="othersOf(row).length" class="rr-also" data-testid="rr-also">
               Also matches: {{ othersOf(row).map(bankText).join('; ') }}
             </span>
-          </template>
+          </div>
           <span v-else class="rr-sub">No bank row found</span>
         </template>
         <template #cell-category="{ row }">
           <span v-if="bestOf(row)">{{ categoryLabel(bestOf(row)!.txn.categoryId) }}</span>
         </template>
+        <!-- The Suggested rows: the bank row's current category and the receipt's suggestion side by side, then the picker. -->
         <template #editor-category="{ row, disabled, label, commit }">
-          <CategorySelect v-if="bestOf(row)" :value="chosenFor(row)" :options="options" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
-          <!-- A person set this row's category: Apply links the receipt and leaves it (the server keeps it either way). -->
-          <span v-if="bestOf(row)?.categoryProtectedBy" class="rr-sub rr-kept" data-testid="rr-kept">Category will be kept</span>
+          <div v-if="bestOf(row)" class="rr-cats" data-testid="rr-cats">
+            <div class="rr-catpair">
+              <div class="rr-cat" data-testid="rr-cat-current">
+                <span class="rr-cat-lab">Current</span>
+                <span class="rr-cat-val">{{ currentCat(row) }}<span v-if="protectedOf(row)" class="rr-sub" data-testid="rr-kept"> (set by you)</span></span>
+                <span v-if="agrees(row)" class="rr-sub" data-testid="rr-agrees">Receipt agrees</span>
+              </div>
+              <div v-if="proposedCat(row)" class="rr-cat" data-testid="rr-cat-suggested">
+                <span class="rr-cat-lab">Receipt suggests</span>
+                <span class="rr-cat-val">{{ proposedCat(row) }}</span>
+              </div>
+            </div>
+            <!-- The server never changes a category a person set (Apply only links the receipt), so a protected row has no picker. -->
+            <span v-if="protectedOf(row)" class="rr-sub rr-kept-note" data-testid="rr-kept-note">The category stays as you set it. You can change it on the transaction.</span>
+            <template v-else>
+              <span class="rr-cat-lab rr-apply-lab">Category to apply</span>
+              <CategorySelect :value="chosenFor(row)" :options="pickerOptions" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
+            </template>
+          </div>
         </template>
         <template #cell-actions="{ row }">
           <span class="rr-actions">
-            <template v-if="tab === 'suggested' && bestOf(row)">
+            <span v-if="tab === 'suggested' && bestOf(row)" class="rr-act-group" data-testid="rr-act-main">
               <button type="button" class="btn btn-primary rr-btn" :disabled="busy" data-testid="rr-apply" @click="applyRows([row])">Apply</button>
               <button type="button" class="btn rr-btn" :disabled="busy" data-testid="rr-reject" @click="reject(row)">Reject</button>
-            </template>
-            <button v-if="row.source === 'upload' && photoUrlOf(row.imageUrl)" type="button" class="btn btn-ghost rr-btn" data-testid="rr-view-photo" @click="viewPhoto(row, $event)">View photo</button>
-            <button v-if="tab !== 'applied' && tab !== 'photos'" type="button" class="btn btn-ghost rr-btn" :disabled="busy" data-testid="rr-dismiss" @click="dismiss(row)">Dismiss</button>
-            <button v-if="row.source === 'upload' && row.mine" type="button" class="btn btn-ghost rr-btn" :disabled="busy" data-testid="rr-delete" @click="askDelete(row, $event)">Delete</button>
+            </span>
+            <span v-if="hasMore(row)" class="rr-act-group" data-testid="rr-act-more">
+              <button v-if="canView(row)" type="button" class="btn btn-ghost rr-btn" data-testid="rr-view-photo" @click="viewPhoto(row, $event)">View photo</button>
+              <button v-if="canDismiss()" type="button" class="btn btn-ghost rr-btn" :disabled="busy" data-testid="rr-dismiss" @click="dismiss(row)">Dismiss</button>
+              <button v-if="canDelete(row)" type="button" class="btn btn-ghost rr-btn" :disabled="busy" data-testid="rr-delete" @click="askDelete(row, $event)">Delete</button>
+            </span>
           </span>
         </template>
         <template #footer>
@@ -427,7 +521,7 @@ const emptyText = computed(() =>
         <button type="button" class="btn btn-primary rr-btn" :disabled="busy" data-testid="rr-delete-confirm" @click="confirmRow && deletePhoto(confirmRow)">Delete</button>
       </template>
     </ModalPanel>
-    <ReceiptPhotoModal :url="viewing?.url ?? null" :return-to="viewing?.returnTo ?? null" @close="viewing = null" />
+    <ReceiptLightbox :items="viewing.items" :index="viewing.index" :return-to="viewing.returnTo" @close="viewing = { ...viewing, index: -1 }" />
   </section>
 </template>
 
@@ -448,10 +542,12 @@ const emptyText = computed(() =>
   flex: 1 1 auto;
   min-width: 0;
 }
+/* Each tab takes its own text's width (never less, never wrapped) and the line's spare room is shared out; when even that
+   overflows, fitTabs folds the control into its dropdown. */
 .rr-tabs :deep(.seg-btn) {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 0 6px;
+  flex: 1 0 auto;
+  padding: 0 8px;
+  white-space: nowrap;
 }
 .rr-btn {
   min-height: 36px;
@@ -516,8 +612,49 @@ const emptyText = computed(() =>
   color: rgb(var(--ink-2));
   font-size: 12px;
 }
-.rr-kept {
+/* The two categories: side by side where there is room, stacked when the card is narrow (auto-fit, 120px each). */
+.rr-cats {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.rr-catpair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 4px 12px;
+}
+.rr-cat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.rr-cat-lab {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: rgb(var(--ink-3));
+}
+.rr-apply-lab {
+  margin-top: 2px;
+}
+.rr-cat-val {
+  font-size: 13px;
+}
+.rr-kept-note {
   display: block;
+}
+.rr-bankcell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* A card shows the bank row across its full width (below the date / store / total grid). */
+.rr :deep(.et-labelled .et-part:has(.rr-bankcell)) {
+  grid-column: 1 / -1;
 }
 .rr-muted {
   margin: 0;
@@ -532,6 +669,29 @@ const emptyText = computed(() =>
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+/* Each group wraps as a whole (never mid-group), so Delete never sits alone on a line: in a table row the groups wrap as
+   units; in a phone card each group is its own full-width row (Apply / Reject, then View photo / Dismiss / Delete). */
+.rr-act-group {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  white-space: nowrap;
+}
+.rr :deep(.et-cards) .rr-actions {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+.rr :deep(.et-cards) .rr-act-group {
+  display: flex;
+  gap: 6px;
+}
+.rr :deep(.et-cards) .rr-act-group .rr-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: 6px;
+  padding-right: 6px;
+  white-space: nowrap;
 }
 .rr-more {
   display: flex;

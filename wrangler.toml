@@ -76,9 +76,13 @@ service = "gss-budget-banks"
 # "fields" on 2026-11-23. Not a secret.
 # RECEIPTS_IMAGE_SHARE (functions/api/budget/uploads/**, ADR 0010): "both" = each listed person also sees the other's receipt PHOTO;
 # "owner" = only the uploader does. Not a secret.
+# RECEIPTS_ORIGINAL_SHARE (functions/api/budget/email/receipts/[id]/original.ts): the kept, cleaned copy of an email receipt is the
+# mailbox owner's mail, so "owner" (the code default, also for unset or unknown values) = only the owner opens it; the other person
+# sees receipt fields only. "both" would open it to the other listed person. Not a secret.
 [vars]
 RECEIPTS_SHARE = "fields"
 RECEIPTS_IMAGE_SHARE = "both"
+RECEIPTS_ORIGINAL_SHARE = "owner"
 
 # Secrets (NOT here): RECEIPTS_GMAIL_CLIENT_ID (the Gmail OAuth client id, a Pages secret:
 # `npx wrangler pages secret put RECEIPTS_GMAIL_CLIENT_ID`), BUDGET_ALLOWED_EMAILS (comma-separated; who may open /api/budget/*, set
@@ -147,3 +151,4 @@ service = "gss-budget-receipts"
 PREVIEW_HOST = "dev.gss-stats.pages.dev"
 RECEIPTS_SHARE = "fields"
 RECEIPTS_IMAGE_SHARE = "both"
+RECEIPTS_ORIGINAL_SHARE = "owner"

@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import BudgetTable from './BudgetTable.vue'
+import src from './BudgetTable.vue?raw'
 import { LINK_BATCH } from '../../lib/budget/tableModel'
 import type { Account, BudgetTableProps, Category, Txn, TxnQuery } from '../../lib/budget/types'
 
@@ -68,6 +69,9 @@ const noteBtn = (w: VueWrapper, id: string) => rowEl(w, id).get('button.et-text-
 const A = hex(1)
 const B = hex(2)
 const C = hex(3)
+const D = hex(4)
+const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
+const PHOTO = (n: number) => `/api/budget/uploads/r${n}/image`
 
 describe('BudgetTable receipt links', () => {
   it('asks once for the loaded rows and shows a receipt line only where one came back', async () => {
@@ -143,14 +147,17 @@ describe('BudgetTable receipt tip', () => {
     // the note comes before the block
     expect(tip.html().indexOf('note-tip')).toBeLessThan(tip.html().indexOf('receipt-block'))
   })
-  it('the photo opens outside the tip and survives a pointerdown on it', async () => {
+  it('View receipt opens the viewer outside the tip, which closes, and the viewer survives a pointerdown and a scroll', async () => {
     mockApi([txn(A, { note: 'weekly shop' })], () => json({ links: { [A]: receipt({ source: 'upload', hasImage: true, imageUrl: '/api/budget/uploads/r1/image' }) } }))
     const w = await mountTable()
     await noteBtn(w, A).trigger('click')
-    await w.get('[data-testid="receipt-photo-btn"]').trigger('click')
+    expect(w.find('[data-testid="merchant-tip"]').exists()).toBe(true)
+    await w.get('[data-testid="receipt-view-btn"]').trigger('click')
     await flushPromises()
+    expect(w.find('[data-testid="merchant-tip"]').exists()).toBe(false)
     const img = document.querySelector('[data-testid="receipt-photo-img"]') as HTMLImageElement
     expect(img.getAttribute('src')).toBe('/api/budget/uploads/r1/image')
+    expect(q('lightbox-title')!.textContent).toBe('Corner Shop · $12.34')
     img.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     window.dispatchEvent(new Event('scroll'))
     await flushPromises()
@@ -207,5 +214,170 @@ describe('BudgetTable receipt tip', () => {
     mockApi([txn(A)], () => json({ links: { [A]: receipt() } }))
     const w = await mountTable()
     expect(w.get(`li[data-row-key="${A}"] [data-testid="row-receipt"]`).classes()).toContain('bt-receipt-card')
+  })
+})
+
+describe('BudgetTable receipt button and viewer', () => {
+  // Rows A, B, D have an applied receipt; C has none. Stepping goes A -> B -> D ("1 of 3" ... "3 of 3").
+  const links = () => json({
+    links: {
+      [A]: receipt({ merchant: 'Shop A', source: 'upload', hasImage: true, imageUrl: PHOTO(1) }),
+      [B]: receipt({ merchant: 'Shop B', source: 'upload', hasImage: true, imageUrl: PHOTO(2) }),
+      [D]: receipt({ merchant: 'Shop D', source: 'upload', hasImage: true, imageUrl: PHOTO(4) }),
+    },
+  })
+  const rows = () => [txn(A), txn(B, { note: 'weekly shop' }), txn(C), txn(D)]
+  const btn = (w: VueWrapper, id: string) => rowEl(w, id).get('[data-testid="row-receipt"]')
+
+  it('is a button only on rows with an applied receipt, labelled with the summary', async () => {
+    mockApi(rows(), links)
+    const w = await mountTable()
+    const b = btn(w, A)
+    expect(b.element.tagName).toBe('BUTTON')
+    expect(b.attributes('type')).toBe('button')
+    expect(b.attributes('aria-haspopup')).toBe('dialog')
+    expect(b.attributes('aria-label')).toBe('View receipt: Receipt: Shop A · $12.34')
+    expect(rowEl(w, C).find('[data-testid="row-receipt"]').exists()).toBe(false)
+    expect(q('lightbox-title')).toBeNull() // closed until asked
+  })
+  it('a click opens the viewer at that row, "n of m" counts only the receipts, and it does not open the tip or the editor', async () => {
+    mockApi(rows(), links)
+    const w = await mountTable()
+    await btn(w, B).trigger('click')
+    await flushPromises()
+    expect(q('lightbox-title')!.textContent).toBe('Shop B · $12.34')
+    expect(q('lightbox-count')!.textContent?.replace(/\s+/g, ' ').trim()).toBe('2 of 3')
+    expect((q('receipt-photo-img') as HTMLImageElement).getAttribute('src')).toBe(PHOTO(2))
+    expect(w.find('[data-testid="merchant-tip"]').exists()).toBe(false)
+    expect(rowEl(w, B).find('.et-input').exists()).toBe(false)
+  })
+  it('Previous and Next step through the rows with receipts in list order, skipping rows without one', async () => {
+    mockApi(rows(), links)
+    const w = await mountTable()
+    await btn(w, B).trigger('click')
+    await flushPromises()
+    q('lightbox-next')!.click()
+    await flushPromises()
+    expect(q('lightbox-title')!.textContent).toBe('Shop D · $12.34') // C has no receipt
+    expect(q('lightbox-count')!.textContent?.replace(/\s+/g, ' ').trim()).toBe('3 of 3')
+    expect((q('receipt-photo-img') as HTMLImageElement).getAttribute('src')).toBe(PHOTO(4))
+    expect((q('lightbox-next') as HTMLButtonElement).disabled).toBe(true)
+    q('lightbox-prev')!.click()
+    await flushPromises()
+    q('lightbox-prev')!.click()
+    await flushPromises()
+    expect(q('lightbox-title')!.textContent).toBe('Shop A · $12.34')
+    expect((q('lightbox-prev') as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('Close shuts the viewer and gives focus back to the button', async () => {
+    mockApi(rows(), links)
+    const w = await mountTable()
+    const b = btn(w, A)
+    ;(b.element as HTMLElement).focus()
+    await b.trigger('click')
+    await flushPromises()
+    expect(q('lightbox-title')).not.toBeNull()
+    q('lightbox-close')!.click()
+    await flushPromises()
+    expect(q('lightbox-title')).toBeNull()
+    expect(document.activeElement).toBe(b.element)
+  })
+  it('keeps the same receipt on show across a re-render (it steps through the list it opened with)', async () => {
+    mockApi(rows(), links)
+    const w = await mountTable()
+    await btn(w, A).trigger('click')
+    await flushPromises()
+    await w.setProps({ canEdit: false })
+    await flushPromises()
+    expect(q('lightbox-title')!.textContent).toBe('Shop A · $12.34')
+    expect(q('lightbox-count')!.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 of 3')
+  })
+  it('pressing on the button does not start the hold-to-edit', async () => {
+    vi.useFakeTimers()
+    try {
+      mockApi(rows(), links)
+      const w = await mountTable()
+      await btn(w, A).trigger('pointerdown', { pointerType: 'touch', button: 0 })
+      vi.advanceTimersByTime(900)
+      await flushPromises()
+      expect(rowEl(w, A).find('textarea.et-input').exists()).toBe(false)
+      await btn(w, A).trigger('pointerup')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('Enter on the button opens the viewer, not the editor', async () => {
+    mockApi(rows(), links)
+    const w = await mountTable()
+    await btn(w, A).trigger('keydown', { key: 'Enter' })
+    expect(rowEl(w, A).find('textarea.et-input').exists()).toBe(false)
+  })
+  it('the tip\'s View receipt opens the viewer at that row (merchant tip too)', async () => {
+    mockApi(rows(), links)
+    const w = await mountTable()
+    await rowEl(w, D).get('[data-testid="merchant-tip-toggle"]').trigger('click')
+    await w.get('[data-testid="merchant-tip"] [data-testid="receipt-view-btn"]').trigger('click')
+    await flushPromises()
+    expect(q('lightbox-title')!.textContent).toBe('Shop D · $12.34')
+    expect(q('lightbox-count')!.textContent?.replace(/\s+/g, ' ').trim()).toBe('3 of 3')
+    expect(w.find('[data-testid="merchant-tip"]').exists()).toBe(false)
+  })
+  it('an email receipt with an original opens the stored email', async () => {
+    const orig = '/api/budget/email/receipts/r0123456789abcdef/original'
+    mockApi([txn(A)], () => json({ links: { [A]: receipt({ source: 'email', originalUrl: orig }) } }))
+    const fetchSpy = globalThis.fetch as unknown as ReturnType<typeof vi.fn>
+    const base = fetchSpy.getMockImplementation() as (i: string, init?: RequestInit) => Promise<Response>
+    fetchSpy.mockImplementation(async (input: string, init?: RequestInit) => {
+      if (input === orig) return json({ kind: 'html', body: '<p>Thanks for your order</p>' })
+      return base(input, init)
+    })
+    const w = await mountTable()
+    await btn(w, A).trigger('click')
+    await flushPromises()
+    const frame = q('receipt-email-frame') as HTMLIFrameElement
+    expect(frame).not.toBeNull()
+    expect(frame.getAttribute('srcdoc') ?? frame.srcdoc).toContain('Thanks for your order')
+  })
+  it('without an original (the other person) the viewer shows the fields card', async () => {
+    mockApi([txn(A)], () => json({ links: { [A]: receipt({ source: 'email' }) } }))
+    const w = await mountTable()
+    await btn(w, A).trigger('click')
+    await flushPromises()
+    expect(q('receipt-card')).not.toBeNull()
+    expect(q('receipt-email-frame')).toBeNull()
+  })
+  it('a single receipt hides Previous and Next', async () => {
+    mockApi([txn(A), txn(C)], () => json({ links: { [A]: receipt() } }))
+    const w = await mountTable()
+    await btn(w, A).trigger('click')
+    await flushPromises()
+    expect(q('lightbox-title')).not.toBeNull()
+    expect(q('lightbox-next')).toBeNull()
+    expect(q('lightbox-prev')).toBeNull()
+  })
+  it('a phone card shows the button, 44px tall in the card variant, and it opens the viewer', async () => {
+    width = 400
+    mockApi(rows(), links)
+    const w = await mountTable()
+    const b = w.get(`li[data-row-key="${B}"] [data-testid="row-receipt"]`)
+    expect(b.element.tagName).toBe('BUTTON')
+    expect(b.classes()).toContain('bt-receipt-card')
+    expect(src).toMatch(/\.bt-receipt-card \{[^}]*min-height: 44px/)
+    await b.trigger('click')
+    await flushPromises()
+    expect(q('lightbox-title')!.textContent).toBe('Shop B · $12.34')
+  })
+  it('steps through the rows on screen: a search that hides a row drops its receipt from the count and from Next', async () => {
+    mockApi([txn(A), txn(B, { merchantName: 'Hidden Mart', description: 'HIDDEN MART 1' }), txn(D)], links)
+    const w = await mountTable()
+    await w.get('[data-testid="txn-search"]').setValue('chain')
+    await flushPromises()
+    expect(w.find(`[data-row-key="${B}"]`).exists()).toBe(false)
+    await btn(w, A).trigger('click')
+    await flushPromises()
+    expect(q('lightbox-count')!.textContent?.replace(/\s+/g, ' ').trim()).toBe('1 of 2')
+    q('lightbox-next')!.click()
+    await flushPromises()
+    expect(q('lightbox-title')!.textContent).toBe('Shop D · $12.34')
   })
 })

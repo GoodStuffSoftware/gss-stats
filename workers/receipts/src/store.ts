@@ -751,3 +751,35 @@ export async function modelCallsToday(db: Db, connectionId: string, now: Date): 
 export function capRemaining(dailyCap: number, usedToday: number): number {
   return Number.isFinite(dailyCap) ? Math.max(0, Math.floor(dailyCap) - Math.max(0, usedToday)) : 0
 }
+
+// ---------- email original backfill (lightbox S3): reads only, no D1 write ----------
+
+/** Statuses whose receipts can be shown or matched, newest-first stages of the backfill (never 'skipped', 'pending' or 'error': no readable fields). */
+export const BACKFILL_STATUSES = ['applied', 'suggested', 'unmatched', 'no_total', 'dismissed'] as const
+export type BackfillStatus = (typeof BACKFILL_STATUSES)[number]
+
+/** One keyset page of one stage (?1 connection, ?2 status, ?3/?4 the (email_date, id) cursor, ?5 created_at floor, ?6 limit). Served by
+ *  idx_rcpt_review (connection_id, status, email_date, id) scanned backward: a seek, no sort, never a table scan (pinned by an EXPLAIN test). */
+export const BACKFILL_CANDIDATES_SQL = `SELECT id, gmail_msg_id, email_date, created_at FROM receipts
+ WHERE connection_id = ?1 AND status = ?2 AND (email_date, id) < (?3, ?4) AND created_at > ?5
+ ORDER BY email_date DESC, id DESC LIMIT ?6`
+
+export interface BackfillCandidate { id: string; gmailMsgId: string; emailDate: string; createdAt: string }
+
+export async function loadBackfillCandidates(db: Db, connectionId: string, status: BackfillStatus, after: { emailDate: string; id: string }, createdAfterIso: string, limit: number): Promise<BackfillCandidate[]> {
+  const { results } = await db.prepare(BACKFILL_CANDIDATES_SQL).bind(connectionId, status, after.emailDate, after.id, createdAfterIso, limit).all<{ id: string; gmail_msg_id: string; email_date: string; created_at: string }>()
+  return results.map((r) => ({ id: r.id, gmailMsgId: r.gmail_msg_id, emailDate: r.email_date, createdAt: r.created_at }))
+}
+
+/** One primary-key read: is the connection still active (a disconnect pauses or revokes it first)? */
+export const CONNECTION_ACTIVE_SQL = `SELECT 1 AS ok FROM email_connections WHERE id = ?1 AND status = 'active'`
+export async function connectionIsActive(db: Db, connectionId: string): Promise<boolean> {
+  return (await db.prepare(CONNECTION_ACTIVE_SQL).bind(connectionId).first()) !== null
+}
+
+/** The cron's purge list: disconnected connections (one row per Budget login, so a scan reads two rows). */
+export const REVOKED_CONNECTIONS_SQL = `SELECT id FROM email_connections WHERE status = 'revoked'`
+export async function loadRevokedConnectionIds(db: Db): Promise<string[]> {
+  const { results } = await db.prepare(REVOKED_CONNECTIONS_SQL).all<{ id: string }>()
+  return results.map((r) => r.id)
+}

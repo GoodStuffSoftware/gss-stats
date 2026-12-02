@@ -2,6 +2,8 @@
 
 - **Status:** Accepted (2026-11-23)
 - **Date:** 2026-11-23
+- **Amended by:** [ADR 0011](0011-receipt-originals.md): decisions 4 and 10 now allow a sanitized copy of the email,
+  kept 183 days and owner-only.
 - **Amends:** [ADR 0007](0007-budget-section.md) decision 2 ("nothing else binds" the budget
   database): one more binder, the receipts Worker.
 

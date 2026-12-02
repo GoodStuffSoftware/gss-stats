@@ -13,10 +13,11 @@
 // `email` is removed from the URL with history.replaceState.
 //
 // The review list (ReceiptsReview) is mounted below the status card, only while connected.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatCents } from '../../lib/budget/money'
 import { prepareReceiptImage, ReceiptImageError } from '../../lib/budget/receiptImage'
 import {
+  acceptReceiptsConsent,
   disconnectReceipts,
   fetchReceiptsStatus,
   fetchUpload,
@@ -24,6 +25,7 @@ import {
   type ReceiptRow,
   receiptsMessage,
   receiptsRunMessage,
+  CONSENT_VERSION,
   ReceiptsApiError,
   RECONNECT_CODES,
   startReceiptsConnect,
@@ -43,13 +45,14 @@ const status = ref<ReceiptsStatus | null>(null)
 const loading = ref(true)
 const failed = ref(false)
 const agreed = ref(false)
-const busy = ref<'connect' | 'sync' | 'disconnect' | null>(null)
+const busy = ref<'connect' | 'accept' | 'sync' | 'disconnect' | null>(null)
+const statusCard = ref<HTMLElement | null>(null)
 const notice = ref<{ text: string; tone: 'ok' | 'bad' } | null>(null)
 const modalOpen = ref(false)
 const purge = ref(false)
 const disconnectBtn = ref<HTMLElement | null>(null)
 
-/** The consent text, version 1 (plan section 8; Mike 2026-11-23 added the sharing sentence). */
+/** The consent text, version 2 (v2 adds the 183-day cleaned email copy). Mike 2026-11-23 added the sharing sentence. */
 const CONSENT_LINES = [
   'Read-only access to receipt emails; nothing is sent, deleted or changed.',
   'Receipts you connect are also shown to the other Budget person.',
@@ -208,6 +211,8 @@ const problemCode = computed<string | null>(() => {
 })
 const needsReconnect = computed(() => connection.value?.status === 'needs_reconnect' || (!!problemCode.value && RECONNECT_CODES.has(problemCode.value)))
 const isConnected = computed(() => !!connection.value && connection.value.status !== 'revoked')
+/** The card shows to connect, and once more for a mailbox connected under older wording (its copies wait for the new agreement). */
+const needsConsent = computed(() => !isConnected.value || (connection.value?.consentVersion ?? 0) < CONSENT_VERSION)
 /** The line under the status: the reconnect words, the code's words, or the plain paused line for a paused connection with no code. */
 const problemText = computed(() => {
   if (needsReconnect.value) return receiptsRunMessage('needs_reconnect')
@@ -251,6 +256,24 @@ async function connect() {
     window.location.assign(url)
   } catch (e) {
     notice.value = { text: errText(e), tone: 'bad' }
+    busy.value = null
+  }
+}
+
+/** One-click agreement to the new wording for a mailbox already linked: no Google step, then the card goes away. */
+async function accept() {
+  if (busy.value) return
+  busy.value = 'accept'
+  notice.value = null
+  try {
+    await acceptReceiptsConsent()
+    notice.value = { text: 'Thanks, your agreement is saved. Email copies are kept from now on.', tone: 'ok' }
+    await load()
+    await nextTick()
+    statusCard.value?.focus()
+  } catch (e) {
+    notice.value = { text: errText(e), tone: 'bad' }
+  } finally {
     busy.value = null
   }
 }
@@ -331,33 +354,49 @@ async function disconnect() {
       </div>
     </section>
 
-    <section v-if="!isConnected" class="card rp-card" data-testid="receipts-consent">
+    <section v-if="needsConsent" class="card rp-card" data-testid="receipts-consent">
+      <p v-if="isConnected" class="rp-muted" data-testid="receipts-reconsent">
+        The wording changed: Budget now keeps a cleaned copy of each receipt email. Until you agree, receipts are read as before and no copies are kept.
+      </p>
       <p class="rp-lead">{{ CONSENT_LINES[0] }}</p>
       <p>
         Connect your Gmail so Budget can find receipts and match them to your bank purchases. With your permission this site reads emails
         that look like receipts, once an hour.
       </p>
       <p>
-        It keeps only the extracted facts (store, date, total, tax, order number, items, last four digits of the card) and the email's Gmail
-        id, so you can open it in Gmail. It never stores the email itself. To read each receipt, its text is sent to Anthropic's Claude API,
-        which does not train on it; it is used for nothing else.
+        It keeps the extracted facts (store, date, total, tax, order number, items, last four digits of the card) and the email's Gmail id.
+        It also keeps a cleaned copy of each receipt email, so you can view it from its transaction. Scripts and remote content are removed;
+        pictures embedded in the email are kept. The copy stays in private Cloudflare storage for 183 days after the receipt was added, then
+        is deleted. Only you can view it; the other person sees the receipt fields only. Older receipt emails are copied the same way, a few
+        at a time, by reading them again from Gmail (read-only).
+      </p>
+      <p>
+        To read each receipt, its text is sent to Anthropic's Claude API, which does not train on it; it is used for nothing else. The copy is
+        never sent there.
       </p>
       <p data-testid="receipts-share-line">{{ CONSENT_LINES[1] }}</p>
       <p>
-        You can disconnect at any time, which revokes access and can delete what was extracted. Google shows an "unverified app" warning:
+        You can disconnect at any time, which revokes access, deletes the email copies and can delete what was extracted. Google shows an "unverified app" warning:
         choose Advanced, then continue. This app's use and transfer of information received from Google APIs adheres to the Google API
         Services User Data Policy, including the Limited Use requirements.
       </p>
-      <label class="rp-agree"><input v-model="agreed" type="checkbox" data-testid="receipts-agree" /> I agree</label>
-      <div class="rp-row">
-        <button type="button" class="btn btn-primary rp-btn" :disabled="!agreed || busy === 'connect'" data-testid="receipts-connect" @click="connect">
-          {{ busy === 'connect' ? 'Opening Google…' : 'Connect your email' }}
+      <div v-if="isConnected && !needsReconnect" class="rp-row">
+        <button type="button" class="btn btn-primary rp-btn" :disabled="!!busy" data-testid="receipts-accept" @click="accept">
+          {{ busy === 'accept' ? 'Saving…' : 'Agree' }}
         </button>
       </div>
+      <template v-else>
+        <label class="rp-agree"><input v-model="agreed" type="checkbox" data-testid="receipts-agree" /> I agree</label>
+        <div class="rp-row">
+          <button type="button" class="btn btn-primary rp-btn" :disabled="!agreed || busy === 'connect'" data-testid="receipts-connect" @click="connect">
+            {{ busy === 'connect' ? 'Opening Google…' : isConnected ? 'Agree and reconnect' : 'Connect your email' }}
+          </button>
+        </div>
+      </template>
     </section>
 
-    <template v-else-if="connection">
-      <section class="card rp-card" data-testid="receipts-status">
+    <template v-if="isConnected && connection">
+      <section ref="statusCard" class="card rp-card" tabindex="-1" data-testid="receipts-status">
         <p class="rp-lead" data-testid="receipts-conn-line">
           <span class="rp-dot" :class="{ off: !healthy }" aria-hidden="true"></span>
           <template v-if="connectedAs">Connected as {{ connectedAs }}</template>

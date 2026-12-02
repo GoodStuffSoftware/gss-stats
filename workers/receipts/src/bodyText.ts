@@ -30,7 +30,7 @@ const MAX_OPEN_ELEMENTS = 500
 
 // ---------- decoding ----------
 
-function b64urlToBytes(data: string): Uint8Array {
+export function b64urlToBytes(data: string): Uint8Array {
   const s = data.slice(0, MAX_PART_B64_CHARS).replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/]/g, '')
   const padded = s.length % 4 === 1 ? s.slice(0, -1) : s // a lone trailing char cannot be decoded
   try {
@@ -43,7 +43,7 @@ function b64urlToBytes(data: string): Uint8Array {
   }
 }
 
-function header(part: GmailPart, name: string): string {
+export function header(part: GmailPart, name: string): string {
   const h = part.headers?.find((x) => (x.name ?? '').toLowerCase() === name)
   return (h?.value ?? '').slice(0, 500).toWellFormed()
 }
@@ -92,7 +92,7 @@ function qpToBytes(bytes: Uint8Array): Uint8Array {
 
 /** The decoded text of one text/* part. Gmail already undoes the transfer encoding in `body.data`; the headers are
  *  still honoured when the data arrives encoded (quoted-printable, or base64 inside base64url). */
-function partText(part: GmailPart): string {
+export function partText(part: GmailPart): string {
   const data = part.body?.data
   if (!data) return ''
   let bytes = b64urlToBytes(data)
@@ -250,11 +250,11 @@ export function htmlToText(html: string): string {
 
 // ---------- MIME walk ----------
 
-function looksLikeHtml(s: string): boolean {
+export function looksLikeHtml(s: string): boolean {
   return /<\s*(?:html|body|table|div|p|span|br|td|tr|center|font)[\s>/]/i.test(s.slice(0, 20_000))
 }
 
-function isAttachment(part: GmailPart): boolean {
+export function isAttachment(part: GmailPart): boolean {
   if (part.filename) return true
   return /^\s*attachment/i.test(header(part, 'content-disposition'))
 }
@@ -305,7 +305,7 @@ const INVISIBLE_RANGES: Array<[number, number]> = [
   [0xe0000, 0xe01ef], [0xf0000, 0x10ffff],
 ]
 const hex = (n: number) => '\\u{' + n.toString(16) + '}'
-const INVISIBLE = new RegExp('[' + INVISIBLE_RANGES.map(([a, b]) => hex(a) + '-' + hex(b)).join('') + ']', 'gu')
+export const INVISIBLE = new RegExp('[' + INVISIBLE_RANGES.map(([a, b]) => hex(a) + '-' + hex(b)).join('') + ']', 'gu')
 
 const URLS = /(?:https?:\/\/|www\.)[^\s<>"')\]]*/gi
 

@@ -2,16 +2,17 @@
 // re-match, mark stale, auto-apply when RECEIPTS_AUTO_APPLY is "1", and close the run row with counts and one code.
 // Every error is a fixed code (never Google, mail or model text). Nothing here logs except through ./log (counts, codes).
 import { matchReceipts } from '../../../src/lib/budget/receiptMatch'
-import { extractBodyText } from './bodyText'
+import { extractBodyText, type GmailPart } from './bodyText'
 import { readSecret, type ReceiptsSecretsEnv, type SecretBinding } from './disconnect'
 import { extractReceipt, extractReceiptImage, type ExtractedReceipt } from './extract'
 import { GmailError, RETRY_NEXT_RUN, afterBound, buildReceiptQuery, createGmailClient } from './gmail'
 import { keepDays, selectImageStore, type ImageStoreEnv } from './imageStore'
 import { log } from './log'
+import { COPY_CONSENT_VERSION, ingestOriginal, loadOriginalRow, type OriginalsEnv } from './originalStore'
 import * as S from './store'
 import { TokenCryptoError, decryptToken, reencryptToken } from './tokenCrypto'
 
-export interface Env extends ReceiptsSecretsEnv, ImageStoreEnv {
+export interface Env extends ReceiptsSecretsEnv, ImageStoreEnv, OriginalsEnv {
   RECEIPTS_ANTHROPIC_KEY?: SecretBinding
   RECEIPTS_MODEL?: string
   RECEIPTS_MAX_PER_RUN?: string
@@ -168,6 +169,21 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
   let handledMs = 0 // internalDate of the message the last handle() stored (0 when it stored none)
   let wmMs = 0 // the watermark this run may move to (see the slice loop)
 
+  /** Keep the sanitized original of a just-stored receipt (lightbox plan section 2). Retention counts from the receipt's own created_at:
+   *  `createdAt` for a fresh insert, one primary-key read for a retried row. Never throws and never changes the receipt. */
+  const keepOriginal = async (receiptId: string, gmailMsgId: string, payload: GmailPart, createdAt: Date | null): Promise<void> => {
+    try {
+      let createdAtIso = createdAt?.toISOString() ?? null
+      if (createdAtIso === null) createdAtIso = (await loadOriginalRow(db, receiptId))?.createdAt ?? null
+      if (createdAtIso === null) return
+      const outcome = await ingestOriginal(env, gmail, { connectionId, receiptId, gmailMsgId, createdAtIso, payload, canWrite: () => S.connectionIsActive(db, connectionId) }, clock().getTime())
+      // One fixed event per stored copy (no ids), so a systematic "nothing readable" shows up in the logs instead of hiding behind the marker.
+      if (outcome === 'stored' || outcome === 'marker' || outcome === 'nothing') log(`original_${outcome === 'nothing' ? 'none' : outcome}`)
+    } catch {
+      log('original_failed', {}, 'store_failed')
+    }
+  }
+
   /** Get, extract and store (or complete) one message. Returns a run-ending code, or null to go on. */
   const handle = async (gmailId: string, retry: { id: string } | null): Promise<string | null> => {
     // A disconnect (pause, revoke, purge) while this run is going ends it before the next message is read or paid for.
@@ -202,10 +218,18 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       receipt = r.receipt
     }
     const domain = senderDomain(msg.payload)
-    const stored = retry
-      ? await S.completeReceipt(db, retry.id, receipt, model, domain, clock())
-      : (await S.insertReceipt(db, { connectionId, gmailMsgId: gmailId, emailDate, extracted: receipt, senderDomain: domain, model }, clock())).inserted
+    const insertedAt = clock()
+    let receiptId = retry?.id ?? ''
+    let stored: boolean
+    if (retry) {
+      stored = await S.completeReceipt(db, retry.id, receipt, model, domain, insertedAt)
+    } else {
+      const ins = await S.insertReceipt(db, { connectionId, gmailMsgId: gmailId, emailDate, extracted: receipt, senderDomain: domain, model }, insertedAt)
+      stored = ins.inserted
+      receiptId = ins.id
+    }
     if (stored) {
+      if (receipt.status !== 'skipped' && conn.consentVersion >= COPY_CONSENT_VERSION) await keepOriginal(receiptId, gmailId, msg.payload, retry ? null : insertedAt)
       if (receipt.status === 'skipped') counts.skipped++
       else counts.extracted++
       // Only a stored message counts as handled: one the insert guard dropped (a disconnect landed) must not move the watermark.

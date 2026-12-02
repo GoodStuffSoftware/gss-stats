@@ -16,11 +16,20 @@ export interface UploadsEnv extends BudgetEnv {
   RECEIPTS?: Fetcher
   RECEIPTS_SHARE?: string
   RECEIPTS_IMAGE_SHARE?: string
+  RECEIPTS_ORIGINAL_SHARE?: string
 }
 
 /** `RECEIPTS_IMAGE_SHARE`: `both` (default) lets every listed person see a shared receipt's photo; `owner` only the uploader. */
 export function imageShareBoth(raw: unknown): boolean {
   return (typeof raw === 'string' ? raw.trim().toLowerCase() : '') !== 'owner'
+}
+
+/**
+ * `RECEIPTS_ORIGINAL_SHARE`: the kept copy of an email receipt (the mailbox owner's mail) is owner-only unless this is exactly `both`.
+ * Fail closed: unset, empty or any unknown value is `owner` (unlike `imageShareBoth`, whose default is `both`).
+ */
+export function originalShareBoth(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'both'
 }
 
 /** One call to the receipts Worker. Rejects on a binding failure or timeout (callers answer 502 `unavailable`). */
