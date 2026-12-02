@@ -5,11 +5,18 @@
 
 const NAME = /^[a-z0-9_]{1,40}$/
 
-export function log(event: string, counts: Record<string, number> = {}, code?: string | null): void {
+const PLAID_CODE = /^[A-Z0-9_]{1,64}$/
+
+/** `plaid`: Plaid's own error_type and error_code (fixed upper-case names; never its message or request id). */
+export function log(event: string, counts: Record<string, number> = {}, code?: string | null, plaid?: { type: string; code: string }): void {
   const line: Record<string, string | number> = { event: NAME.test(event) ? event : 'invalid_event' }
   for (const [k, v] of Object.entries(counts)) {
     if (NAME.test(k) && typeof v === 'number' && Number.isFinite(v)) line[k] = Math.trunc(v)
   }
   if (code && NAME.test(code)) line.code = code
+  if (plaid && PLAID_CODE.test(plaid.type) && PLAID_CODE.test(plaid.code)) {
+    line.error_type = plaid.type
+    line.error_code = plaid.code
+  }
   console.log(JSON.stringify(line))
 }

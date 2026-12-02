@@ -2891,7 +2891,8 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     `PLAID_SECRET`, `BANKS_TOKEN_KEY`, `BANKS_TOKEN_KEY_OLD`, and the existing `RECEIPTS_ALLOWED_EMAILS` (bound, not
     copied). Worker vars in `workers/banks/wrangler.toml`: `PLAID_ENV` (`production`), `PLAID_WEBHOOK_URL`
     (`https://stats.goodstuff.software/hooks/plaid`) and `PLAID_REDIRECT_URI` (`https://stats.goodstuff.software/banks/return`,
-    also on the redirect-URI list in the Plaid dashboard). Pages gets no secret and no var, only the `BANKS` service
+    also on the redirect-URI list in the Plaid dashboard; if Plaid refuses it as unregistered, the Worker retries once without it and
+    Link runs OAuth in a popup or new tab, so `/banks/return` goes unused; any other link-token refusal answers 424 `plaid_setup`). Pages gets no secret and no var, only the `BANKS` service
     binding at the top level of `wrangler.toml` (never under `env.preview`: the preview shares the production budget
     database, so its bank routes answer 503 `banks_not_configured`). Bitwarden (prod) keeps the Plaid values as
     `gss-stats--env--PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_SANDBOX_CLIENT_ID`, `PLAID_SANDBOX_SECRET` and

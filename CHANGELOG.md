@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Linking a bank** — Link a bank no longer fails when the bank-return address is not on Plaid's approved list, and a bank-setup problem now shows its own message instead of a generic error.
+
 ## [0.88.1] — 2026-12-02
 
 No user-facing changes.

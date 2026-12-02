@@ -16,13 +16,16 @@ export class PlaidError extends Error {
   readonly status: number
   /** True only when Plaid answered with a JSON error body (so the request was refused, nothing created). Non-JSON or local errors: false. */
   readonly refused: boolean
-  constructor(type: string, code: string, status = 0, refused = false) {
+  /** Plaid said INVALID_FIELD about the redirect URI (not registered in the dashboard). Derived from the message, which is never kept. */
+  readonly redirectRefused: boolean
+  constructor(type: string, code: string, status = 0, refused = false, redirectRefused = false) {
     super(`plaid_${type.toLowerCase()}`) // fixed text only, never Plaid's message
     this.name = 'PlaidError'
     this.type = type
     this.code = code
     this.status = status
     this.refused = refused
+    this.redirectRefused = redirectRefused
   }
 }
 
@@ -83,7 +86,9 @@ export function createPlaidClient(deps: PlaidDeps): PlaidClient {
       }
       if (!res.ok) {
         const e = (json && typeof json === 'object' ? json : {}) as Record<string, unknown>
-        throw new PlaidError(cleanCode(e.error_type, 'API_ERROR'), cleanCode(e.error_code, 'UNKNOWN'), res.status, json !== null && typeof json === 'object')
+        const errorCode = cleanCode(e.error_code, 'UNKNOWN')
+        const redirectRefused = errorCode === 'INVALID_FIELD' && typeof e.error_message === 'string' && /redirect/i.test(e.error_message)
+        throw new PlaidError(cleanCode(e.error_type, 'API_ERROR'), errorCode, res.status, json !== null && typeof json === 'object', redirectRefused)
       }
       return json as T
     } finally {

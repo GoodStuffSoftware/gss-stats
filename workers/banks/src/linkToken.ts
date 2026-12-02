@@ -71,15 +71,26 @@ export async function handleLinkToken(input: RouteInput, deps: Partial<BankDeps>
 
   const plaid: PlaidClient = createPlaidClient({ env, fetch: doFetch, now })
   try {
-    const res = await plaid.post<{ link_token?: unknown; expiration?: unknown }>('/link/token/create', request)
+    let res: { link_token?: unknown; expiration?: unknown }
+    try {
+      res = await plaid.post<{ link_token?: unknown; expiration?: unknown }>('/link/token/create', request)
+    } catch (e) {
+      // The redirect URI is not registered in Plaid's dashboard: retry once without it. On web, Link runs OAuth in a popup
+      // (a new tab on mobile) and needs no redirect. A link token creates no Item, so the retry is harmless.
+      if (!(e instanceof PlaidError && e.redirectRefused && 'redirect_uri' in request)) throw e
+      log('link_redirect_fallback', {}, 'redirect_uri_refused', { type: e.type, code: e.code })
+      const { redirect_uri: _dropped, ...withoutRedirect } = request
+      res = await plaid.post<{ link_token?: unknown; expiration?: unknown }>('/link/token/create', withoutRedirect)
+    }
     if (typeof res.link_token !== 'string' || res.link_token === '') return jsonResponse(502, { ok: false, code: 'plaid_api_error' })
     log('link_token_created', { update: itemId === undefined ? 0 : 1 })
     return jsonResponse(200, { ok: true, linkToken: res.link_token, expiration: typeof res.expiration === 'string' ? res.expiration : null })
   } catch (e) {
     // Update mode: a refusal means this Item's link is bad (INVALID_ACCESS_TOKEN and the like), not our setup. It stays plaid_<type>, the bank-side/relink path.
+    // A setup problem is ours to fix, not a bad gateway, so it answers 424 (a 5xx body may be replaced before it reaches the browser).
     if (itemId === undefined && isSetupRefusal(e)) {
-      log('link_failed', {}, 'plaid_setup')
-      return jsonResponse(502, { ok: false, code: 'plaid_setup' })
+      log('link_failed', {}, 'plaid_setup', { type: (e as PlaidError).type, code: (e as PlaidError).code })
+      return jsonResponse(424, { ok: false, code: 'plaid_setup' })
     }
     return failFromError(e, 'link')
   }

@@ -420,12 +420,61 @@ describe('POST /link-token', () => {
     expect(((await res.json()) as { code: string }).code).toBe('plaid_rate_limit_exceeded')
   })
 
-  it('a refused link token request (our setup, such as an unregistered redirect) maps to 502 plaid_setup, logging only the code', async () => {
-    known[LINK] = () => json({ error_type: 'INVALID_REQUEST', error_code: 'INVALID_FIELD', error_message: 'secret-looking text' }, 400)
+  it('a refused link token request (our setup, not the redirect) maps to 424 plaid_setup, logging only the code and Plaid error type and code', async () => {
+    known[LINK] = () => json({ error_type: 'INVALID_REQUEST', error_code: 'INVALID_FIELD', error_message: 'secret-looking text', request_id: 'req-secret' }, 400)
     const res = await link(makeEnv())
-    expect(res.status).toBe(502)
+    expect(res.status).toBe(424)
     expect(((await res.json()) as { code: string }).code).toBe('plaid_setup')
-    expect(logs.join('\n')).not.toContain('secret-looking')
+    const out = logs.join('\n')
+    expect(out).not.toContain('secret-looking')
+    expect(out).not.toContain('req-secret')
+    expect(out).toContain('"error_type":"INVALID_REQUEST"')
+    expect(out).toContain('"error_code":"INVALID_FIELD"')
+    expect(calls.filter((c) => c.url === LINK)).toHaveLength(1)
+  })
+
+  describe('unregistered redirect URI', () => {
+    const refuse = () => json({ error_type: 'INVALID_REQUEST', error_code: 'INVALID_FIELD', error_message: 'OAuth redirect URI must be configured in the developer dashboard' }, 400)
+    const linkCalls = () => calls.filter((c) => c.url === LINK)
+
+    it('retries once without redirect_uri and returns that token', async () => {
+      const ok = known[LINK]
+      let n = 0
+      known[LINK] = () => (n++ === 0 ? refuse() : ok())
+      const res = await link(makeEnv())
+      expect(res.status).toBe(200)
+      expect(((await res.json()) as { linkToken: string }).linkToken).toBe('link-sandbox-tok')
+      const [first, second] = linkCalls()
+      expect(first.body.redirect_uri).toBe('https://stats.example.com/banks/return')
+      expect('redirect_uri' in second.body).toBe(false)
+      expect({ ...first.body, redirect_uri: undefined, client_id: undefined, secret: undefined }).toEqual({ ...second.body, redirect_uri: undefined, client_id: undefined, secret: undefined })
+      expect(logs.join('\n')).toContain('link_redirect_fallback')
+    })
+
+    it('does not retry other errors', async () => {
+      known[LINK] = () => json({ error_type: 'INVALID_REQUEST', error_code: 'INVALID_FIELD', error_message: 'webhook must be https' }, 400)
+      const res = await link(makeEnv())
+      expect(res.status).toBe(424)
+      expect(linkCalls()).toHaveLength(1)
+      known[LINK] = () => json({ error_type: 'RATE_LIMIT_EXCEEDED', error_code: 'RATE_LIMIT', error_message: 'redirect' }, 429)
+      calls.length = 0
+      expect((await link(makeEnv())).status).toBe(502)
+      expect(linkCalls()).toHaveLength(1)
+    })
+
+    it('a second refusal stops after one retry', async () => {
+      known[LINK] = refuse
+      const res = await link(makeEnv())
+      expect(res.status).toBe(424)
+      expect(linkCalls()).toHaveLength(2)
+    })
+
+    it('does not retry when no redirect is configured', async () => {
+      known[LINK] = refuse
+      const res = await link(makeEnv({ PLAID_REDIRECT_URI: undefined }))
+      expect(res.status).toBe(424)
+      expect(linkCalls()).toHaveLength(1)
+    })
   })
 
   it('a bank-side error on the link token request keeps plaid_<type>', async () => {

@@ -33,7 +33,7 @@ export function failFromError(e: unknown, event: string): Response {
       return fail(503, e.code === 'PLAID_SECRETS_MISSING' ? 'secrets_missing' : 'config_invalid')
     }
     const code = `plaid_${e.type.toLowerCase()}`
-    log(`${event}_failed`, {}, code)
+    log(`${event}_failed`, {}, code, { type: e.type, code: e.code })
     return fail(502, code)
   }
   log(`${event}_failed`, {}, 'server_error')

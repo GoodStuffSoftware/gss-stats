@@ -79,6 +79,13 @@ describe('link-token: a new link', () => {
     noLeak(body)
   })
 
+  it('passes a Worker plaid_setup through as 424 with its fixed code (the page shows the setup text)', async () => {
+    banks.answer('/link-token', 424, { ok: false, code: 'plaid_setup' })
+    const res = await link({ consent: 1 })
+    expect(res.status).toBe(424)
+    expect((await json(res)).error).toBe('plaid_setup')
+  })
+
   it('502 banks_failed when the Worker answers without a token', async () => {
     banks.answer('/link-token', 200, { expiration: 'x' })
     const res = await link({ consent: 1 })

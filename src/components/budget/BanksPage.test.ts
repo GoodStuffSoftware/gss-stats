@@ -119,6 +119,17 @@ describe('states', () => {
     expect(byId('banks-notice').text()).toBe('Bank links are not set up here.')
     expect(handler.open).not.toHaveBeenCalled()
   })
+  it('a Worker plaid_setup (424 from the route) shows the setup text, not the generic line', async () => {
+    await mountPage(none())
+    await byId('banks-agree').setValue(true)
+    await byId('banks-link').trigger('click')
+    await flushPromises()
+    R('POST /api/budget/banks/link-token', { status: 424, body: { error: 'plaid_setup' } })
+    modal('banks-link-confirm')!.click()
+    await flushPromises()
+    expect(byId('banks-notice').text()).toBe('Bank links need a setup fix in the Plaid dashboard. Nothing was linked.')
+    expect(handler.open).not.toHaveBeenCalled()
+  })
 })
 
 describe('slot counter', () => {
