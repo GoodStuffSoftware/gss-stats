@@ -219,7 +219,7 @@ jobs:
       # The Worker bundles workers/banks/ and the repo files its import graph reaches (value imports; a
       # type-only import is erased): from workers/receipts/src/ the token crypto and its helpers
       # (tokenCrypto, disconnect, store, log, gmail), and from src/lib/budget/ the classifier, matcher and
-      # SQL helpers (classifyRow and what it pulls in, pairing, dedupe, sqlFile, mask, dates, types). When the
+      # SQL helpers (classifyRow and what it pulls in, pairing, dedupe, history, plaidCategory, sqlFile, mask, dates, types). When the
       # Worker gains another import from outside workers/banks/, add that file to the pattern below.
       # package-lock.json (the pinned wrangler) and tsconfig.json are inputs too; this workflow file is one,
       # so editing it also redeploys. A manual run, a new/forced branch or an unknown base always deploys.
@@ -237,7 +237,7 @@ jobs:
           if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"; echo "No usable base commit: deploying the banks Worker."; exit 0
           fi
-          changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -E '^(workers/banks/|workers/receipts/src/(disconnect|gmail|log|store|tokenCrypto)\.ts$|src/lib/budget/(categoryName|classifyRow|dates|dedupe|kind|mask|merchant|normalize|pairing|receiptMatch|review|rules|sqlFile|storeSplit|types)\.ts$|package-lock\.json$|tsconfig\.json$|\.github/workflows/deploy\.yml$)' | grep -vE '\.(test|spec)\.[cm]?[jt]s$' || true)
+          changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -E '^(workers/banks/|workers/receipts/src/(disconnect|gmail|log|store|tokenCrypto)\.ts$|src/lib/budget/(categoryName|classifyRow|dates|dedupe|history|kind|mask|merchant|normalize|pairing|plaidCategory|receiptMatch|review|rules|sqlFile|storeSplit|types)\.ts$|package-lock\.json$|tsconfig\.json$|\.github/workflows/deploy\.yml$)' | grep -vE '\.(test|spec)\.[cm]?[jt]s$' || true)
           if [ -n "$changed" ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"; echo "Banks Worker inputs changed:"; echo "$changed"
           else
