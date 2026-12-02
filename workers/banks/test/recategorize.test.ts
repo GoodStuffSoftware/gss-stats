@@ -364,7 +364,7 @@ describe('guards: a touched row is left alone, by the read and by the UPDATE', (
     expect(row(control)).toMatchObject({ category_id: 'shopping', category_source: 'auto' })
   })
 
-  it('a statement row (statement_end set, no bank_txns row) and a row with no mapping at all are not the synced pass's', async () => {
+  it('a statement row (statement_end set, no bank_txns row) and a row with no mapping at all are not for the synced pass', async () => {
     const stmt = bankRow(ZEBRA, { statement_end: '2026-11-30' }, { role: 'none' })
     const orphan = bankRow(ZEBRA, {}, { role: 'none' }) // a synced row whose mapping was deleted: 0.93.0 never touched it either
     expect(await rec()).toBe(0)
