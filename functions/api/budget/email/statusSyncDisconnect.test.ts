@@ -9,6 +9,7 @@ import type { BudgetData, BudgetEnv } from '../../../_lib/budgetAccess'
 import { createBudgetDb, type FakeBudgetDb } from '../../../_lib/testing/budgetDb'
 import { onRequest as catchAll } from '../[[path]]'
 import { onRequest as middleware } from '../_middleware'
+import { onRequest as consent } from './consent'
 import { onRequest as disconnect } from './disconnect'
 import { nextRunAt, onRequest as status } from './status'
 import { onRequest as sync, SYNC_MIN_GAP_MS } from './sync'
@@ -26,9 +27,9 @@ const KEY_ID = '0a1b2c3d'
 const TOKEN_CT = 'Q0lQSEVSVEVYVC1BLVNFQ1JFVA=='
 const MARKER_ERR = 'api_rejected'
 
-const HANDLERS = { status, sync, disconnect } as const
+const HANDLERS = { status, sync, disconnect, consent } as const
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']
-const SUPPORTED: Record<keyof typeof HANDLERS, string[]> = { status: ['GET', 'HEAD'], sync: ['POST'], disconnect: ['POST'] }
+const SUPPORTED: Record<keyof typeof HANDLERS, string[]> = { status: ['GET', 'HEAD'], sync: ['POST'], disconnect: ['POST'], consent: ['POST'] }
 
 function env(db: FakeBudgetDb, extra: Partial<BudgetEnv> & Record<string, unknown> = {}): BudgetEnv {
   return {
@@ -318,6 +319,58 @@ describe('POST sync', () => {
       expect(await j(res)).toEqual({ error: 'receipts_failed' })
       expect(db.get<{ error_code: string; finished_at: string }>('SELECT error_code, finished_at FROM receipt_sync_runs')?.error_code).toBe('worker_failed')
     }
+  })
+})
+
+describe('POST consent', () => {
+  const version = (id: string) => db.get<{ consent_version: number }>(`SELECT consent_version FROM email_connections WHERE id = '${id}'`)?.consent_version
+  const post = (who: string | null) => call(env(db), who, 'consent', 'POST')
+
+  it('is 403 for a login not on the Budget allowlist and changes nothing', async () => {
+    conn(CONN_A, A, SUB_A)
+    const { res } = await post(UNLISTED)
+    expect(res.status).toBe(403)
+    expect(version(CONN_A)).toBe(1)
+  })
+
+  it("never touches another person's connection (404 for a person with none)", async () => {
+    conn(CONN_B, B, SUB_B)
+    const { res } = await post(A)
+    expect(res.status).toBe(404)
+    expect(version(CONN_B)).toBe(1)
+  })
+
+  it('leaves the other person alone when the caller has a connection too', async () => {
+    conn(CONN_A, A, SUB_A)
+    conn(CONN_B, B, SUB_B)
+    expect((await post(A)).res.status).toBe(200)
+    expect(version(CONN_A)).toBe(2)
+    expect(version(CONN_B)).toBe(1)
+  })
+
+  it('does not update a revoked connection', async () => {
+    conn(CONN_A, A, SUB_A, { status: 'revoked', token_ct: null, token_iv: null, key_id: null })
+    const { res } = await post(A)
+    expect(res.status).toBe(404)
+    expect(version(CONN_A)).toBe(1)
+  })
+
+  it('moves v1 to 2 for an active or paused connection', async () => {
+    conn(CONN_A, A, SUB_A, { status: 'paused' })
+    const { res } = await post(A)
+    expect(res.status).toBe(200)
+    expect(await j(res)).toEqual({ ok: true, consentVersion: 2 })
+    expect(version(CONN_A)).toBe(2)
+  })
+
+  it('keeps 2 at 2, keeps a higher version, and leaves consented_at alone', async () => {
+    conn(CONN_A, A, SUB_A, { consent_version: 2 })
+    expect((await post(A)).res.status).toBe(200)
+    expect(version(CONN_A)).toBe(2)
+    expect(db.get<{ consented_at: string }>(`SELECT consented_at FROM email_connections WHERE id = '${CONN_A}'`)?.consented_at).toBe(NOW)
+    db.sqlite.prepare('UPDATE email_connections SET consent_version = 3 WHERE id = ?').run(CONN_A)
+    expect((await post(A)).res.status).toBe(200)
+    expect(version(CONN_A)).toBe(3)
   })
 })
 

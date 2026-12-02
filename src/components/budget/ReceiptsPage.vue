@@ -13,10 +13,11 @@
 // `email` is removed from the URL with history.replaceState.
 //
 // The review list (ReceiptsReview) is mounted below the status card, only while connected.
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { formatCents } from '../../lib/budget/money'
 import { prepareReceiptImage, ReceiptImageError } from '../../lib/budget/receiptImage'
 import {
+  acceptReceiptsConsent,
   disconnectReceipts,
   fetchReceiptsStatus,
   fetchUpload,
@@ -44,7 +45,8 @@ const status = ref<ReceiptsStatus | null>(null)
 const loading = ref(true)
 const failed = ref(false)
 const agreed = ref(false)
-const busy = ref<'connect' | 'sync' | 'disconnect' | null>(null)
+const busy = ref<'connect' | 'accept' | 'sync' | 'disconnect' | null>(null)
+const statusCard = ref<HTMLElement | null>(null)
 const notice = ref<{ text: string; tone: 'ok' | 'bad' } | null>(null)
 const modalOpen = ref(false)
 const purge = ref(false)
@@ -258,6 +260,24 @@ async function connect() {
   }
 }
 
+/** One-click agreement to the new wording for a mailbox already linked: no Google step, then the card goes away. */
+async function accept() {
+  if (busy.value) return
+  busy.value = 'accept'
+  notice.value = null
+  try {
+    await acceptReceiptsConsent()
+    notice.value = { text: 'Thanks, your agreement is saved. Email copies are kept from now on.', tone: 'ok' }
+    await load()
+    await nextTick()
+    statusCard.value?.focus()
+  } catch (e) {
+    notice.value = { text: errText(e), tone: 'bad' }
+  } finally {
+    busy.value = null
+  }
+}
+
 async function checkNow() {
   if (busy.value) return
   busy.value = 'sync'
@@ -360,16 +380,23 @@ async function disconnect() {
         choose Advanced, then continue. This app's use and transfer of information received from Google APIs adheres to the Google API
         Services User Data Policy, including the Limited Use requirements.
       </p>
-      <label class="rp-agree"><input v-model="agreed" type="checkbox" data-testid="receipts-agree" /> I agree</label>
-      <div class="rp-row">
-        <button type="button" class="btn btn-primary rp-btn" :disabled="!agreed || busy === 'connect'" data-testid="receipts-connect" @click="connect">
-          {{ busy === 'connect' ? 'Opening Google…' : isConnected ? 'Agree and reconnect' : 'Connect your email' }}
+      <div v-if="isConnected && !needsReconnect" class="rp-row">
+        <button type="button" class="btn btn-primary rp-btn" :disabled="!!busy" data-testid="receipts-accept" @click="accept">
+          {{ busy === 'accept' ? 'Saving…' : 'Agree' }}
         </button>
       </div>
+      <template v-else>
+        <label class="rp-agree"><input v-model="agreed" type="checkbox" data-testid="receipts-agree" /> I agree</label>
+        <div class="rp-row">
+          <button type="button" class="btn btn-primary rp-btn" :disabled="!agreed || busy === 'connect'" data-testid="receipts-connect" @click="connect">
+            {{ busy === 'connect' ? 'Opening Google…' : isConnected ? 'Agree and reconnect' : 'Connect your email' }}
+          </button>
+        </div>
+      </template>
     </section>
 
     <template v-if="isConnected && connection">
-      <section class="card rp-card" data-testid="receipts-status">
+      <section ref="statusCard" class="card rp-card" tabindex="-1" data-testid="receipts-status">
         <p class="rp-lead" data-testid="receipts-conn-line">
           <span class="rp-dot" :class="{ off: !healthy }" aria-hidden="true"></span>
           <template v-if="connectedAs">Connected as {{ connectedAs }}</template>

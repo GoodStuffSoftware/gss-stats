@@ -98,12 +98,38 @@ describe('ReceiptsPage states', () => {
     expect(assign).toHaveBeenCalledWith('https://accounts.google.com/consent')
   })
 
-  it('a mailbox connected under the older wording sees the card once more, with Agree and reconnect; the status stays', async () => {
+  it('a mailbox connected under the older wording sees the card once more, with one Agree button; the status stays', async () => {
     await mountPage(connected({ consentVersion: 1 }))
     expect(byId('receipts-consent').exists()).toBe(true)
     expect(byId('receipts-reconsent').exists()).toBe(true)
-    expect(byId('receipts-connect').text()).toBe('Agree and reconnect')
+    expect(byId('receipts-accept').text()).toBe('Agree')
+    expect(byId('receipts-connect').exists()).toBe(false)
     expect(byId('receipts-status').exists()).toBe(true)
+  })
+
+  it('Agree posts to /consent without Google, hides the card, says so and moves focus to the status', async () => {
+    const assign = vi.fn()
+    vi.stubGlobal('location', { ...window.location, href: window.location.href, assign })
+    await mountPage(connected({ consentVersion: 1 }))
+    routes['POST /api/budget/email/consent'] = [{ body: { ok: true, consentVersion: 2 } }]
+    routes['GET /api/budget/email/status'] = [{ body: connected({ consentVersion: 2 }) }]
+    routes['GET /api/budget/email/receipts?status=suggested'] = [{ body: { receipts: [], nextCursor: null } }]
+    routes['GET /api/budget/meta'] = [{ body: { people: [], accounts: [], categories: [], range: { min: null, max: null } } }]
+    await byId('receipts-accept').trigger('click')
+    await flushPromises()
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/budget/email/consent' && c[1].method === 'POST')).toBe(true)
+    expect(fetchMock.mock.calls.some((c) => c[0] === '/api/budget/email/connect')).toBe(false)
+    expect(assign).not.toHaveBeenCalled()
+    expect(byId('receipts-consent').exists()).toBe(false)
+    expect(byId('receipts-notice').attributes('role')).toBe('status')
+    expect(byId('receipts-notice').text()).toContain('agreement is saved')
+    expect(document.activeElement).toBe(byId('receipts-status').element)
+  })
+
+  it('an older mailbox that needs a reconnect keeps Agree and reconnect through Google', async () => {
+    await mountPage(connected({ consentVersion: 1, status: 'needs_reconnect' }))
+    expect(byId('receipts-accept').exists()).toBe(false)
+    expect(byId('receipts-connect').text()).toBe('Agree and reconnect')
   })
 
   it('a mailbox already on the current wording sees no card', async () => {

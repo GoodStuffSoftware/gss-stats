@@ -276,6 +276,11 @@ export function startReceiptsConnect(): Promise<{ url: string }> {
   return call<{ url: string }>('/connect', post({ consent: CONSENT_VERSION }))
 }
 
+/** Accepts the current consent wording for the connection already linked; no Google step. 404 `not_connected` otherwise. */
+export function acceptReceiptsConsent(): Promise<{ ok: true; consentVersion: number }> {
+  return call('/consent', { method: 'POST' })
+}
+
 /** "Check now". 429 `rate_limited` (retryAfterSec), 503 `receipts_unavailable`, 502 `receipts_failed`. */
 export function syncReceiptsNow(): Promise<{ ok: true }> {
   return call<{ ok: true }>('/sync', { method: 'POST' })
