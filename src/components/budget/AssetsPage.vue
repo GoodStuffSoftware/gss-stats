@@ -6,22 +6,26 @@
 // trend card come in later legs.
 //
 // Props: `person` (a person id, or null for everyone), `people` (id -> name for the Person column), `dark`.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchAssets } from '../../lib/budget/clientRead'
 import { paletteSlot } from '../../lib/budget/colors'
-import { formatApr } from '../../lib/budget/pieModel'
+import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
+import { formatApr, interestBarConfig } from '../../lib/budget/pieModel'
 import { formatAmount, formatDate } from '../../lib/budget/tableModel'
 import type { AssetRow, AssetsResponse, AssetType, Person } from '../../lib/budget/types'
+import BaseChart from '../charts/BaseChart.vue'
 import DrillPie, { type PieSlice } from '../charts/DrillPie.vue'
 import AssetTrendCard from './AssetTrendCard.vue'
 import Crumbs from '../nav/Crumbs.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
 
-const props = withDefaults(defineProps<{ person: string | null; people?: Person[]; dark?: boolean }>(), { people: () => [], dark: false })
+const props = withDefaults(defineProps<{ person: string | null; people?: Person[]; dark?: boolean; canEdit?: boolean }>(), { people: () => [], dark: false, canEdit: false })
+// `open-loan`: the Add balance link on a debt with no rate; the parent opens the Loans page on that loan (the same hop as DebtPanel's `open`).
+const emit = defineEmits<{ 'open-loan': [accountId: string] }>()
 
 type Group = 'type' | 'tax'
 type TaxGroup = 'taxable' | 'retirement' | 'property'
-type DebtSort = 'balance' | 'rate'
+type DebtSort = 'balance' | 'rate' | 'interest'
 type AprSource = AssetsResponse['debts'][number]['aprSource']
 
 const GROUP_OPTIONS: SegOption[] = [
@@ -31,6 +35,7 @@ const GROUP_OPTIONS: SegOption[] = [
 const SORT_OPTIONS: SegOption[] = [
   { value: 'balance', label: 'Balance', testid: 'debts-sort-balance' },
   { value: 'rate', label: 'Rate', testid: 'debts-sort-rate' },
+  { value: 'interest', label: 'Interest', testid: 'debts-sort-interest' },
 ]
 const TYPE_LABEL: Record<AssetType, string> = {
   cash: 'Cash', savings: 'Savings', investment: 'Investments', retirement: 'Retirement', property: 'Property',
@@ -44,6 +49,14 @@ const APR_SOURCE: Record<NonNullable<AprSource>, string> = {
 }
 const KIND_LABEL: Record<string, string> = { card: 'Card', loan: 'Loan', line_of_credit: 'Line of credit' }
 const TOP_LABEL = 'All assets'
+
+// Below 1024 px every row collapses to two lines (no sideways scroll); from 1024 px the full columns stay.
+const NARROW_QUERY = '(max-width: 1023.98px)'
+const narrowMql = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_QUERY) : null
+const narrow = ref(narrowMql?.matches ?? false)
+const onNarrow = () => { narrow.value = narrowMql?.matches ?? false }
+narrowMql?.addEventListener?.('change', onNarrow)
+onBeforeUnmount(() => narrowMql?.removeEventListener?.('change', onNarrow))
 
 const data = ref<AssetsResponse | null>(null)
 const loading = ref(true)
@@ -117,18 +130,21 @@ const pieLabel = computed(() => `Assets in ${openedLabel.value}`)
 const sortedAssets = computed(() => [...(data.value?.assets ?? [])].sort((a, b) => (b.balanceCents ?? 0) - (a.balanceCents ?? 0)))
 const debtSort = ref<DebtSort>('balance')
 type DebtRow = AssetsResponse['debts'][number]
+// A plain sort inside the group, largest first; a debt with no figure for the sort key goes last.
 const sortDebts = (rows: DebtRow[]) => [...rows].sort((a, b) => {
-  if (debtSort.value === 'rate') {
-    if (a.aprBp === null && b.aprBp === null) return 0
-    if (a.aprBp === null) return 1
-    if (b.aprBp === null) return -1
-    return b.aprBp - a.aprBp
+  if (debtSort.value !== 'balance') {
+    const key = (d: DebtRow) => (debtSort.value === 'rate' ? d.aprBp : yearlyInterestCents(d.balanceCents, d.aprBp))
+    const ka = key(a), kb = key(b)
+    if (ka === null && kb === null) return 0
+    if (ka === null) return 1
+    if (kb === null) return -1
+    if (kb !== ka) return kb - ka
   }
   return (b.balanceCents ?? 0) - (a.balanceCents ?? 0)
 })
 const ownDebts = computed(() => sortDebts((data.value?.debts ?? []).filter((d) => !d.cosigned)))
 const cosignedDebts = computed(() => sortDebts((data.value?.debts ?? []).filter((d) => d.cosigned)))
-interface Col<T> { key: string; label: string; num?: boolean; chip?: boolean; testid?: string; cell: (row: T) => string }
+interface Col<T> { key: string; label: string; num?: boolean; chip?: boolean; testid?: string; pre?: string; post?: string; cell: (row: T) => string }
 const ASSET_COLUMNS: Col<AssetRow>[] = [
   { key: 'label', label: 'Account', cell: (a) => (mask(a) ? `${a.label} ••${mask(a)}` : a.label) },
   { key: 'type', label: 'Type', chip: true, testid: 'chip-type', cell: (a) => TYPE_CHIP[a.assetType] ?? a.assetType },
@@ -138,16 +154,24 @@ const ASSET_COLUMNS: Col<AssetRow>[] = [
   { key: 'asOf', label: 'As of', cell: (a) => asOfText(a.asOf) },
   { key: 'source', label: 'Source', cell: (a) => (a.ref.kind === 'bank' ? 'from bank' : 'entered') + (a.counted ? '' : ' (not counted)') },
 ]
-// A later leg adds "Interest / month" and "Interest / year" here: one more entry per column, nothing else changes.
 const DEBT_COLUMNS: Col<DebtRow>[] = [
   { key: 'label', label: 'Debt', cell: (d) => (d.last4 ? `${d.label} ••${d.last4}` : d.label) },
-  { key: 'kind', label: 'Type', cell: (d) => KIND_LABEL[d.kind] ?? d.kind },
+  { key: 'kind', label: 'Type', cell: (d) => kindLabel(d.kind) },
   { key: 'balance', label: 'Balance', num: true, cell: (d) => debtBalance(d) },
   { key: 'rate', label: 'Rate', testid: 'debt-rate', cell: (d) => rateText(d) },
   { key: 'rateSource', label: 'Rate source', cell: (d) => (d.aprBp !== null && d.aprSource ? APR_SOURCE[d.aprSource] : '') },
   { key: 'asOf', label: 'As of', cell: (d) => asOfText(d.asOf) },
+  { key: 'intMonth', label: 'Interest / month (about)', num: true, testid: 'debt-int-month', pre: 'About ', post: ' / mo', cell: (d) => interestText(monthlyInterestCents(d.balanceCents, d.aprBp)) },
+  { key: 'intYear', label: 'Interest / year (about)', num: true, testid: 'debt-int-year', pre: 'About ', post: ' / yr', cell: (d) => interestText(yearlyInterestCents(d.balanceCents, d.aprBp)) },
 ]
+const COLS = DEBT_COLUMNS.length
+const interestText = (c: number | null) => (c === null ? '–' : formatAmount(c))
 const rateText = (d: DebtRow) => (d.aprBp === null ? 'Rate not known' : formatApr(d.aprBp))
+// ── Interest ─────────────────────────────────────────────────────────────────────────────────────────────
+const interest = computed(() => debtInterestSummary((data.value?.debts ?? []).map((d) => ({ ...d, cosigned: !!d.cosigned }))))
+const kindLabel = (k: string) => KIND_LABEL[k] ?? k
+const interestBars = computed(() => interest.value.byKind.map((b) => ({ label: kindLabel(b.kind), cents: b.cents })))
+const interestConfig = computed(() => interestBarConfig(interestBars.value, props.dark))
 const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' : formatAmount(Math.max(0, d.balanceCents)))
 </script>
 
@@ -192,29 +216,29 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 
       <section class="ap-card ap-holdings" aria-label="Holdings" data-testid="holdings">
         <div class="ap-scroll">
-          <table class="ap-table" data-testid="holdings-table">
+          <table class="ap-table" :class="{ 'ap-stack': narrow }" data-testid="holdings-table">
             <tbody data-testid="group-assets">
-              <tr class="ap-group"><th colspan="8" scope="colgroup"><h3 class="ap-h3">Assets</h3></th></tr>
+              <tr class="ap-group"><th :colspan="COLS" scope="colgroup"><h3 class="ap-h3">Assets</h3></th></tr>
               <tr class="ap-cols">
                 <th v-for="c in ASSET_COLUMNS" :key="c.key" scope="col" :class="c.num ? 'ap-num' : ''">{{ c.label }}</th>
               </tr>
-              <tr v-if="!sortedAssets.length"><td colspan="8" class="ap-note" data-testid="assets-empty">No assets yet.</td></tr>
-              <tr v-for="a in sortedAssets" :key="keyOf(a)" class="ap-row" data-testid="asset-row" :data-key="keyOf(a)">
-                <td v-for="c in ASSET_COLUMNS" :key="c.key" :class="c.num ? 'ap-num' : ''" :data-testid="c.testid">
+              <tr v-if="!sortedAssets.length"><td :colspan="COLS" class="ap-note" data-testid="assets-empty">No assets yet.</td></tr>
+              <tr v-for="a in sortedAssets" :key="keyOf(a)" class="ap-row" :class="`ap-r-${a.ref.kind}`" data-testid="asset-row" :data-key="keyOf(a)">
+                <td v-for="c in ASSET_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid">
                   <template v-if="c.chip"><span class="ap-chip">{{ c.cell(a) }}</span></template>
                   <template v-else>{{ c.cell(a) }}</template>
                 </td>
               </tr>
               <tr class="ap-sum" data-testid="assets-subtotal">
                 <th colspan="2" scope="row">Total assets</th>
-                <td class="ap-num">{{ formatAmount(data.assetsCents) }}</td>
-                <td colspan="5" />
+                <td class="ap-num ap-c-balance">{{ formatAmount(data.assetsCents) }}</td>
+                <td :colspan="COLS - 3" />
               </tr>
             </tbody>
 
             <tbody data-testid="group-debts">
               <tr class="ap-group">
-                <th colspan="8" scope="colgroup">
+                <th :colspan="COLS" scope="colgroup">
                   <div class="ap-list-head">
                     <h3 class="ap-h3">Debts</h3>
                     <SegmentedControl :options="SORT_OPTIONS" :model-value="debtSort" label="Sort debts" size="compact" @update:model-value="(s) => (debtSort = s as DebtSort)" />
@@ -223,36 +247,56 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               </tr>
               <tr class="ap-cols">
                 <th v-for="c in DEBT_COLUMNS" :key="c.key" scope="col" :class="c.num ? 'ap-num' : ''">{{ c.label }}</th>
-                <th :colspan="8 - DEBT_COLUMNS.length" />
               </tr>
-              <tr v-if="!ownDebts.length"><td colspan="8" class="ap-note" data-testid="debts-empty">No debts.</td></tr>
+              <tr v-if="!ownDebts.length"><td :colspan="COLS" class="ap-note" data-testid="debts-empty">No debts.</td></tr>
               <tr v-for="d in ownDebts" :key="d.accountId" class="ap-row" data-testid="debt-row">
-                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="c.num ? 'ap-num' : ''" :data-testid="c.testid">{{ c.cell(d) }}</td>
-                <td :colspan="8 - DEBT_COLUMNS.length" />
+                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid" :data-pre="c.pre" :data-post="c.post">
+                  {{ c.cell(d) }}
+                  <button
+                    v-if="c.key === 'rate' && d.aprBp === null && canEdit"
+                    type="button"
+                    class="btn ap-add"
+                    :data-testid="`debt-add-${d.accountId}`"
+                    @click="emit('open-loan', d.accountId)"
+                  >Add balance</button>
+                </td>
               </tr>
               <tr class="ap-sum" data-testid="debts-subtotal">
                 <th colspan="2" scope="row">Total debts</th>
-                <td class="ap-num">{{ formatAmount(data.debtsCents) }}</td>
-                <td colspan="5" />
+                <td class="ap-num ap-c-balance">{{ formatAmount(data.debtsCents) }}</td>
+                <td :colspan="COLS - 4" />
+                <td class="ap-num ap-c-intYear" data-testid="debts-interest-year" data-pre="About " data-post=" / yr">{{ formatAmount(interest.yearlyCents) }}</td>
+              </tr>
+              <tr v-if="interest.withoutRate > 0" class="ap-miss">
+                <td :colspan="COLS" class="ap-note" data-testid="debts-no-rate">
+                  {{ interest.withoutRate }} without a rate, left out of the interest total
+                </td>
               </tr>
             </tbody>
 
             <tbody v-if="cosignedDebts.length" data-testid="group-cosigned">
-              <tr class="ap-group"><th colspan="8" scope="colgroup"><h3 class="ap-h3">Cosigned debts (not in the totals)</h3></th></tr>
+              <tr class="ap-group"><th :colspan="COLS" scope="colgroup"><h3 class="ap-h3">Cosigned debts (not in the totals)</h3></th></tr>
               <tr v-for="d in cosignedDebts" :key="d.accountId" class="ap-row" data-testid="cosigned-row">
-                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="c.num ? 'ap-num' : ''">{{ c.cell(d) }}</td>
-                <td :colspan="8 - DEBT_COLUMNS.length" />
+                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-pre="c.pre" :data-post="c.post">{{ c.cell(d) }}</td>
               </tr>
             </tbody>
 
             <tfoot data-testid="group-networth">
               <tr class="ap-sum ap-net" data-testid="networth-row">
                 <th colspan="2" scope="row">Net worth</th>
-                <td class="ap-num">{{ formatAmount(data.netWorthCents) }}</td>
-                <td colspan="5" />
+                <td class="ap-num ap-c-balance">{{ formatAmount(data.netWorthCents) }}</td>
+                <td :colspan="COLS - 3" />
               </tr>
             </tfoot>
           </table>
+        </div>
+      </section>
+
+      <section v-if="interestBars.length" class="ap-card" aria-label="Yearly interest by type" data-testid="interest-chart">
+        <h3 class="ap-h3">Yearly interest by type</h3>
+        <p class="ap-sub">About, from each balance and rate. Debts with no rate are not in it.</p>
+        <div class="ap-chart" role="img" aria-label="Yearly interest by debt type, about">
+          <BaseChart :config="interestConfig" :drill-open="false" />
         </div>
       </section>
 
@@ -383,6 +427,92 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
   margin: 0;
   font-size: 12px;
   color: rgb(var(--ink-3));
+}
+.ap-chart {
+  position: relative;
+  height: 220px;
+  margin-top: 8px;
+}
+.ap-add {
+  margin-inline-start: 6px;
+}
+/* Phone and tablet (below 1024 px): each row is two lines, label and balance on top, the rest beneath. */
+.ap-table.ap-stack {
+  min-width: 0;
+}
+.ap-stack,
+.ap-stack tbody,
+.ap-stack tfoot,
+.ap-stack tr,
+.ap-stack th,
+.ap-stack td {
+  display: block;
+}
+.ap-stack .ap-cols {
+  display: none;
+}
+.ap-stack .ap-group th {
+  padding: 14px 0 4px;
+}
+.ap-stack .ap-row,
+.ap-stack .ap-sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  padding: 8px 0;
+}
+.ap-stack .ap-row {
+  border-bottom: 1px solid rgb(var(--line));
+}
+.ap-stack .ap-row td,
+.ap-stack .ap-sum th,
+.ap-stack .ap-sum td {
+  padding: 0;
+  border: 0;
+}
+.ap-stack td:empty {
+  display: none;
+}
+.ap-stack .ap-row td {
+  order: 2;
+  flex: 0 0 auto;
+  margin-inline-end: 10px;
+  padding-top: 2px;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+}
+.ap-stack .ap-row td.ap-c-label {
+  order: 0;
+  flex: 1 1 calc(100% - 8.5rem);
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  font-weight: 500;
+  color: rgb(var(--ink));
+}
+.ap-stack .ap-row td.ap-c-balance {
+  order: 1;
+  flex: 0 0 8.5rem;
+  margin: 0;
+  font-size: 14px;
+  color: rgb(var(--ink));
+}
+.ap-stack .ap-sum th {
+  flex: 1 1 0;
+}
+.ap-stack .ap-sum td {
+  flex: 0 0 auto;
+  margin-inline-start: 10px;
+}
+.ap-stack td[data-pre]::before {
+  content: attr(data-pre);
+}
+.ap-stack td[data-post]::after {
+  content: attr(data-post);
+}
+.ap-stack .ap-miss td {
+  padding: 6px 0 0;
 }
 @media (min-width: 1024px) {
   .ap-top {

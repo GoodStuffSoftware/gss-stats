@@ -2,8 +2,10 @@
 // then merchant or account, then purchase) and the debt pie. Colours come from colors.ts, the same function the
 // table's category dots use. More than MAX_SLICES slices fold into one bucket ("6 smaller categories": never
 // the word "Other", which is a real category's name); picking the bucket lists what it holds.
+import type { ChartConfiguration } from 'chart.js'
 import type { PieSlice } from '../../components/charts/DrillPie.vue'
 import { CATEGORY_PALETTE, categoryColor, OTHER_COLOR, shadeOf } from './colors'
+import { formatAmount } from './tableModel'
 import type { Category, DebtSlice, SummaryResponse, SummarySlice } from './types'
 import type { DrillStep } from './viewState'
 
@@ -107,4 +109,23 @@ export function debtSlices(debts: DebtSlice[], max = MAX_SLICES): { slices: PieS
   })
   slices.sort((a, b) => b.value - a.value || a.key.localeCompare(b.key))
   return { slices: foldSlices(slices, max, 'debts'), noBalance, settled, cosigned }
+}
+
+/** The "Yearly interest by type" bar chart (Assets page): one bar per entry. Pure: data in, Chart.js config out. */
+export function interestBarConfig(bars: Array<{ label: string; cents: number }>, dark: boolean): ChartConfiguration {
+  const ink = dark ? '#A89F92' : '#8A8278'
+  const grid = dark ? 'rgba(255,255,255,0.08)' : '#E7E2D7'
+  return {
+    type: 'bar',
+    data: { labels: bars.map((b) => b.label), datasets: [{ data: bars.map((b) => b.cents / 100), backgroundColor: '#E0722C', borderRadius: 3 }] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => formatAmount(Math.round(Number(ctx.raw) * 100)) } } },
+      scales: {
+        x: { ticks: { color: ink }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: ink, callback: (v) => formatAmount(Math.round(Number(v) * 100)) }, grid: { color: grid } },
+      },
+    },
+  } as ChartConfiguration
 }

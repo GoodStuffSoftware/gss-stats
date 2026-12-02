@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssetRow, AssetsResponse } from '../../lib/budget/types'
+import BaseChart from '../charts/BaseChart.vue'
 import DrillPie from '../charts/DrillPie.vue'
 import AssetsPage from './AssetsPage.vue'
 
@@ -35,10 +36,10 @@ const DATA: AssetsResponse = {
 }
 let fetchMock: ReturnType<typeof vi.fn>
 const mounted: VueWrapper[] = []
-async function mountPage(data: AssetsResponse = DATA, person: string | null = null) {
+async function mountPage(data: AssetsResponse = DATA, person: string | null = null, extra: Record<string, unknown> = {}) {
   fetchMock = vi.fn(async () => json(data))
   vi.stubGlobal('fetch', fetchMock)
-  const w = mount(AssetsPage, { props: { person, people: [{ id: 'p1', label: 'Alex' }] }, attachTo: document.body })
+  const w = mount(AssetsPage, { props: { person, people: [{ id: 'p1', label: 'Alex' }], ...extra }, attachTo: document.body, global: { stubs: { BaseChart: true } } })
   mounted.push(w)
   await flushPromises()
   return w
@@ -67,7 +68,7 @@ describe('AssetsPage', () => {
     expect(w.get('[data-testid=assets-subtotal]').text()).toContain('$15,000.00')
     expect(w.get('[data-testid=debts-subtotal]').text()).toContain('$3,000.00')
     expect(w.find('[data-testid=assets-list]').exists()).toBe(false)
-    expect(w.get('[data-testid=holdings]').element.nextElementSibling?.getAttribute('data-testid')).toBe('compare-slot')
+    expect(w.get('[data-testid=interest-chart]').element.nextElementSibling?.getAttribute('data-testid')).toBe('compare-slot')
   })
 
   it('lists every asset with chips, person, as-of and its source', async () => {
@@ -146,6 +147,74 @@ describe('AssetsPage', () => {
     await w.setProps({ person: 'p2' })
     await flushPromises()
     expect(w.find('[data-testid=assets-retry]').exists()).toBe(true)
+  })
+
+  it('adds about-interest columns per debt and the yearly total to the Debts subtotal, cosigned shown but not totalled', async () => {
+    const w = await mountPage()
+    const card = w.findAll('[data-testid=debt-row]').find((r) => r.text().includes('Card A'))!
+    expect(card.get('[data-testid=debt-int-month]').text()).toBe('$16.66')
+    expect(card.get('[data-testid=debt-int-year]').text()).toBe('$199.92')
+    const car = w.findAll('[data-testid=debt-row]').find((r) => r.text().includes('Car loan'))!
+    expect(car.get('[data-testid=debt-int-year]').text()).toBe('–')
+    const cos = w.get('[data-testid=cosigned-row]')
+    expect(cos.text()).toContain('$45.00') // $900.00 at 5%: 375 a month, 4500 a year
+    expect(w.get('[data-testid=debts-interest-year]').text()).toBe('$199.92')
+    expect(w.get('[data-testid=holdings-table]').text()).toContain('Interest / year (about)')
+  })
+
+  it('counts the debts with no rate and offers Add balance on them only when editing is allowed', async () => {
+    const w = await mountPage()
+    expect(w.get('[data-testid=debts-no-rate]').text()).toContain('1 without a rate')
+    expect(w.find('[data-testid=debt-add-d2]').exists()).toBe(false)
+    const e = await mountPage(DATA, null, { canEdit: true })
+    expect(e.find('[data-testid=debt-add-d1]').exists()).toBe(false)
+    await e.get('[data-testid=debt-add-d2]').trigger('click')
+    expect(e.emitted('open-loan')).toEqual([['d2']])
+  })
+
+  it('sorts debts by Balance, Rate or Interest, plainly, with no highlight', async () => {
+    const data: AssetsResponse = { ...DATA, debts: [
+      debt({ accountId: 'a', label: 'Aa', balanceCents: 500_000, aprBp: 300, aprSource: 'typed' }), // 1500/mo? 500000*300/120000 = 1250
+      debt({ accountId: 'b', label: 'Bb', balanceCents: 100_000, aprBp: 2500, aprSource: 'typed' }), // 2083
+      debt({ accountId: 'c', label: 'Cc', balanceCents: 300_000, aprBp: 1000, aprSource: 'typed' }), // 2500
+      debt({ accountId: 'n', label: 'Nn', balanceCents: 900_000, aprBp: null }),
+    ] }
+    const w = await mountPage(data)
+    const order = () => w.findAll('[data-testid=debt-row] td:first-child').map((c) => c.text())
+    expect(order()).toEqual(['Nn', 'Aa', 'Cc', 'Bb']) // balance
+    await w.get('[data-testid=debts-sort-rate]').trigger('click')
+    expect(order()).toEqual(['Bb', 'Cc', 'Aa', 'Nn'])
+    await w.get('[data-testid=debts-sort-interest]').trigger('click')
+    expect(order()).toEqual(['Cc', 'Bb', 'Aa', 'Nn'])
+    expect(w.findAll('[data-testid=debt-row]').every((r) => r.classes().join(' ') === 'ap-row')).toBe(true)
+  })
+
+  it('draws "Yearly interest by type" under the table, one bar per type, and hides it when no debt has a rate', async () => {
+    const data: AssetsResponse = { ...DATA, debts: [
+      ...DATA.debts,
+      debt({ accountId: 'd4', label: 'Card B', balanceCents: 50_000, aprBp: 2400, aprSource: 'typed' }),
+    ] }
+    const w = await mountPage(data)
+    const card = w.get('[data-testid=interest-chart]')
+    expect(card.text()).toContain('Yearly interest by type')
+    expect(w.get('[data-testid=holdings]').element.nextElementSibling).toBe(card.element)
+    expect(card.element.nextElementSibling?.getAttribute('data-testid')).toBe('compare-slot')
+    const cfg = card.findComponent(BaseChart).props('config') as { type: string; data: { labels: string[]; datasets: Array<{ data: number[] }> } }
+    expect(cfg.type).toBe('bar')
+    expect(cfg.data.labels).toEqual(['Card']) // the car loan has no rate and the note is cosigned: no bars for them
+    expect(cfg.data.datasets[0].data).toEqual([319.92])
+    const none = await mountPage({ ...DATA, debts: DATA.debts.map((d) => ({ ...d, aprBp: null })) })
+    expect(none.find('[data-testid=interest-chart]').exists()).toBe(false)
+  })
+
+  it('collapses to the two-line form below 1024 px and keeps the full columns from 1024 px', async () => {
+    const mql = (matches: boolean) => vi.fn(() => ({ matches, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    vi.stubGlobal('matchMedia', mql(true))
+    const phone = await mountPage()
+    expect(phone.get('[data-testid=holdings-table]').classes()).toContain('ap-stack')
+    vi.stubGlobal('matchMedia', mql(false))
+    const wide = await mountPage()
+    expect(wide.get('[data-testid=holdings-table]').classes()).not.toContain('ap-stack')
   })
 
   it('copy guard: no advice words in the component strings', () => {

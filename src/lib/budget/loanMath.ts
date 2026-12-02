@@ -41,6 +41,15 @@ export function monthlyInterestCents(balanceCents: number | null, aprBp: number 
   return Math.round((balanceCents * aprBp) / 120000)
 }
 
+/**
+ * Estimated interest for a year: the rounded monthly figure x 12 (so the yearly is always twelve of the monthly the
+ * table shows). Same rule and same null as `monthlyInterestCents`: no balance or no rate gives null, never 0.
+ */
+export function yearlyInterestCents(balanceCents: number | null, aprBp: number | null): number | null {
+  const m = monthlyInterestCents(balanceCents, aprBp)
+  return m === null ? null : m * 12
+}
+
 export type PaymentEvery = 'monthly' | 'semimonthly' | 'biweekly'
 export type PaymentSource = 'scheduled' | 'from payments'
 export interface MonthlyPayment { cents: number; source: PaymentSource }
@@ -111,4 +120,26 @@ export interface LoanPaymentInput {
 /** The monthly payment, one rule for list and detail: scheduled (biweekly x 26/12), else the 3-month average. */
 export function loanMonthlyPayment(i: LoanPaymentInput): MonthlyPayment | null {
   return monthlyPaymentCents(i.terms ? { paymentCents: i.terms.paymentCents, every: i.terms.paymentEvery } : null, i.recentMonthTotalsCents)
+}
+
+/** The debt fields the interest summary reads. */
+export interface InterestDebt { kind: string; balanceCents: number | null; aprBp: number | null; cosigned?: boolean }
+
+/**
+ * The Debts subtotal's interest: the yearly estimate summed over the debts that have a rate, the count of debts with no
+ * rate (left out of the sum), and the yearly sum per debt kind for the bar chart. Cosigned debts are in none of it.
+ */
+export function debtInterestSummary(debts: InterestDebt[]): {
+  yearlyCents: number; withoutRate: number; byKind: Array<{ kind: string; cents: number }>
+} {
+  let yearlyCents = 0, withoutRate = 0
+  const by = new Map<string, number>()
+  for (const d of debts) {
+    if (d.cosigned) continue
+    const y = yearlyInterestCents(d.balanceCents, d.aprBp)
+    if (y === null) { if (d.aprBp === null) withoutRate++; continue }
+    yearlyCents += y
+    by.set(d.kind, (by.get(d.kind) ?? 0) + y)
+  }
+  return { yearlyCents, withoutRate, byKind: [...by].map(([kind, cents]) => ({ kind, cents })).sort((a, b) => b.cents - a.cents) }
 }

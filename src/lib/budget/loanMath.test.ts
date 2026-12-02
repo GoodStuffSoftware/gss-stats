@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { monthlyInterestCents, monthlyPaymentCents, monthsToPayoff, payoffMonth, totalOwed } from './loanMath'
+import { debtInterestSummary, monthlyInterestCents, monthlyPaymentCents, monthsToPayoff, payoffMonth, totalOwed, yearlyInterestCents } from './loanMath'
 
 describe('monthsToPayoff', () => {
   it('amortises with interest (rounded up)', () => {
@@ -96,5 +96,36 @@ describe('totalOwed', () => {
   })
   it('empty', () => {
     expect(totalOwed([])).toEqual({ totalCents: 0, cosignedCents: 0, missingCount: 0 })
+  })
+})
+
+describe('yearlyInterestCents', () => {
+  it('is twelve of the rounded monthly figure', () => {
+    // $1,000.00 at 19.99%: 100000 x 1999 / 120000 = 1665.83 -> 1666 a month, 19992 a year
+    expect(monthlyInterestCents(100_000, 1999)).toBe(1666)
+    expect(yearlyInterestCents(100_000, 1999)).toBe(19_992)
+    // $2,500.00 at 6.5%: 250000 x 650 / 120000 = 1354.1666 -> 1354 a month, 16248 a year
+    expect(yearlyInterestCents(250_000, 650)).toBe(16_248)
+  })
+  it('is null with no rate or no balance, 0 at a 0% rate', () => {
+    expect(yearlyInterestCents(100_000, null)).toBeNull()
+    expect(yearlyInterestCents(null, 1999)).toBeNull()
+    expect(yearlyInterestCents(100_000, 0)).toBe(0)
+    expect(yearlyInterestCents(-500, 1999)).toBe(0)
+  })
+})
+
+describe('debtInterestSummary', () => {
+  it('sums rated own debts per kind, counts the unrated, and leaves cosigned out of everything', () => {
+    const r = debtInterestSummary([
+      { kind: 'card', balanceCents: 100_000, aprBp: 1999 },
+      { kind: 'card', balanceCents: 50_000, aprBp: 2400 },
+      { kind: 'loan', balanceCents: 200_000, aprBp: null },
+      { kind: 'loan', balanceCents: 90_000, aprBp: 500, cosigned: true },
+      { kind: 'loan', balanceCents: 300_000, aprBp: 0 },
+    ])
+    expect(r.yearlyCents).toBe(19_992 + 12_000 + 0)
+    expect(r.withoutRate).toBe(1)
+    expect(r.byKind).toEqual([{ kind: 'card', cents: 31_992 }, { kind: 'loan', cents: 0 }])
   })
 })
