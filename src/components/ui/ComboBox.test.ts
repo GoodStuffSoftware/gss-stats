@@ -126,3 +126,25 @@ describe('ComboBox', () => {
     expect(w.get('[data-testid="cb-chip"]').text()).toContain('gone')
   })
 })
+
+describe('ComboBox on a phone: every part of the field puts the focus in the text box', () => {
+  it.each([['chips area', '.cb-chip-text'], ['chip gap', '.cb-chip'], ['field blank space', '.cb-field'], ['chevron', '.cb-caret']])('a tap on the %s focuses the input', async (_n, sel) => {
+    const { w } = mountBox(['acme'])
+    const el = w.get(sel)
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    // a tap is touch events, then the mouse events a phone synthesises: mousedown (default prevented, focus moved by hand), mouseup, click
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+    el.element.dispatchEvent(down)
+    expect(down.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(input(w).element)
+    await el.trigger('click')
+    expect(document.activeElement).toBe(input(w).element)
+    expect(w.find('[data-testid="cb-list"]').exists()).toBe(true)
+  })
+  it('the text box is a plain editable box: no readonly, no inputmode none', () => {
+    const { w } = mountBox()
+    expect(input(w).attributes('readonly')).toBeUndefined()
+    expect(input(w).attributes('inputmode')).toBeUndefined()
+    expect((input(w).element as HTMLInputElement).readOnly).toBe(false)
+  })
+})

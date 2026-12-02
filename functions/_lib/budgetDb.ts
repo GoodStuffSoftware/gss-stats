@@ -19,7 +19,7 @@ import type {
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprBp } from '../../src/lib/budget/loanMath'
-import { isPaymentServiceKey } from '../../src/lib/budget/merchant'
+import { isPaymentServiceKey, storeNameKey } from '../../src/lib/budget/merchant'
 import { BUDGET_DENIED } from './auth'
 import { budgetJson, type BudgetData, type BudgetEnv } from './budgetAccess'
 
@@ -423,16 +423,18 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): 
 }
 
 /**
- * The choices of the table's Merchant and Category filters: every store and category with a row in the range, person
+ * The choices of the table's Merchant and Category filters: every store NAME and category with a row in the range, person
  * and scope, whatever page the list has loaded, and inside the drill path (category, merchant, account), so a drilled
- * level lists what can actually produce rows there. Left out: the cursor, and the toolbar's own picks and search (they
- * are applied client-side and never reach the server), so choosing a store never shortens the store list. One grouped
- * read over the date index (idx_txn_date), asked for once per load of the first page.
+ * level lists what can actually produce rows there. Left out: the cursor, the Needs review toggle, and the toolbar's own
+ * picks and search (the toggle and the picks are applied client-side and never narrow the choices: with review on, the
+ * list still offers every category and store of the range, small ones included). Stores are grouped by the name the table
+ * shows (case and spacing ignored), not by merchant key: one name can sit on several keys. One grouped read over the date
+ * index (idx_txn_date), asked for once per load of the first page.
  */
 export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   const where: string[] = ['posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
   const params: Array<string | number> = [q.from, q.to, idsJson]
-  if (q.scope === 'spending' && !q.review) where.push(`kind IN (${SPENDING_SQL})`)
+  if (q.scope === 'spending') where.push(`kind IN (${SPENDING_SQL})`)
   if (q.category !== undefined) {
     const c = categoryFragment(q.category)
     where.push(c.sql)
@@ -440,21 +442,23 @@ export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   }
   if (q.merchant !== undefined) { where.push(`${STORE_SQL} = ?`); params.push(q.merchant) }
   if (q.account !== undefined) { where.push('account_id = ?'); params.push(q.account) }
-  if (q.review) where.push('needs_review = 1')
+  const shown = `COALESCE(NULLIF(merchant_name, ''), description)`
   return {
-    sql: `SELECT merchant_key, category_id, MIN(COALESCE(NULLIF(merchant_name, ''), description)) AS label FROM transactions WHERE ${where.join(' AND ')} GROUP BY merchant_key, category_id LIMIT ?`,
+    sql: `SELECT lower(trim(${shown})) AS name_key, MIN(${shown}) AS label, category_id FROM transactions WHERE ${where.join(' AND ')} GROUP BY name_key, category_id LIMIT ?`,
     params: [...params, MAX_FACET_ROWS],
   }
 }
-/** Distinct (store, category) pairs read for the facets: far above what a person's range holds. */
+/** Distinct (store name, category) pairs read for the facets: far above what a person's range holds. */
 const MAX_FACET_ROWS = 20000
 
+/** Store names as the table shows them, one per name (`key` is the name with case and spacing folded: what the filter matches on). */
 export function facetsOf(rows: Row[]): TxnFacets {
   const merchants = new Map<string, string>()
   const categories = new Set<string>()
   for (const r of rows) {
-    const key = str(r.merchant_key)
-    if (!merchants.has(key)) merchants.set(key, str(r.label))
+    const label = str(r.label).replace(/\s+/g, ' ').trim()
+    const key = storeNameKey(label)
+    if (key && (!merchants.has(key) || label < merchants.get(key)!)) merchants.set(key, label)
     categories.add(r.category_id === null || r.category_id === undefined ? UNCATEGORIZED : str(r.category_id))
   }
   return { merchants: [...merchants].map(([key, label]) => ({ key, label })), categories: [...categories] }

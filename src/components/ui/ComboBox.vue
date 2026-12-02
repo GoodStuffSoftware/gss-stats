@@ -80,7 +80,14 @@ function placePopup() {
 }
 function onOutsideScroll(e: Event) {
   if (list.value && e.target instanceof Node && list.value.contains(e.target)) return
-  close()
+  // A phone scrolls the page by itself when the keyboard opens (to bring the text box into view): follow the field instead of
+  // closing, and close only once the field has left the visible area.
+  const r = field.value?.getBoundingClientRect()
+  const vv = window.visualViewport
+  const top = vv?.offsetTop ?? 0
+  const bottom = top + (vv?.height ?? window.innerHeight)
+  if (!r || r.bottom < top || r.top > bottom) close()
+  else placePopup()
 }
 function scrollActive() {
   void nextTick(() => list.value?.querySelector<HTMLElement>(`[id="${optId(active.value)}"]`)?.scrollIntoView?.({ block: 'nearest' }))
@@ -93,6 +100,9 @@ function openList() {
   placePopup()
   window.addEventListener('scroll', onOutsideScroll, true)
   window.addEventListener('resize', placePopup)
+  // The on-screen keyboard shrinks the visual viewport (not the window): re-place so the popup never sits under it.
+  window.visualViewport?.addEventListener('resize', placePopup)
+  window.visualViewport?.addEventListener('scroll', placePopup)
 }
 function close() {
   if (!open.value) return
@@ -101,6 +111,8 @@ function close() {
   active.value = -1
   window.removeEventListener('scroll', onOutsideScroll, true)
   window.removeEventListener('resize', placePopup)
+  window.visualViewport?.removeEventListener('resize', placePopup)
+  window.visualViewport?.removeEventListener('scroll', placePopup)
 }
 onBeforeUnmount(close)
 // The chips can change the field's height (they wrap): keep the popup glued to the field.
@@ -128,8 +140,13 @@ function move(delta: number) {
   scrollActive()
 }
 function onFieldDown(e: MouseEvent) {
-  // Anywhere in the field but the text box: keep the focus where it is, so the list does not close on the way.
-  if (e.target !== input.value) e.preventDefault()
+  // Anywhere in the field but the text box (chips area, caret, empty space): put the focus INTO the text box right here, inside
+  // the tap (a phone opens its keyboard only for a focus made in a tap), then stop the browser's own focus move so the box
+  // does not lose focus and close the list on the way.
+  if (e.target !== input.value) {
+    input.value?.focus()
+    e.preventDefault()
+  }
 }
 function onFieldClick() {
   input.value?.focus()
@@ -267,6 +284,7 @@ function onKeydown(e: KeyboardEvent) {
   color: rgb(var(--ink));
   font-size: 13px;
   cursor: text;
+  touch-action: manipulation;
 }
 .cb-field.cb-on {
   border-color: rgb(var(--amber));
@@ -380,6 +398,11 @@ function onKeydown(e: KeyboardEvent) {
   white-space: nowrap;
   border: 0;
 }
+@media (pointer: coarse) {
+  .cb-input {
+    font-size: 16px; /* under 16px a phone zooms the page when the box takes focus */
+  }
+}
 @media (max-width: 700px) {
   .cb-field {
     min-height: 44px;
@@ -394,6 +417,7 @@ function onKeydown(e: KeyboardEvent) {
   }
   .cb-input {
     min-height: 34px;
+    font-size: 16px;
   }
   .cb-opt {
     min-height: 44px;

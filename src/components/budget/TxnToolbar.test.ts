@@ -204,10 +204,18 @@ describe('TxnToolbar merchant and category combo boxes', () => {
     await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')
     const opts = w.findAll('[data-testid="txn-filter-merchants-opt"]')
     await opts[0].trigger('click')
-    await w.setProps({ modelValue: { ...defaultTxnViewPrefs(), merchants: ['acme'] } })
+    await w.setProps({ modelValue: { ...defaultTxnViewPrefs(), merchants: ['acme market'] } })
     await w.findAll('[data-testid="txn-filter-merchants-opt"]')[1].trigger('click')
     const emitted = w.emitted('update:modelValue')!
-    expect(emitted[emitted.length - 1][0]).toMatchObject({ merchants: ['acme', 'far'] })
+    expect(emitted[emitted.length - 1][0]).toMatchObject({ merchants: ['acme market', 'far away store'] })
+  })
+  it('a saved merchant key shows as its name chip, and one option per name even when facets repeat a name', async () => {
+    const rows = [{ id: 't1', accountId: 'a', postedDate: '2026-11-10', merchantKey: 'acme-north', merchantName: 'Acme Market', description: 'x', categoryId: 'rent', amountCents: -100, kind: 'spend' }]
+    const dup = { merchants: [{ key: 'acme-north', label: 'Acme Market' }, { key: 'acme-south', label: 'ACME  market ' }], categories: ['rent'] }
+    const w = mountCombos({ facets: dup, rows, modelValue: { ...defaultTxnViewPrefs(), merchants: ['acme-north'] } })
+    expect(w.get('[data-testid="txn-filter-merchants-chip"]').text()).toContain('Acme Market')
+    await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')
+    expect(w.findAll('[data-testid="txn-filter-merchants-opt"]').length).toBe(1)
   })
   it('fall back to the loaded rows when there are no facets', async () => {
     const w = mountCombos({ facets: null, rows: [{ id: 't1', accountId: 'a', postedDate: '2026-11-10', merchantKey: 'solo', merchantName: 'Solo Shop', description: 'x', categoryId: 'rent', amountCents: -100, kind: 'spend' }] })

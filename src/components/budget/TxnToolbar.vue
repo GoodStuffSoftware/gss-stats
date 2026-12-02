@@ -13,7 +13,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, useSlots, watch } from 'vue'
 import type { Account, Category, Person, Txn, TxnFacets } from '../../lib/budget/types'
 import {
-  TXN_SORT_KEYS, SEARCH_MAX, accountChoices, anythingActive, categoryOptions, defaultTxnViewPrefs, merchantOptions, personChoices, sortChanged,
+  TXN_SORT_KEYS, SEARCH_MAX, accountChoices, anythingActive, canonMerchantPicks, categoryOptions, defaultTxnViewPrefs, merchantOptions, personChoices, sortChanged,
   type Choice, type TxnSortKey, type TxnViewPrefs,
 } from '../../lib/budget/txnView'
 import { foldLevel, type FoldLevel } from '../../lib/budget/toolbarFold'
@@ -48,6 +48,7 @@ type ListKey = 'merchants' | 'categories' | 'accounts' | 'people'
 const ctx = computed(() => ({ categories: props.categories, accounts: props.accounts }))
 // Merchant and Category are searchable multi-selects (ui/ComboBox) over every choice in the range, not only the loaded rows.
 const merchantList = computed<Choice[]>(() => merchantOptions(props.rows, props.facets, props.modelValue))
+const merchantPicks = computed(() => canonMerchantPicks(props.modelValue.merchants, props.rows))
 const categoryList = computed<Choice[]>(() => categoryOptions(props.rows, props.facets, ctx.value, props.modelValue))
 // Account and Person stay plain checkbox lists (a few entries each).
 const lists = computed<{ key: ListKey; label: string; choices: Choice[] }[]>(() => [
@@ -275,7 +276,7 @@ onBeforeUnmount(() => {
       <div class="tt-combo">
         <span class="tt-label" aria-hidden="true">Merchant</span>
         <ComboBox
-          :model-value="modelValue.merchants"
+          :model-value="merchantPicks"
           :options="merchantList"
           label="Merchant"
           noun="merchants"

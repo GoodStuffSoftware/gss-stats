@@ -3,7 +3,7 @@
 // uses an index), the rule engine's write path, and the route wrapper.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  APPLY_CANDIDATES_SQL, BudgetHttpError, CHUNK_BYTES, DEBT_PAYMENTS_SQL, LATEST_ONE_SQL, LOAN_LATEST_SQL, LOAN_PAYMENTS_SQL, LOAN_PROMOS_SQL, LOAN_TERMS_SQL, PROMOS_ONE_SQL, RANGE_SQL, TERMS_SQL, applyRules, accountIdsFor, assertCategory, buildSummary, buildTxnList, chunkBySize, decodeCursor, defineRoute,
+  APPLY_CANDIDATES_SQL, BudgetHttpError, CHUNK_BYTES, DEBT_PAYMENTS_SQL, LATEST_ONE_SQL, LOAN_LATEST_SQL, LOAN_PAYMENTS_SQL, LOAN_PROMOS_SQL, LOAN_TERMS_SQL, PROMOS_ONE_SQL, RANGE_SQL, TERMS_SQL, applyRules, accountIdsFor, assertCategory, buildSummary, buildTxnFacets, buildTxnList, chunkBySize, facetsOf, decodeCursor, defineRoute,
   encodeCursor, getTxn, isIsoDate, loadDebts, mapAccount, mapRule, mapTxn, nextStamp, parseManualBalance, parseRange, parseSummaryQuery,
   parseTxnQuery, readJsonObject, runSummary, runTxnList,
 } from './budgetDb'
@@ -600,5 +600,38 @@ describe('defineRoute and readJsonObject', () => {
     await expect(readJsonObject(req('{}', { 'Content-Length': '5000' }), 100)).rejects.toMatchObject({ status: 413 })
     await expect(readJsonObject(req('é'.repeat(80)), 100)).rejects.toMatchObject({ status: 413 }) // bytes, not characters
     for (const bad of ['', '{nope', '[]', '5', 'null']) await expect(readJsonObject(req(bad), 100)).rejects.toMatchObject({ status: 400 })
+  })
+})
+
+describe('transaction facets (the Merchant and Category choices)', () => {
+  const ALL_IDS = JSON.stringify(['chk-a'])
+  it('one store entry per shown name, across merchant keys and spellings; every row of the name matches the pick', async () => {
+    insertTxn(db, { merchant_key: 'dune-cafe-a', merchant_name: 'Dune Cafe', category_id: 'dining' })
+    insertTxn(db, { merchant_key: 'dune-cafe-b', merchant_name: 'DUNE  CAFE', category_id: 'dining' })
+    insertTxn(db, { merchant_key: 'dune-cafe-c', merchant_name: 'dune cafe ', category_id: null })
+    const page = await runTxnList(db.d1, { ...TXN_BASE, scope: 'all', limit: 500, facets: true })
+    const dune = page.facets!.merchants.filter((m) => m.label.toLowerCase().replace(/\s+/g, ' ').trim() === 'dune cafe')
+    expect(dune).toHaveLength(1)
+    expect(dune[0].key).toBe('dune cafe')
+    const shownAs = page.rows.filter((r) => (r.merchantName || r.description).toLowerCase().replace(/\s+/g, ' ').trim() === dune[0].key)
+    expect(shownAs.length).toBe(3)
+  })
+  it('Needs review does not narrow the choices: every category and store of the range, small ones included', async () => {
+    insertTxn(db, { merchant_name: 'Tiny Shop One', merchant_key: 'tiny-1', category_id: 'health', needs_review: 0 })
+    insertTxn(db, { merchant_name: 'Flagged Shop', merchant_key: 'flagged', category_id: 'dining', needs_review: 1, review_reason: 'low_confidence' })
+    const q = { ...TXN_BASE, scope: 'spending' as const, limit: 500, facets: true }
+    const all = await runTxnList(db.d1, q)
+    const review = await runTxnList(db.d1, { ...q, review: true })
+    expect(review.rows.length).toBeLessThan(all.rows.length)
+    expect([...review.facets!.categories].sort()).toEqual([...all.facets!.categories].sort())
+    expect(review.facets!.merchants.map((m) => m.key).sort()).toEqual(all.facets!.merchants.map((m) => m.key).sort())
+    expect(review.facets!.categories).toContain('health')
+    const built = buildTxnFacets({ ...q, review: true }, ALL_IDS)
+    expect(built.sql).not.toContain('needs_review')
+  })
+  it('facetsOf folds names and keeps the first spelling in sort order', () => {
+    const f = facetsOf([{ name_key: 'a', label: 'Zed  Shop', category_id: null }, { name_key: 'b', label: 'zed shop', category_id: 'fun' }] as never)
+    expect(f.merchants).toEqual([{ key: 'zed shop', label: 'Zed Shop' }])
+    expect(f.categories.sort()).toEqual(['__none__', 'fun'])
   })
 })

@@ -7,7 +7,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- **Searchable Merchant and Category filters** — type to narrow the list and pick several, shown as chips, with every merchant and category in the period offered, not just the rows already loaded.
+- **Searchable Merchant and Category filters** — type to narrow the list and pick several, shown as chips, with every merchant and category in the period offered, not just the rows already loaded, and not narrowed by Needs review. A merchant shows once however its statement lines are worded, and picking it keeps all of its rows. On a phone, a tap anywhere on the field opens the keyboard.
 - **Clear dates in Transactions Filters** — a Clear dates button appears beside the Dates field while a date is set, and removes the date filter in one click.
 
 ### Removed

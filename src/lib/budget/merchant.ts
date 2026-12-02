@@ -165,3 +165,11 @@ export function merchantKey(clean: string): MerchantKey {
   const shown = displayWords(s)
   return { key: kebab(ws), name: title(shown.length ? shown : ws), aggregator: false }
 }
+
+/**
+ * The identity of a shown merchant name for the Merchant filter: letter case and spacing ignored. Several merchant keys
+ * (one per wording on the statement) can show the same name, and the person sees names, so a filter choice is a name.
+ */
+export function storeNameKey(label: string): string {
+  return label.replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+}
