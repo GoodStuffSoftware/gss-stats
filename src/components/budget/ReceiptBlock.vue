@@ -9,7 +9,8 @@ import { formatDate, gmailUrl, receiptMoney, receiptText } from '../../lib/budge
 
 // "View photo" only asks the host to show it (`view-photo`): the viewer lives at table level, outside the tip, so a touch or
 // scroll on the photo cannot close the tip that holds this block.
-const props = defineProps<{ link: ReceiptLink }>()
+// `inLightbox`: the lightbox draws this block as its fallback card, so its own View buttons are hidden there.
+const props = defineProps<{ link: ReceiptLink; inLightbox?: boolean }>()
 const emit = defineEmits<{ 'view-photo': [url: string] }>()
 
 const MAX_ITEMS = 8
@@ -59,7 +60,7 @@ const photoUrl = computed(() => photoUrlOf(props.link.imageUrl))
       <li v-if="more" class="rb-more">+{{ more }} more</li>
     </ul>
     <a v-if="href" class="rb-link" :href="href" target="_blank" rel="noopener noreferrer" data-testid="receipt-gmail">Open in Gmail</a>
-    <button v-if="photoUrl" type="button" class="btn btn-ghost rb-photo" data-testid="receipt-photo-btn" @click="emit('view-photo', photoUrl)">View photo</button>
+    <button v-if="photoUrl && !inLightbox" type="button" class="btn btn-ghost rb-photo" data-testid="receipt-photo-btn" @click="emit('view-photo', photoUrl)">View photo</button>
   </section>
 </template>
 

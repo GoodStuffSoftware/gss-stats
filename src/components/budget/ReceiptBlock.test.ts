@@ -127,6 +127,11 @@ describe('View photo', () => {
     await btn.trigger('click')
     expect(w.emitted('view-photo')).toEqual([['/api/budget/uploads/r1/image']])
   })
+  it('inLightbox hides the View photo button (the lightbox is the viewer) but keeps the card', () => {
+    const w = mount(ReceiptBlock, { props: { link: link({ source: 'upload', hasImage: true, imageUrl: '/api/budget/uploads/r1/image' }), inLightbox: true } })
+    expect(w.find('[data-testid="receipt-photo-btn"]').exists()).toBe(false)
+    expect(w.find('[data-testid="receipt-block"]').exists()).toBe(true)
+  })
   it('ignores an imageUrl that is not an uploads path', () => {
     const w = mountBlock(link({ imageUrl: 'https://evil.example.com/x.jpg' }))
     expect(w.find('[data-testid="receipt-photo-btn"]').exists()).toBe(false)

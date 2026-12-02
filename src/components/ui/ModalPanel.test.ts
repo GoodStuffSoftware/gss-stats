@@ -51,6 +51,21 @@ describe('ModalPanel', () => {
     dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
     expect(document.activeElement?.id).toBe('act')
   })
+  it('an iframe is a tab stop: Shift+Tab from the first control wraps to it, Tab from it wraps to the first', async () => {
+    wrapper = mount(ModalPanel as never, {
+      props: { open: true, title: 'Hello' },
+      slots: { default: '<button id="first">One</button><iframe id="frame" title="x"></iframe>' },
+      attachTo: document.body,
+    } as never) as unknown as VueWrapper
+    await nextTick()
+    await nextTick()
+    const dlg = document.querySelector('[role="dialog"]')!
+    ;(document.getElementById('first') as HTMLElement).focus()
+    dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    expect(document.activeElement?.id).toBe('frame')
+    dlg.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    expect(document.activeElement?.id).toBe('first')
+  })
   it('a radio group is one tab stop: Shift+Tab on the checked 2nd radio wraps to the last button', async () => {
     wrapper = mount(ModalPanel as never, {
       props: { open: true, title: 'Hello', initialFocus: 'input:checked' },

@@ -19,6 +19,8 @@ const props = withDefaults(
     initialFocus?: string
     /** When this changes while open, focus moves in again (e.g. a dialog reused for another subject). */
     openKey?: string | number | null
+    /** An extra class for the panel itself (a wrapper component sizing it); the shell's own classes stay. */
+    panelClass?: string
   }>(),
   { titleId: 'mp-title' },
 )
@@ -29,7 +31,8 @@ let returnFocus: HTMLElement | null = null
 let lockedBody = false
 
 // radios: one tab stop per group (the checked one, or the first when none is checked)
-const FOCUSABLE = 'input:not([disabled]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+// An iframe is a tab stop too (the receipt lightbox's email frame), so Tab wraps around it like any other control.
+const FOCUSABLE = 'input:not([disabled]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
 function focusables(): HTMLElement[] {
   if (!panel.value) return []
   const all = Array.from(panel.value.querySelectorAll<HTMLElement>(FOCUSABLE))
@@ -107,7 +110,7 @@ function onKeydown(e: KeyboardEvent) {
       <div
         ref="panel"
         class="mp-panel"
-        :class="{ 'mp-wide': wide, 'mp-sheet': sheet }"
+        :class="[{ 'mp-wide': wide, 'mp-sheet': sheet }, panelClass]"
         role="dialog"
         aria-modal="true"
         :aria-labelledby="titleId"

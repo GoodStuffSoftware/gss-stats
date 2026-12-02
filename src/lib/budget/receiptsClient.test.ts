@@ -5,8 +5,10 @@ import {
   applyReceipts,
   disconnectReceipts,
   dismissReceipt,
+  fetchOriginal,
   fetchReceiptLinks,
   fetchReceipts,
+  originalUrlOf,
   fetchReceiptsStatus,
   receiptsMessage,
   receiptsRunMessage,
@@ -126,5 +128,45 @@ describe('receiptsClient errors', () => {
   })
   it('an unknown or prototype-named code gets the generic line', () => {
     expect(receiptsMessage('constructor')).toBe(receiptsMessage(null))
+  })
+})
+
+describe('fetchOriginal', () => {
+  const URL_OK = '/api/budget/email/receipts/r0123456789abcdef/original'
+  it('only accepts the same-origin original path with an opaque id', () => {
+    expect(originalUrlOf(URL_OK)).toBe(URL_OK)
+    for (const bad of ['https://evil.example.test/api/budget/email/receipts/r0123456789abcdef/original', '//evil.example.test/x', '/api/budget/email/receipts/r0123456789abcdef/original?x=1', '/api/budget/email/receipts/../original', '/api/budget/uploads/r1/image', null, 5, '']) {
+      expect(originalUrlOf(bad)).toBe('')
+    }
+  })
+  it('200 gives kind and body, with a plain no-store GET', async () => {
+    reply({ kind: 'html', body: '<p>Hi</p>' })
+    expect(await fetchOriginal(URL_OK)).toEqual({ kind: 'html', body: '<p>Hi</p>' })
+    expect(lastCall()).toMatchObject({ url: URL_OK, method: 'GET' })
+    reply({ kind: 'text', body: 'Hi' })
+    expect(await fetchOriginal(URL_OK)).toEqual({ kind: 'text', body: 'Hi' })
+  })
+  it('404 gives the code; an unknown code becomes unknown', async () => {
+    for (const code of ['pending', 'expired', 'gone', 'too_large']) {
+      reply({ code }, 404)
+      expect(await fetchOriginal(URL_OK)).toEqual({ code })
+    }
+    reply({ code: 'weird' }, 404)
+    expect(await fetchOriginal(URL_OK)).toEqual({ code: 'unknown' })
+    fetchMock.mockResolvedValueOnce(new Response('not json', { status: 404 }))
+    expect(await fetchOriginal(URL_OK)).toEqual({ code: 'unknown' })
+  })
+  it('502, a malformed 200 and a network failure throw (retryable)', async () => {
+    reply({ code: 'unavailable' }, 502)
+    await expect(fetchOriginal(URL_OK)).rejects.toMatchObject({ name: 'ReceiptsApiError', status: 502 })
+    reply({ kind: 'pdf', body: 'x' })
+    await expect(fetchOriginal(URL_OK)).rejects.toBeInstanceOf(ReceiptsApiError)
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    fetchMock.mockResolvedValue(new Response('{}', { status: 200 })) // the session probe
+    await expect(fetchOriginal(URL_OK)).rejects.toBeInstanceOf(TypeError)
+  })
+  it('never fetches a path that is not the original route', async () => {
+    await expect(fetchOriginal('https://evil.example.test/x')).rejects.toBeInstanceOf(ReceiptsApiError)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
