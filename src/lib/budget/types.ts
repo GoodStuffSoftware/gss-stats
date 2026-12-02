@@ -191,3 +191,18 @@ export interface BanksStatus { configured: boolean; linkEnabled: boolean
   slots: { used: number; limit: number; left: number }; items: BankItemView[]; dropped: BankDroppedRow[] }
 export const BANKS_CONSENT_VERSION = 1
 export const PLAID_SLOT_LIMIT = 10
+
+// Assets (net worth). The API shapes for /api/budget/assets and /api/budget/assets/trend; the pure model is ./assets.ts.
+export type AssetType = 'cash' | 'savings' | 'investment' | 'retirement' | 'property'
+export type TaxType = 'taxable' | 'retirement'
+export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label: string; mask: string | null; assetType: AssetType
+  taxType: TaxType | null; propertyKind: 'home' | 'vehicle' | 'other' | null; personId: string | null; balanceCents: number | null
+  asOf: string | null
+  /** Linked: balance older than 3 days, or the Item needs reconnecting. */
+  stale: boolean
+  counted: boolean; canEdit: boolean; overridden: boolean }
+export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number
+  byType: Array<{ type: AssetType; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
+  assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null }>; firstDay: string | null }
+export interface AssetTrendResponse { from: string; to: string; firstDay: string | null
+  points: Array<{ day: string; assetsCents: number; debtsCents: number; netWorthCents: number; byType: Record<AssetType, number> }> }
