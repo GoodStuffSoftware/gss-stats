@@ -60,7 +60,9 @@ export interface TxnInsert extends Txn { importId: string; statementEnd: IsoDate
 export interface PairCandidate { id: string; accountId: string; postedDate: IsoDate; amountCents: Cents
   kind: TxnKind; counterpartyLast4: string | null; pairId: string | null }
 export interface PlanContext { accounts: Account[]; rules: MerchantRule[]; pairCandidates: PairCandidate[]
-  existingIds?: ReadonlySet<string> }
+  existingIds?: ReadonlySet<string>
+  /** Earlier person- or rule-made categories (history.ts), so a statement row is categorized the way a synced row is. Optional: none = rules only. */
+  history?: import('./history').History }
 export interface ImportPlan { importId: string; sourceLabel: string; createdBy: string; createdAt: string; rowsIn: number
   people: Person[]; accounts: Account[]; categories: Category[]; rules: MerchantRule[]
   statements: StatementFacts[]; txns: TxnInsert[]; pairs: Array<[string, string]> }

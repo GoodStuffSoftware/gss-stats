@@ -4,7 +4,9 @@ import type { Account, Cents, IsoDate, MerchantRule, TxnKind } from './types'
 import { normalizeDescription, type NormalizedDesc } from './normalize'
 import { merchantKey, withCounterparty } from './merchant'
 import { classifyKind } from './kind'
-import { autoCategory, categorize, type Categorized, type RuleInput } from './rules'
+import { autoCategory, categorize, matchRule, type Categorized, type RuleInput } from './rules'
+import { lookupHistory, type History, type HistoryTier } from './history'
+import { SPENDING_KINDS } from './types'
 import { storeSplitReview } from './storeSplit'
 import { reviewFlags } from './review'
 
@@ -15,6 +17,19 @@ export interface RowToClassify {
   amountCents: Cents
   postedDate: IsoDate
   kindHint?: TxnKind | null
+  /** A second wording of the merchant the source gave (Plaid's merchant_name). Tried against the rules and the history after the description; never stored. */
+  merchantHint?: string | null
+}
+
+/** What a caller can add beyond the row itself. */
+export interface ClassifyExtras {
+  /** The evidence of earlier person- or rule-made categories (history.ts). */
+  history?: History | null
+  /**
+   * STAGE 2 SLOT, empty in stage 1 (no caller sets it): the bank's own category already mapped to one of our category ids.
+   * It is used after the rules and the history, before the keyword map, so a person's own past choices always beat it.
+   */
+  plaidCategoryId?: string | null
 }
 
 export interface RowClassification {
@@ -23,6 +38,8 @@ export interface RowClassification {
   cat: Categorized
   confidence: number
   flags: ReturnType<typeof reviewFlags>
+  /** Set when the history layer chose the category: which lookup hit. */
+  historyTier: HistoryTier | null
 }
 
 /**
@@ -31,6 +48,7 @@ export interface RowClassification {
  */
 export function classifyRow(
   row: RowToClassify, account: Account, accounts: Account[], rules: readonly MerchantRule[], sameDayAmounts: Set<string>,
+  extras: ClassifyExtras = {},
 ): RowClassification {
   const n = normalizeDescription(row.description)
   const guess = classifyKind(n, row.amountCents, account, accounts, row.kindHint)
@@ -40,11 +58,28 @@ export function classifyRow(
   // A payment out to one of our own loans or lines carries that account's last four too, so a rule can treat one
   // debt differently from another (they share the same name words). Every other kind keeps its key.
   else if (guess.kind === 'loan_payment' && row.amountCents < 0 && n.counterpartyLast4 && counterpartyKnown) mk = withCounterparty(mk, n.counterpartyLast4)
-  const input: RuleInput = { accountId: account.id, merchantKey: mk.key, storeNo: n.storeNo, amountCents: row.amountCents }
-  const cat = categorize(input, rules, { kind: guess.kind, kindSource: guess.source, kindConfidence: guess.confidence, categoryId: autoCategory(n.clean) ?? (guess.kind === 'fee' ? 'fees' : null) })
+  let input: RuleInput = { accountId: account.id, merchantKey: mk.key, storeNo: n.storeNo, amountCents: row.amountCents }
+  // The source's second wording (Plaid merchant_name): same normalizing and keying as the description. The stored key stays the description's.
+  const hint = row.merchantHint ? merchantKey(normalizeDescription(row.merchantHint).clean) : null
+  const hintKey = hint && !hint.aggregator && hint.key !== mk.key ? hint : null
+  // 1. Rules: the description's key first, then the hint's.
+  let rule = matchRule(input, rules)
+  if (!rule && hintKey) {
+    const hinted = { ...input, merchantKey: hintKey.key }
+    const r2 = matchRule(hinted, rules)
+    if (r2) { input = hinted; rule = r2 }
+  }
+  // 2. History (a spending kind only; transfers, card payments and the like carry no category; a hidden merchant has no identity to look up).
+  // 3. STAGE 2 SLOT: extras.plaidCategoryId. 4. The keyword map. Whichever comes first becomes the 'auto' guess; a rule's category beats it in categorize().
+  const hit = !rule?.setCategoryId && SPENDING_KINDS.includes(guess.kind) && !mk.aggregator
+    ? lookupHistory(extras.history, [mk.key, ...(hintKey ? [hintKey.key] : [])], [mk.name, ...(hintKey ? [hintKey.name] : [])])
+    : null
+  const autoCat = hit?.categoryId ?? extras.plaidCategoryId ?? autoCategory(n.clean) ?? (guess.kind === 'fee' ? 'fees' : null)
+  const cat = categorize(input, rules, { kind: guess.kind, kindSource: guess.source, kindConfidence: guess.confidence, categoryId: autoCat })
   const split = storeSplitReview(input, cat.rule, rules)
   const confidence = clamp(cat.confidence + split.confidenceDelta)
   const flags = reviewFlags({ ...cat, ...input, confidence, split, aggregator: mk.aggregator, counterpartyLast4: n.counterpartyLast4,
     counterpartyKnown, postedDate: row.postedDate }, { sameDayAmounts })
-  return { n, mk, cat, confidence, flags }
+  const usedHistory = hit !== null && cat.categorySource === 'auto' && cat.categoryId === hit.categoryId
+  return { n, mk, cat, confidence, flags, historyTier: usedHistory ? hit.tier : null }
 }

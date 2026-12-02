@@ -102,7 +102,7 @@ export async function planImportDetailed(req: ImportRequest, ctx: PlanContext, w
       known.add(id)
 
       const { mk, cat, confidence, flags } = classifyRow({ description: row.description, amountCents: row.amountCents, postedDate: row.postedDate, kindHint: row.kindHint },
-        account, accounts, rules, seenKeys)
+        account, accounts, rules, seenKeys, { history: ctx.history })
 
       let txnDate = row.txnDate ?? null
       if (!txnDate && n.purchaseMmdd) {
