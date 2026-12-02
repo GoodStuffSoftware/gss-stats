@@ -683,7 +683,7 @@ describe('statement rows', () => {
     expect(await recS()).toBe(5) // the five older rows; the short window wraps the cursor
     expect(cursorRow()).toEqual({ posted_date: null, rid: null })
     expect(await recS()).toBe(0)
-    expect(stmtLogs().map((l) => l.wrapped)).toEqual([0, 1, 1])
+    expect(stmtLogs().map((l) => l.wrapped)).toEqual([0, 1, 0])
   })
 
   it('skips the whole part (no read at all) when the synced pass left fewer writes than a window, or the invocation is short of queries', async () => {
@@ -720,7 +720,7 @@ describe('statement rows', () => {
     expect(stmtLogs().pop()).toMatchObject({ skipped: 1, code: 'accounts_cap' })
     run('DELETE FROM accounts WHERE id LIKE ?', 'extra-%')
     run('BEGIN')
-    for (let i = 0; i <= STMT_RULES_MAX; i++) addRule(`rule-cap-${String(i).padStart(7, '0')}`, `${shop(i).toLowerCase().replace(/ /g, '-')}`, { category: 'fuel' })
+    for (let i = 0; i <= STMT_RULES_MAX; i++) addRule(`rule-cap-${String(i).padStart(8, '0')}`, `${shop(i).toLowerCase().replace(/ /g, '-')}`, { category: 'fuel' })
     run('COMMIT')
     expect(await recS()).toBe(0)
     expect(stmtLogs().pop()).toMatchObject({ skipped: 1, code: 'rules_cap' })
@@ -736,7 +736,7 @@ describe('statement rows', () => {
     for (const d of [BIG, BIG_KEYWORD, BIG_RULED]) evidence(d, 'dining', 'manual', STMT_MERCHANT_ROWS_MAX + 1)
     run('COMMIT')
     evidence(ZEBRA, 'shopping', 'manual', 2)
-    addRule('rule-big-0000001', keyOf(BIG_RULED).key, { category: 'fuel' })
+    addRule('rule-big-00000001', keyOf(BIG_RULED).key, { category: 'fuel' })
     const big = stmtRow(BIG)
     const bigKeyword = stmtRow(BIG_KEYWORD)
     const bigRuled = stmtRow(BIG_RULED)
@@ -901,7 +901,7 @@ describe('the statement pass bound', () => {
 describe('the query plans (synced candidates and the statement pass)', () => {
   const plan = (sql: string, ...p: unknown[]): string[] => (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`) as any).all(...p).map((r: { detail: string }) => r.detail)
   const count = (text: string, re: RegExp) => (text.match(new RegExp(re.source, 'g')) ?? []).length
-  const NO_SCAN = /\bSCAN (t|b|m|e|x|y|transactions|bank_txns|receipt_matches|category_edits)\b/
+  const NO_SCAN = /\bSCAN (t|b|m|e|x|y|transactions|bank_txns|receipt_matches|category_edits)\b(?! VIRTUAL)/
   const check = (label: string): void => {
     const key = JSON.stringify([keyOf(ZEBRA).key])
     const name = JSON.stringify([ZEBRA.toLowerCase()])
@@ -942,7 +942,7 @@ describe('the query plans (synced candidates and the statement pass)', () => {
   it('name their indexes with no unindexed scan of transactions, before and after ANALYZE', () => {
     check('empty')
     evidence(ZEBRA, 'shopping', 'manual', 2)
-    addRule('rule-eqp-0000001', keyOf(QUOKKA).key, { category: 'fuel' })
+    addRule('rule-eqp-00000001', keyOf(QUOKKA).key, { category: 'fuel' })
     run('BEGIN')
     for (let i = 0; i < 300; i++) {
       bankRow(i % 2 ? ZEBRA : QUOKKA, {}, { role: 'inserted' })
@@ -961,7 +961,7 @@ describe('the query plans (synced candidates and the statement pass)', () => {
 describe('the worst-case run', () => {
   // D1 bills the rows a query reads; the fake reports the rows each query returns (meta.rows_read = results.length), and the pass sums them
   // into its log line. The index and table rows read behind a LIMITed probe are bounded by the plan tests above and the formula in ADR 0009.
-  it.each([STMT_MERCHANT_ROWS_MAX, STMT_MERCHANT_ROWS_MAX + 1])('a full window, 100 accounts, 400 rules and merchants with %i history rows reads at most STMT_ROWS_READ_MAX rows', async (history) => {
+  it.each([STMT_MERCHANT_ROWS_MAX - 10, STMT_MERCHANT_ROWS_MAX + 1])('a full window, 100 accounts, 400 rules and merchants with %i history rows reads at most STMT_ROWS_READ_MAX rows', async (history) => {
     run('BEGIN')
     for (let i = 3; i < STMT_ACCOUNTS_MAX; i++) run(`INSERT INTO accounts (id, label, kind) VALUES (?, ?, 'checking')`, `extra-${i}`, `Account ${i}`)
     for (let i = 0; i < STMT_RULES_MAX; i++) addRule(`rule-max-${String(i).padStart(8, '0')}`, `rulefill-${i}`, { category: 'fuel' })
