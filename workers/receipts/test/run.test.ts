@@ -492,8 +492,8 @@ describe('router', () => {
     }
   })
 
-  it('has exactly the sync, exchange, disconnect, upload, upload-delete and image routes; every other path is a 404 with a fixed body', async () => {
-    expect(Object.keys(ROUTES)).toEqual(['/sync', '/exchange', '/disconnect', '/upload', '/upload-delete', '/image'])
+  it('has exactly the sync, exchange, disconnect, upload, upload-delete, image and original routes; every other path is a 404 with a fixed body', async () => {
+    expect(Object.keys(ROUTES)).toEqual(['/sync', '/exchange', '/disconnect', '/upload', '/upload-delete', '/image', '/original'])
     const ctx = { waitUntil() {} } as unknown as ExecutionContext
     for (const p of ['/', '/sync/', '/SYNC', '/exchange-x', '/__proto__', '/constructor', '/toString', '/sync/../x', '/%73ync']) {
       const res = await handleFetch(new Request(`https://receipts.internal${p}`, { method: 'POST', body: '{}' }), makeEnv(), ctx)
@@ -971,5 +971,85 @@ describe('scheduled: uploads and the image sweep', () => {
     }
     expect(rcpt(old).image_key).toBeNull()
     expect(mem.deleted).toEqual([S.imageKeyOf(old)])
+  })
+})
+
+// ---------- the kept email original (lightbox S2): the ingest step inside a run ----------
+interface OrigKv { kv: KVNamespace; map: Map<string, string>; puts: { key: string; opts: unknown }[]; failPut: boolean }
+function origKv(): OrigKv {
+  const o: OrigKv = { map: new Map(), puts: [], failPut: false, kv: undefined as never }
+  o.kv = {
+    put: async (k: string, v: string, opts?: unknown) => { if (o.failPut) throw new Error('kv down'); o.puts.push({ key: k, opts }); o.map.set(k, v) },
+    get: async (k: string) => o.map.get(k) ?? null,
+  } as unknown as KVNamespace
+  return o
+}
+const origEnv = (o: OrigKv, over: Partial<Env> = {}): Env => makeEnv({ RECEIPT_IMAGES_KV: o.kv, RECEIPTS_ORIGINALS: '1', ...over })
+const DAY_MS = 86_400_000
+
+describe('a run keeps the email original', () => {
+  it('stores the cleaned text of each new receipt under mail/<connection>/<receipt>, expiring 183 days after created_at', async () => {
+    const o = origKv()
+    const out = await run(origEnv(o), makeNet({ messages: 1 }))
+    expect(out.errorCode).toBeNull()
+    const id = db.get<{ id: string }>('SELECT id FROM receipts')!.id
+    expect(o.puts).toHaveLength(1)
+    expect(o.puts[0].key).toBe(`mail/${CONN}/${id}`)
+    expect(o.puts[0].opts).toEqual({ expiration: Math.floor(NOW.getTime() / 1000) + 183 * 86_400 })
+    expect(JSON.parse(o.map.get(`mail/${CONN}/${id}`)!)).toMatchObject({ v: 1, kind: 'text', body: expect.stringContaining('Thanks for your order from Fake Mart'), at: NOW.toISOString() })
+  })
+
+  it('stores nothing with the kill switch off, and the receipt is still stored', async () => {
+    const o = origKv()
+    await run(origEnv(o, { RECEIPTS_ORIGINALS: '0' }), makeNet({ messages: 1 }))
+    expect(count('receipts')).toBe(1)
+    expect(o.puts).toEqual([])
+  })
+
+  it('a skipped (empty-body) receipt stores no original', async () => {
+    const o = origKv()
+    const net = makeNet({ messages: 1 })
+    const f = net.fetch
+    net.fetch = (async (u: string | URL | Request, i?: RequestInit) => {
+      const res = await f(u, i)
+      if (!/format=full/.test(String(u))) return res
+      const j = (await res.json()) as { payload: { body: { data: string } } }
+      j.payload.body.data = ''
+      return new Response(JSON.stringify(j))
+    }) as typeof fetch
+    await run(origEnv(o), net)
+    expect(db.get<{ status: string }>('SELECT status FROM receipts')?.status).toBe('skipped')
+    expect(o.puts).toEqual([])
+  })
+
+  it('a KV failure never fails the run or the receipt: it is stored and counted, and only a fixed code is logged', async () => {
+    const o = origKv(); o.failPut = true
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const out = await run(origEnv(o), makeNet({ messages: 1 }))
+    const logged = spy.mock.calls.map((c) => String(c[0])).join('\n')
+    spy.mockRestore()
+    expect(out.errorCode).toBeNull()
+    expect(lastRun()).toMatchObject({ extracted: 1, error_code: null })
+    expect(count('receipts')).toBe(1)
+    expect(logged).toContain('original_failed')
+    expect(logged).not.toContain('kv down')
+  })
+
+  it('a retried row keeps its own created_at as the retention start, read from D1, not the retry time', async () => {
+    const o = origKv()
+    const created = new Date(NOW.getTime() - 5 * DAY_MS)
+    const r = await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: hexId(0), emailDate: '2026-12-01', extracted: null, failureCode: 'extract_invalid' }, created)
+    await run(origEnv(o), makeNet({ messages: 1 }))
+    expect(count('receipts')).toBe(1)
+    expect(o.puts).toHaveLength(1)
+    expect(o.puts[0].key).toBe(`mail/${CONN}/${r.id}`)
+    expect(o.puts[0].opts).toEqual({ expiration: Math.floor(created.getTime() / 1000) + 183 * 86_400 })
+  })
+
+  it('a retried row already past retention stores nothing', async () => {
+    const o = origKv()
+    await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: hexId(0), emailDate: '2026-12-01', extracted: null, failureCode: 'extract_invalid' }, new Date(NOW.getTime() - 200 * DAY_MS))
+    await run(origEnv(o), makeNet({ messages: 1 }))
+    expect(o.puts).toEqual([])
   })
 })

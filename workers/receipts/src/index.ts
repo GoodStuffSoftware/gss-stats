@@ -6,7 +6,9 @@ import { MANUAL_BUDGET_MS, allowedEmails, jsonResponse, runConnection, runIsOpen
 import { handleDisconnect } from './disconnect'
 import { handleExchange } from './exchange'
 import { log } from './log'
-import { handleImage, handleUpload, handleUploadDelete } from './upload'
+import { getOriginal, isExpired, loadOriginalRow, originalsOn } from './originalStore'
+import { keepDays } from './imageStore'
+import { caller, handleImage, handleUpload, handleUploadDelete } from './upload'
 
 export type { Env } from './run'
 type Handler = (request: Request, env: Env, ctx: ExecutionContext) => Promise<Response>
@@ -45,6 +47,30 @@ export const handleSync: Handler = async (request, env, ctx) => {
   return jsonResponse(202, { ok: true })
 }
 
+const RECEIPT_ID = /^r[0-9a-f]{16}$/
+const missing = (code: 'pending' | 'expired' | 'gone' | 'too_large' | 'not_found'): Response => jsonResponse(404, { code })
+
+/** GET /original?id=<receiptId> (service binding only, like /image): the kept sanitized copy of an email receipt.
+ *  200 {kind: 'html'|'text', body}; 404 {code: 'pending'|'expired'|'gone'|'too_large'|'not_found'} (lightbox plan section 2).
+ *  Pages decides who may see which receipt; this checks the allowlist only. One read of the receipt row, then one KV get. */
+export const handleOriginal: Handler = async (request, env) => {
+  if (request.method !== 'GET') return fail(405, 'method_not_allowed')
+  const who = await caller(request, env)
+  if ('res' in who) return who.res
+  const id = new URL(request.url).searchParams.get('id') ?? ''
+  if (!RECEIPT_ID.test(id)) return missing('not_found')
+  const row = await loadOriginalRow(env.BUDGET_DB, id)
+  if (!row || row.source !== 'email' || !row.connectionId) return missing('not_found')
+  const days = keepDays(env.RECEIPTS_IMAGE_KEEP_DAYS)
+  if (isExpired(row.createdAt, days, Date.now())) return missing('expired')
+  if (!originalsOn(env) || !env.RECEIPT_IMAGES_KV) return missing('pending')
+  const stored = await getOriginal(env.RECEIPT_IMAGES_KV, row.connectionId, id)
+  if (!stored) return missing('pending')
+  if (stored.kind === 'none') return missing('not_found')
+  if (stored.kind === 'gone' || stored.kind === 'too_large') return missing(stored.kind)
+  return jsonResponse(200, { kind: stored.kind, body: stored.body ?? '' })
+}
+
 // ---- ROUTE TABLE: one line per route, exact path match. Add a route here and nowhere else. ----
 export const ROUTES: Readonly<Record<string, Handler>> = {
   '/sync': handleSync,
@@ -53,6 +79,7 @@ export const ROUTES: Readonly<Record<string, Handler>> = {
   '/upload': handleUpload,
   '/upload-delete': handleUploadDelete,
   '/image': handleImage,
+  '/original': handleOriginal,
 }
 // ---- END ROUTE TABLE ----
 
