@@ -6,7 +6,7 @@
 // trend card come in later legs.
 //
 // Props: `person` (a person id, or null for everyone), `people` (id -> name for the Person column), `dark`.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchAssets } from '../../lib/budget/clientRead'
 import { paletteSlot } from '../../lib/budget/colors'
 import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
@@ -16,6 +16,7 @@ import type { AssetRow, AssetsResponse, AssetType, Person } from '../../lib/budg
 import BaseChart from '../charts/BaseChart.vue'
 import DrillPie, { type PieSlice } from '../charts/DrillPie.vue'
 import AssetTrendCard from './AssetTrendCard.vue'
+import ComparePanel from './ComparePanel.vue'
 import Crumbs from '../nav/Crumbs.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
 
@@ -153,6 +154,7 @@ const ASSET_COLUMNS: Col<AssetRow>[] = [
   { key: 'person', label: 'Person', cell: (a) => personName(a.personId) },
   { key: 'asOf', label: 'As of', cell: (a) => asOfText(a.asOf) },
   { key: 'source', label: 'Source', cell: (a) => (a.ref.kind === 'bank' ? 'from bank' : 'entered') + (a.counted ? '' : ' (not counted)') },
+  { key: 'compare', label: 'Compare', cell: () => '' },
 ]
 const DEBT_COLUMNS: Col<DebtRow>[] = [
   { key: 'label', label: 'Debt', cell: (d) => (d.last4 ? `${d.label} ••${d.last4}` : d.label) },
@@ -172,6 +174,14 @@ const interest = computed(() => debtInterestSummary((data.value?.debts ?? []).ma
 const kindLabel = (k: string) => KIND_LABEL[k] ?? k
 const interestBars = computed(() => interest.value.byKind.map((b) => ({ label: kindLabel(b.kind), cents: b.cents })))
 const interestConfig = computed(() => interestBarConfig(interestBars.value, props.dark))
+// ── Compare ──────────────────────────────────────────────────────────────────────────────────────────────
+// The row's Compare control picks that asset in the panel below and brings the panel into view. Nothing is saved.
+const compareKey = ref<string | null>(null)
+const compareEl = ref<HTMLElement | null>(null)
+function openCompare(a: AssetRow) {
+  compareKey.value = keyOf(a)
+  void nextTick(() => compareEl.value?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }))
+}
 const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' : formatAmount(Math.max(0, d.balanceCents)))
 </script>
 
@@ -226,6 +236,15 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               <tr v-for="a in sortedAssets" :key="keyOf(a)" class="ap-row" :class="`ap-r-${a.ref.kind}`" data-testid="asset-row" :data-key="keyOf(a)">
                 <td v-for="c in ASSET_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid">
                   <template v-if="c.chip"><span class="ap-chip">{{ c.cell(a) }}</span></template>
+                  <button
+                    v-else-if="c.key === 'compare'"
+                    type="button"
+                    class="btn ap-compare-btn"
+                    :disabled="!(a.balanceCents && a.balanceCents > 0)"
+                    :aria-label="`Compare ${a.label}`"
+                    data-testid="asset-compare"
+                    @click="openCompare(a)"
+                  >Compare</button>
                   <template v-else>{{ c.cell(a) }}</template>
                 </td>
               </tr>
@@ -300,7 +319,9 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
         </div>
       </section>
 
-      <div class="ap-compare" data-testid="compare-slot"><slot name="compare" /></div>
+      <div ref="compareEl" class="ap-compare" data-testid="compare-slot">
+        <slot name="compare"><ComparePanel v-model:asset-key="compareKey" :assets="data.assets" :debts="ownDebts" :dark="dark" /></slot>
+      </div>
 
       <AssetTrendCard :person="person ?? 'all'" :dark="dark" />
 
@@ -435,6 +456,12 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 }
 .ap-add {
   margin-inline-start: 6px;
+}
+.ap-compare-btn {
+  min-height: 36px;
+}
+.ap-stack td.ap-c-compare {
+  margin-inline-start: auto;
 }
 /* Phone and tablet (below 1024 px): each row is two lines, label and balance on top, the rest beneath. */
 .ap-table.ap-stack {

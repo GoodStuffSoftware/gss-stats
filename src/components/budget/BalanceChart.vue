@@ -6,7 +6,7 @@
 // the chart's accessible name).
 // Opt-in multi-line mode: pass `series` (BalanceSeries[]: label, points {day, cents}, optional color) and the chart draws
 // one legend-labelled line per series on a shared day axis; `history` is then ignored. A series that starts later leaves a
-// gap before its first point, never a zero. `emptyText` replaces the "no history" line when no series has a point.
+// gap before its first point, never a zero. `emptyText` replaces the "no history" line when no series has a point. `dayLabel` (opt-in) renames an x-axis day (a synthetic day as "Year 3").
 import { computed } from 'vue'
 import { balanceLineConfig, seriesEmpty, type BalanceSeries } from '../../lib/budget/balanceChart'
 import BaseChart from '../charts/BaseChart.vue'
@@ -17,11 +17,12 @@ const props = defineProps<{
   dark: boolean
   label: string
   emptyText?: string
+  dayLabel?: (day: string) => string
 }>()
 
 const sorted = computed(() => [...(props.history ?? [])].sort((a, b) => a.asOf.localeCompare(b.asOf)))
 const hasData = computed(() => (props.series ? !seriesEmpty(props.series) : sorted.value.length > 0))
-const config = computed(() => balanceLineConfig(sorted.value, props.dark, props.series))
+const config = computed(() => balanceLineConfig(sorted.value, props.dark, props.series, props.dayLabel))
 </script>
 
 <template>

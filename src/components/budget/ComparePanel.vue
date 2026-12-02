@@ -1,0 +1,444 @@
+<script setup lang="ts">
+// The Assets page's Compare panel (docs: assets plan 9.1 and 9.2): over the next Y years, what the ticked debts cost in
+// interest and what taking money out of the picked asset costs (tax, penalty, growth given up). Plain sentences in a fixed
+// template, a two-line chart (Keep both / Use the asset), a years table, the crossing year and the break-even return.
+// Facts only: never a winner, a highlight, or a colour that marks one path. Client-only: no network call, nothing saved,
+// no number in the URL or the view state. The math is src/lib/budget/whatIf.ts.
+//
+// Props: `assets` (the response's asset rows), `debts` (the debt rows in the table's current order: they are paid in that
+// order), `assetKey` (the picked asset, "kind:id", or null), `dark`. Emits `update:assetKey` when the panel's own picker changes.
+// The summary response carries no minimum payment, so each ticked debt's payment is typed; empty = "the balance stays the same".
+import { computed, ref, watch } from 'vue'
+import { formatCents, parseMoney } from '../../lib/budget/money'
+import { formatApr } from '../../lib/budget/pieModel'
+import { formatAmount } from '../../lib/budget/tableModel'
+import type { BalanceSeries } from '../../lib/budget/balanceChart'
+import { defaultWithdrawCents, MAX_YEARS, RETURN_MAX, RETURN_MIN, runWhatIf, validateInput, type CompareInput } from '../../lib/budget/whatIf'
+import type { AssetRow, AssetsResponse } from '../../lib/budget/types'
+import BalanceChart from './BalanceChart.vue'
+
+type DebtRow = AssetsResponse['debts'][number]
+
+const props = withDefaults(defineProps<{ assets: AssetRow[]; debts: DebtRow[]; assetKey: string | null; dark?: boolean }>(), { dark: false })
+const emit = defineEmits<{ 'update:assetKey': [key: string | null] }>()
+
+const NOTE = 'A projection from the numbers you typed. Returns and tax rates are guesses, and small changes can flip which line ends higher. This is not financial advice. A fee-only fiduciary planner or CPA can check it with you.'
+const ASSUMPTIONS = ['no tax on the savings growth', 'a fixed rate on each debt and a fixed return', 'monthly compounding', 'no new borrowing']
+
+const keyOf = (a: AssetRow) => `${a.ref.kind}:${a.ref.id}`
+const pickable = computed(() => props.assets.filter((a) => a.balanceCents !== null && a.balanceCents > 0))
+const asset = computed(() => pickable.value.find((a) => keyOf(a) === props.assetKey) ?? null)
+const assetName = (a: AssetRow) => (a.mask ? `${a.label} ••${a.mask}` : a.label)
+const debtName = (d: DebtRow) => (d.last4 ? `${d.label} ••${d.last4}` : d.label)
+const canTick = (d: DebtRow) => d.aprBp !== null && d.balanceCents !== null && d.balanceCents > 0
+
+// Form state: text, as typed. Nothing leaves this component.
+const withdrawText = ref('')
+const federalText = ref('')
+const stateText = ref('')
+const penaltyText = ref('10')
+const returnText = ref('')
+const taxLaterText = ref('')
+const yearsText = ref('5')
+const ticked = ref<string[]>([])
+const payText = ref<Record<string, string>>({})
+
+// A different asset starts a fresh amount, and a non-retirement asset has no tax later by default.
+watch(() => props.assetKey, () => {
+  withdrawText.value = ''
+  taxLaterText.value = asset.value && asset.value.assetType !== 'retirement' ? '0' : ''
+}, { immediate: true })
+// A reload can drop a debt: untick what is gone or no longer has a rate.
+watch(() => props.debts, (rows) => { ticked.value = ticked.value.filter((id) => rows.some((d) => d.accountId === id && canTick(d))) })
+
+const tickedDebts = computed(() => props.debts.filter((d) => ticked.value.includes(d.accountId) && canTick(d)))
+function toggle(d: DebtRow) {
+  if (!canTick(d)) return
+  ticked.value = ticked.value.includes(d.accountId) ? ticked.value.filter((x) => x !== d.accountId) : [...ticked.value, d.accountId]
+}
+
+/** Typed percent -> number; '' -> null (waiting); junk -> NaN. */
+const NUM = /^-?\d+(\.\d+)?$/
+function pct(t: string): number | null {
+  const s = t.trim().replace(/%$/, '').trim()
+  if (s === '') return null
+  return NUM.test(s) ? Number(s) : Number.NaN
+}
+const federal = computed(() => pct(federalText.value))
+const state = computed(() => pct(stateText.value))
+const penalty = computed(() => pct(penaltyText.value))
+const returnPct = computed(() => pct(returnText.value))
+const taxLater = computed(() => pct(taxLaterText.value))
+const years = computed(() => pct(yearsText.value))
+const isBad = (n: number | null) => n !== null && Number.isNaN(n)
+const withdrawTyped = computed(() => (withdrawText.value.trim() === '' ? null : parseMoney(withdrawText.value)))
+const withdrawBad = computed(() => withdrawText.value.trim() !== '' && withdrawTyped.value === null)
+const payment = (d: DebtRow): number | null | undefined => {
+  const t = (payText.value[d.accountId] ?? '').trim()
+  return t === '' ? null : (parseMoney(t) ?? undefined)
+}
+const paymentBad = (d: DebtRow) => payment(d) === undefined
+
+const debtTotal = computed(() => tickedDebts.value.reduce((a, d) => a + (d.balanceCents ?? 0), 0))
+const defaultWithdraw = computed(() => {
+  const a = asset.value
+  if (!a || !tickedDebts.value.length || federal.value === null || state.value === null || penalty.value === null) return null
+  if ([federal.value, state.value, penalty.value].some(Number.isNaN)) return null
+  return defaultWithdrawCents(debtTotal.value, a.balanceCents ?? 0, federal.value, state.value, penalty.value)
+})
+const withdraw = computed(() => withdrawTyped.value ?? defaultWithdraw.value)
+
+const missing = (names: Array<[string, unknown]>) => names.filter(([, v]) => v === null).map(([n]) => n)
+const waitText = (names: string[]) => (names.length ? `Type your ${names.join(' and ')} to see this` : '')
+
+const inputError = computed<string | null>(() => {
+  if (isBad(years.value) || (years.value !== null && !Number.isInteger(years.value))) return `Years must be a whole number from 1 to ${MAX_YEARS}.`
+  if (years.value === null) return `Type the years, from 1 to ${MAX_YEARS}.`
+  if (withdrawBad.value) return 'The amount to withdraw is not a dollar amount.'
+  if ([federal.value, state.value, penalty.value, returnPct.value, taxLater.value].some(isBad)) return 'A rate is not a number.'
+  if (tickedDebts.value.some(paymentBad)) return 'A payment is not a dollar amount.'
+  const m = model(true)
+  return m ? validateInput(m) : null
+})
+
+/** The model input with a missing rate counted as 0 (the parts that need it wait; see the gates below). */
+function model(zeroFill: boolean): CompareInput | null {
+  const a = asset.value
+  if (!a || (years.value === null && !zeroFill)) return null
+  return {
+    assetBalanceCents: a.balanceCents ?? 0,
+    withdrawCents: withdraw.value ?? 0,
+    federalPct: federal.value ?? 0,
+    statePct: state.value ?? 0,
+    penaltyPct: penalty.value ?? 0,
+    returnPct: returnPct.value ?? 0,
+    taxLaterPct: taxLater.value ?? 0,
+    years: years.value ?? 5,
+    debts: tickedDebts.value.map((d) => ({ label: debtName(d), balanceCents: d.balanceCents ?? 0, aprBp: d.aprBp ?? 0, paymentCents: payment(d) ?? null })),
+  }
+}
+
+const result = computed(() => {
+  const m = model(false)
+  if (!m || inputError.value) return null
+  return runWhatIf(m)
+})
+
+const hasDebts = computed(() => tickedDebts.value.length > 0)
+const waitWithdraw = computed(() => (withdraw.value === null ? ['amount to withdraw'] : []))
+const waitTax = computed(() => missing([['federal rate', federal.value], ['state rate', state.value], ['penalty', penalty.value]]))
+const w2 = computed(() => [...waitWithdraw.value, ...waitTax.value])
+const w3 = computed(() => [...waitWithdraw.value, ...missing([['expected return', returnPct.value]])])
+const w3b = computed(() => missing([['tax rate later', taxLater.value]]))
+const wChart = computed(() => [...waitWithdraw.value, ...waitTax.value, ...missing([['expected return', returnPct.value], ['tax rate later', taxLater.value]])])
+
+const money = (c: number) => formatAmount(c)
+const num = (n: number) => String(Number(n.toFixed(4)))
+
+const interestLines = computed(() => {
+  const r = result.value
+  if (!r) return []
+  return tickedDebts.value.map((d, k) => ({
+    id: d.accountId,
+    text: `Over the next ${years.value} years, ${debtName(d)} costs about ${money(r.keepInterestCents[k])} in interest.`,
+    zero: r.keepZeroMonth[k],
+    growing: r.growing[k],
+    stays: payment(d) === null,
+  }))
+})
+
+const series = computed<BalanceSeries[]>(() => {
+  const r = result.value
+  if (!r) return []
+  const pts = (v: number[]) => v.map((cents, y) => ({ day: `${2000 + y}-01-01`, cents }))
+  return [{ label: 'Keep both', points: pts(r.keepByYear) }, { label: 'Use the asset', points: pts(r.useByYear) }]
+})
+const dayLabel = (d: string) => `Year ${Number(d.slice(0, 4)) - 2000}`
+
+const root = ref<HTMLElement | null>(null)
+defineExpose({ root })
+</script>
+
+<template>
+  <section ref="root" class="cp" aria-label="Compare" data-testid="compare-panel">
+    <h3 class="cp-h3">What-if: use an asset toward a debt</h3>
+    <label class="cp-field cp-pick">
+      <span>Asset</span>
+      <select :value="assetKey ?? ''" data-testid="compare-asset" @change="emit('update:assetKey', ($event.target as HTMLSelectElement).value || null)">
+        <option value="">Pick an asset</option>
+        <option v-for="a in pickable" :key="keyOf(a)" :value="keyOf(a)">{{ assetName(a) }} ({{ money(a.balanceCents ?? 0) }})</option>
+      </select>
+    </label>
+
+    <p v-if="!asset" class="cp-note" data-testid="compare-hint">Pick an asset, or use Compare on a row, to start.</p>
+
+    <template v-else>
+      <fieldset class="cp-debts" data-testid="compare-debts">
+        <legend>Debts to cover</legend>
+        <p v-if="!debts.length" class="cp-note" data-testid="compare-no-debts">No debts.</p>
+        <div v-for="d in debts" :key="d.accountId" class="cp-debt" data-testid="compare-debt">
+          <label class="cp-check">
+            <input type="checkbox" :checked="ticked.includes(d.accountId)" :disabled="!canTick(d)" :data-testid="`compare-tick-${d.accountId}`" @change="toggle(d)" />
+            <span class="cp-debt-name">{{ debtName(d) }}</span>
+            <span class="cp-debt-meta">{{ d.balanceCents === null ? 'No balance yet' : formatAmount(Math.max(0, d.balanceCents)) }}<template v-if="d.aprBp !== null"> at {{ formatApr(d.aprBp) }}</template></span>
+          </label>
+          <span v-if="d.aprBp === null" class="cp-note" :data-testid="`compare-norate-${d.accountId}`">Rate not known</span>
+          <label v-if="ticked.includes(d.accountId) && canTick(d)" class="cp-field cp-pay">
+            <span>Payment per month</span>
+            <input v-model="payText[d.accountId]" type="text" inputmode="decimal" autocomplete="off" placeholder="Empty: balance stays the same" :data-testid="`compare-pay-${d.accountId}`" />
+          </label>
+          <span v-if="ticked.includes(d.accountId) && canTick(d) && payment(d) === null" class="cp-note" :data-testid="`compare-pay-empty-${d.accountId}`">Payment left empty: the balance stays the same (interest only).</span>
+        </div>
+      </fieldset>
+
+      <div class="cp-form">
+        <label class="cp-field">
+          <span>Amount to withdraw</span>
+          <input v-model="withdrawText" type="text" inputmode="decimal" autocomplete="off" :placeholder="defaultWithdraw !== null ? formatCents(defaultWithdraw) : '1,000.00'" data-testid="compare-withdraw" />
+        </label>
+        <label class="cp-field">
+          <span>Federal tax %</span>
+          <input v-model="federalText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-federal" />
+        </label>
+        <label class="cp-field">
+          <span>State tax %</span>
+          <input v-model="stateText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-state" />
+        </label>
+        <label class="cp-field">
+          <span>Penalty %</span>
+          <input v-model="penaltyText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-penalty" />
+        </label>
+        <label class="cp-field">
+          <span>Expected yearly return %</span>
+          <input v-model="returnText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-return" />
+        </label>
+        <label class="cp-field">
+          <span>Tax rate later %</span>
+          <input v-model="taxLaterText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-taxlater" />
+        </label>
+        <label class="cp-field">
+          <span>Years (1 to {{ MAX_YEARS }})</span>
+          <input v-model="yearsText" type="text" inputmode="numeric" autocomplete="off" data-testid="compare-years" />
+        </label>
+      </div>
+      <p class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist, and a plan may hold back 20%. Federal and state rates are yours to type.</p>
+      <p v-if="withdrawTyped === null && !withdrawBad && defaultWithdraw !== null" class="cp-note" data-testid="compare-withdraw-default">
+        Amount to withdraw, if left empty: {{ formatCents(defaultWithdraw) }}, enough that what is in hand covers the ticked debts, up to the balance.
+      </p>
+
+      <p v-if="inputError" class="cp-error" role="alert" data-testid="compare-error">{{ inputError }}</p>
+
+      <div v-else class="cp-out" data-testid="compare-output">
+        <p v-if="!hasDebts" class="cp-note" data-testid="compare-tick-hint">Tick a debt to see what it costs.</p>
+        <section v-if="hasDebts && result" class="cp-block" data-testid="compare-s1">
+          <p v-for="l in interestLines" :key="l.id" class="cp-line" data-testid="compare-interest-line">
+            {{ l.text }}
+            <template v-if="l.zero !== null && l.zero > 0"> Its balance reaches $0 in month {{ l.zero }}.</template>
+            <template v-if="l.growing"> The payment doesn't cover the interest; the debt grows.</template>
+          </p>
+          <p v-if="interestLines.length > 1" class="cp-line" data-testid="compare-interest-total">Together, about {{ money(result.keepInterestTotalCents) }} in interest.</p>
+        </section>
+
+        <section class="cp-block" data-testid="compare-s2">
+          <p v-if="w2.length" class="cp-wait" data-testid="compare-s2-wait">{{ waitText(w2) }}</p>
+          <p v-else-if="result && withdraw !== null" class="cp-line" data-testid="compare-s2-text">
+            Withdrawing {{ money(withdraw) }}: about {{ money(result.breakdown.federalCents) }} federal tax, about {{ money(result.breakdown.stateCents) }} state tax,
+            about {{ money(result.breakdown.penaltyCents) }} penalty; about {{ money(result.breakdown.inHandCents) }} in hand.
+          </p>
+        </section>
+
+        <section class="cp-block" data-testid="compare-s3">
+          <p v-if="w3.length" class="cp-wait" data-testid="compare-s3-wait">{{ waitText(w3) }}</p>
+          <p v-else-if="result && withdraw !== null" class="cp-line" data-testid="compare-s3-text">
+            Left in {{ assetName(asset) }}, {{ money(withdraw) }} would grow to about {{ money(result.grownCents) }} in {{ years }} years at {{ num(returnPct ?? 0) }}%<template v-if="!w3b.length">
+              (about {{ money(result.grownAfterTaxCents) }} after {{ num(taxLater ?? 0) }}% tax later)</template>.
+            <span v-if="w3b.length" class="cp-wait" data-testid="compare-s3b-wait">{{ waitText(w3b) }}</span>
+          </p>
+        </section>
+
+        <section v-if="hasDebts" class="cp-block" data-testid="compare-s4">
+          <p v-if="[...waitWithdraw, ...waitTax].length" class="cp-wait" data-testid="compare-s4-wait">{{ waitText([...waitWithdraw, ...waitTax]) }}</p>
+          <p v-else-if="result" class="cp-line" data-testid="compare-s4-text">
+            Putting about {{ money(result.breakdown.inHandCents) }} toward the ticked debts leaves about {{ money(result.useInterestTotalCents) }} in interest over {{ years }} years,
+            a difference of about {{ money(result.keepInterestTotalCents - result.useInterestTotalCents) }} from {{ money(result.keepInterestTotalCents) }}.
+          </p>
+        </section>
+
+        <section v-if="hasDebts" class="cp-block" data-testid="compare-projection">
+          <h4 class="cp-h4">Two paths over {{ years }} {{ years === 1 ? 'year' : 'years' }}</h4>
+          <p v-if="wChart.length" class="cp-wait" data-testid="compare-chart-wait">{{ waitText(wChart) }}</p>
+          <template v-else-if="result">
+            <p class="cp-sub">Value of each path: the asset after tax later, plus savings, minus what is still owed.</p>
+            <div class="cp-chart" data-testid="compare-chart">
+              <BalanceChart :series="series" :dark="dark" label="projected value, Keep both and Use the asset" :day-label="dayLabel" />
+            </div>
+            <table class="cp-table" data-testid="compare-table">
+              <thead><tr><th scope="col">Year</th><th scope="col" class="cp-num">Keep both</th><th scope="col" class="cp-num">Use the asset</th></tr></thead>
+              <tbody>
+                <tr v-for="r in result.table" :key="r.year" data-testid="compare-table-row">
+                  <th scope="row">{{ r.year }}</th><td class="cp-num">{{ money(r.keepCents) }}</td><td class="cp-num">{{ money(r.useCents) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="cp-line" data-testid="compare-crossing">
+              <template v-if="result.crossing">The two lines cross during year {{ result.crossing.year }} (month {{ result.crossing.month }}).</template>
+              <template v-else>The two lines do not cross in {{ years }} {{ years === 1 ? 'year' : 'years' }}.</template>
+            </p>
+            <p class="cp-line" data-testid="compare-breakeven">
+              <template v-if="result.breakEvenPct !== null">The two paths end equal at a yearly return of about {{ num(result.breakEvenPct) }}%.</template>
+              <template v-else>No yearly return from {{ RETURN_MIN }}% to {{ RETURN_MAX }}% makes the two paths end equal.</template>
+            </p>
+            <p class="cp-sub" data-testid="compare-assumptions">Assumes {{ ASSUMPTIONS.join('; ') }}.</p>
+          </template>
+        </section>
+
+        <p class="cp-sub" data-testid="compare-note">{{ NOTE }}</p>
+      </div>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.cp {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid rgb(var(--line));
+  border-radius: 10px;
+}
+.cp-h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.cp-h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cp-note,
+.cp-sub,
+.cp-wait {
+  margin: 0;
+  font-size: 13px;
+  color: rgb(var(--ink-3));
+}
+.cp-wait {
+  color: rgb(var(--ink-2));
+  font-style: italic;
+}
+.cp-error {
+  margin: 0;
+  font-size: 14px;
+  color: rgb(var(--ink));
+}
+.cp-line {
+  margin: 0;
+  font-size: 14px;
+  color: rgb(var(--ink));
+  overflow-wrap: anywhere;
+}
+.cp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+}
+.cp-field input,
+.cp-field select {
+  min-height: 44px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font-size: 14px;
+}
+.cp-pick {
+  max-width: 28rem;
+}
+.cp-debts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid rgb(var(--line));
+  border-radius: 8px;
+}
+.cp-debts legend {
+  padding: 0 4px;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+}
+.cp-debt {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.cp-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 44px;
+  font-size: 14px;
+  color: rgb(var(--ink));
+}
+.cp-check input {
+  width: 20px;
+  height: 20px;
+}
+.cp-debt-name {
+  overflow-wrap: anywhere;
+}
+.cp-debt-meta {
+  font-size: 12px;
+  color: rgb(var(--ink-3));
+}
+.cp-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.cp-out,
+.cp-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.cp-chart {
+  position: relative;
+  min-width: 0;
+}
+.cp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.cp-table th,
+.cp-table td {
+  padding: 6px 8px;
+  text-align: start;
+  border-bottom: 1px solid rgb(var(--line));
+  font-weight: 400;
+}
+.cp-table thead th {
+  font-size: 12px;
+  color: rgb(var(--ink-3));
+}
+.cp-table .cp-num {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+@media (min-width: 1024px) {
+  .cp-form {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+</style>

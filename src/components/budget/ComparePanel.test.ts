@@ -1,0 +1,172 @@
+// @vitest-environment happy-dom
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AssetRow, AssetsResponse } from '../../lib/budget/types'
+import ComparePanel from './ComparePanel.vue'
+
+type DebtRow = AssetsResponse['debts'][number]
+const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
+  ref: { kind: 'bank', id: o.id }, label: o.id, mask: null, assetType: 'investment', taxType: 'taxable', propertyKind: null, personId: 'p1',
+  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, ...o,
+})
+const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
+  label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
+  aprBp: null, creditLimitCents: null, aprSource: null, ...o,
+})
+const ASSETS = [
+  asset({ id: 'brk', label: 'Brokerage A', balanceCents: 1_000_000 }),
+  asset({ id: 'ira', label: 'Old IRA', assetType: 'retirement', taxType: 'retirement', balanceCents: 500_000 }),
+  asset({ id: 'zero', label: 'Empty account', balanceCents: 0 }),
+]
+// Card A: $1,000 at 12%; Car loan has no rate.
+const DEBTS = [
+  debt({ accountId: 'd1', label: 'Card A', balanceCents: 100_000, aprBp: 1200, aprSource: 'statement' }),
+  debt({ accountId: 'd2', label: 'Car loan', kind: 'loan', balanceCents: 200_000, aprBp: null }),
+]
+const mounted: VueWrapper[] = []
+function mountPanel(o: { assetKey?: string | null; debts?: DebtRow[] } = {}) {
+  const w = mount(ComparePanel, {
+    props: { assets: ASSETS, debts: o.debts ?? DEBTS, assetKey: o.assetKey === undefined ? 'bank:brk' : o.assetKey, dark: false },
+    attachTo: document.body, global: { stubs: { BalanceChart: true } },
+  })
+  mounted.push(w)
+  return w
+}
+const type = async (w: VueWrapper, id: string, v: string) => { await w.get(`[data-testid=${id}]`).setValue(v) }
+async function fill(w: VueWrapper, v: Record<string, string>) { for (const [k, x] of Object.entries(v)) await type(w, k, x) }
+const FULL = { 'compare-federal': '20', 'compare-state': '5', 'compare-return': '10', 'compare-taxlater': '20', 'compare-withdraw': '2,000', 'compare-pay-d1': '100' }
+
+beforeEach(() => { document.body.innerHTML = '' })
+afterEach(() => { mounted.splice(0).forEach((w) => w.unmount()); vi.unstubAllGlobals() })
+
+describe('ComparePanel', () => {
+  it('picks an asset from its own picker, listing only assets with a balance, and emits the choice', async () => {
+    const w = mountPanel({ assetKey: null })
+    expect(w.find('[data-testid=compare-hint]').exists()).toBe(true)
+    const opts = w.findAll('[data-testid=compare-asset] option').map((o) => o.text())
+    expect(opts).toEqual(['Pick an asset', 'Brokerage A ($10,000.00)', 'Old IRA ($5,000.00)'])
+    await w.get('[data-testid=compare-asset]').setValue('bank:ira')
+    expect(w.emitted('update:assetKey')![0]).toEqual(['bank:ira'])
+  })
+
+  it('a debt with no rate cannot be ticked and says "Rate not known"', async () => {
+    const w = mountPanel()
+    const noRate = w.get('[data-testid=compare-tick-d2]')
+    expect((noRate.element as HTMLInputElement).disabled).toBe(true)
+    expect(w.get('[data-testid=compare-norate-d2]').text()).toBe('Rate not known')
+    await noRate.trigger('change')
+    expect(w.find('[data-testid=compare-pay-d2]').exists()).toBe(false)
+    expect((w.get('[data-testid=compare-tick-d1]').element as HTMLInputElement).disabled).toBe(false)
+  })
+
+  it('starts with no debt ticked and the penalty at 10; the blank rates wait with their own words', async () => {
+    const w = mountPanel()
+    expect((w.get('[data-testid=compare-tick-d1]').element as HTMLInputElement).checked).toBe(false)
+    expect((w.get('[data-testid=compare-penalty]').element as HTMLInputElement).value).toBe('10')
+    for (const id of ['compare-federal', 'compare-state', 'compare-return']) expect((w.get(`[data-testid=${id}]`).element as HTMLInputElement).value).toBe('')
+    expect(w.get('[data-testid=compare-tick-hint]').text()).toContain('Tick a debt')
+    expect(w.get('[data-testid=compare-s2-wait]').text()).toBe('Type your amount to withdraw and federal rate and state rate to see this')
+    expect(w.get('[data-testid=compare-s3-wait]').text()).toBe('Type your amount to withdraw and expected return to see this')
+  })
+
+  it('tax later starts at 0 for a taxable asset and empty for a retirement asset', async () => {
+    const w = mountPanel()
+    expect((w.get('[data-testid=compare-taxlater]').element as HTMLInputElement).value).toBe('0')
+    await w.setProps({ assetKey: 'bank:ira' })
+    expect((w.get('[data-testid=compare-taxlater]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('shows the four sentences with hand-worked figures, all marked about', async () => {
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, FULL)
+    // Same numbers as whatIf.test.ts: $1,000 at 12%, $100 a month, 1 year is not used here: Y = 5.
+    // Sentence 1: the card is gone in month 11, so the 5-year interest is the same $58.98.
+    expect(w.get('[data-testid=compare-interest-line]').text().replace(/\s+/g, ' ')).toBe('Over the next 5 years, Card A costs about $58.98 in interest. Its balance reaches $0 in month 11.')
+    // 2: $2,000 -> $400 + $100 + $200 = $700; $1,300 in hand.
+    expect(w.get('[data-testid=compare-s2-text]').text()).toBe('Withdrawing $2,000.00: about $400.00 federal tax, about $100.00 state tax, about $200.00 penalty; about $1,300.00 in hand.')
+    // 3: 2000 x 1.1^5 = 3221.02; x 0.8 = 2576.82.
+    expect(w.get('[data-testid=compare-s3-text]').text()).toBe('Left in Brokerage A, $2,000.00 would grow to about $3,221.02 in 5 years at 10% (about $2,576.82 after 20% tax later).')
+    // 4: $1,300 covers the whole $1,000, so $0 interest remains: a difference of $58.98.
+    expect(w.get('[data-testid=compare-s4-text]').text()).toBe('Putting about $1,300.00 toward the ticked debts leaves about $0.00 in interest over 5 years, a difference of about $58.98 from $58.98.')
+    expect(w.find('[data-testid=compare-chart]').exists()).toBe(true)
+    expect(w.findAll('[data-testid=compare-table-row]').map((r) => r.get('th').text())).toEqual(['1', '5'])
+    expect(w.get('[data-testid=compare-crossing]').text()).toContain('do not cross')
+    expect(w.get('[data-testid=compare-breakeven]').text()).toContain('No yearly return')
+  })
+
+  it('an empty payment is labelled "the balance stays the same"', async () => {
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    expect(w.get('[data-testid=compare-pay-empty-d1]').text()).toContain('the balance stays the same')
+    await type(w, 'compare-pay-d1', '100')
+    expect(w.find('[data-testid=compare-pay-empty-d1]').exists()).toBe(false)
+    await type(w, 'compare-pay-d1', '')
+    // $1,000 at 1% a month, interest only: 12 x $10.00 a year, 5 years = $600.00.
+    expect(w.get('[data-testid=compare-interest-line]').text()).toContain('costs about $600.00 in interest')
+  })
+
+  it('years 1 and 30', async () => {
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, FULL)
+    await type(w, 'compare-years', '1')
+    expect(w.get('[data-testid=compare-s1]').text()).toContain('Over the next 1 years')
+    expect(w.findAll('[data-testid=compare-table-row]')).toHaveLength(1)
+    await type(w, 'compare-years', '30')
+    expect(w.findAll('[data-testid=compare-table-row]').map((r) => r.get('th').text())).toEqual(['1', '5', '10', '30'])
+    await type(w, 'compare-years', '31')
+    expect(w.get('[data-testid=compare-error]').text()).toContain('1 to 30')
+    expect(w.find('[data-testid=compare-s1]').exists()).toBe(false)
+  })
+
+  it('the amount defaults to what covers the ticked debts after tax and penalty', async () => {
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, { 'compare-federal': '20', 'compare-state': '5', 'compare-return': '0', 'compare-taxlater': '0' })
+    // $1,000 / 0.65 = $1,538.47 (rounded up to the cent).
+    expect(w.get('[data-testid=compare-withdraw-default]').text()).toContain('$1,538.47')
+    expect(w.get('[data-testid=compare-s2-text]').text()).toContain('Withdrawing $1,538.47')
+  })
+
+  it('a wrong input shows a message instead of numbers', async () => {
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, { ...FULL, 'compare-return': '-100' })
+    expect(w.get('[data-testid=compare-error]').text()).toContain('-100%')
+    await fill(w, { 'compare-return': '10', 'compare-withdraw': '20,000' })
+    expect(w.get('[data-testid=compare-error]').text()).toContain('more than the balance')
+  })
+
+  it('never names a winner and uses none of the advice words, in any state', async () => {
+    const GUARD = /should|recommend|pay off|paid off|consider|better|makes sense|worth it|winner/i
+    const w = mountPanel()
+    expect(w.text()).not.toMatch(GUARD)
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, FULL)
+    expect(w.text()).not.toMatch(GUARD)
+    // The debt grows (payment under the interest) and the lines cross: still no verdict words.
+    await fill(w, { 'compare-pay-d1': '5', 'compare-federal': '0', 'compare-state': '0', 'compare-penalty': '5', 'compare-withdraw': '1,000' })
+    expect(w.text()).toContain("The payment doesn't cover the interest; the debt grows")
+    expect(w.text()).not.toMatch(GUARD)
+    expect(w.get('[data-testid=compare-note]').text()).toContain('This is not financial advice.')
+    // No row or column is marked as the leader.
+    expect(w.html()).not.toMatch(/highlight|winner|best/i)
+  })
+
+  it('writes nothing to the URL or to storage, and makes no network call', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const url = window.location.href
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, FULL)
+    await flushPromises()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(setItem).not.toHaveBeenCalled()
+    expect(window.location.href).toBe(url)
+    expect(window.location.hash).toBe('')
+    expect(localStorage.length + sessionStorage.length).toBe(0)
+  })
+})

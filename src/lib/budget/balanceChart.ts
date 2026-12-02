@@ -18,12 +18,12 @@ export function seriesEmpty(series: ReadonlyArray<BalanceSeries>): boolean {
 }
 
 /** Several labelled lines on one shared day axis, with a legend. */
-function multiSeriesConfig(series: ReadonlyArray<BalanceSeries>, ink: string, grid: string): ChartConfiguration {
+function multiSeriesConfig(series: ReadonlyArray<BalanceSeries>, ink: string, grid: string, dayLabel?: (day: string) => string): ChartConfiguration {
   const days = [...new Set(series.flatMap((s) => s.points.map((p) => p.day)))].sort()
   return {
     type: 'line',
     data: {
-      labels: days.map((d) => formatDate(d)),
+      labels: days.map((d) => (dayLabel ? dayLabel(d) : formatDate(d))),
       datasets: series.map((s, i) => {
         const byDay = new Map(s.points.map((p) => [p.day, p.cents]))
         const color = s.color ?? PALETTE[i % PALETTE.length]
@@ -55,15 +55,16 @@ function multiSeriesConfig(series: ReadonlyArray<BalanceSeries>, ink: string, gr
   } as ChartConfiguration
 }
 
-/** `series` (opt-in) switches to the multi-line chart; without it the single orange balance line is unchanged. */
+/** `series` (opt-in) switches to the multi-line chart; without it the single orange balance line is unchanged. `dayLabel` (opt-in, multi-line only) names an x-axis day, e.g. a synthetic day as "Year 3"; without it days print as dates. */
 export function balanceLineConfig(
   history: Array<{ asOf: string; balanceCents: number }>,
   dark: boolean,
   series?: ReadonlyArray<BalanceSeries>,
+  dayLabel?: (day: string) => string,
 ): ChartConfiguration {
   const ink = dark ? '#A89F92' : '#8A8278'
   const grid = dark ? 'rgba(255,255,255,0.08)' : '#E7E2D7'
-  if (series) return multiSeriesConfig(series, ink, grid)
+  if (series) return multiSeriesConfig(series, ink, grid, dayLabel)
   return {
     type: 'line',
     data: {
