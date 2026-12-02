@@ -50,10 +50,10 @@
   <li>Which bank transaction the receipt matches, and the category suggested for it.</li>
 </ul>
 <p>It also keeps your Google refresh token, encrypted, and some details about the connection: the Gmail address you linked, your Google account id, the Budget login the connection belongs to, its status, the scope you granted, when you agreed, and when it last ran. The key that decrypts the token is not stored in the database.</p>
-<p>It does not keep the email body, the subject line or any attachment.</p>
+<p>It also keeps a cleaned copy of each receipt email, so you can view the receipt from its transaction. Before it is stored, scripts, links and pictures that would load from the internet are removed; pictures embedded in the email itself are kept. The copy is kept in private Cloudflare storage for 183 days (about 6 months) from when the email arrived, then deleted automatically. Only you can view it; the other person on the Budget sees the receipt fields only. It does not keep the subject line or other attachments. Older receipt emails are copied the same way, a few at a time, by reading them again from Gmail (read-only). When you disconnect Gmail, the copies are deleted.</p>
 
 <h2>How the emails are processed</h2>
-<p>The text of each matching email is sent to Anthropic's API, which pulls out the fields listed above. We send it for this purpose only. We then keep the fields and discard the text.</p>
+<p>The text of each matching email is sent to Anthropic's API, which pulls out the fields listed above. We send it for this purpose only. Anthropic receives only that text; the cleaned copy is never sent to it.</p>
 
 <h2>Receipt photos</h2>
 <p>On the Receipts page you can take or choose a photo of a paper receipt. This does not need a Gmail connection.</p>
@@ -69,7 +69,7 @@
 <p>The people signed in to this household's budget can see the receipt fields on a transaction, including receipts from your mailbox. Only you get the link that opens the original email in Gmail. We do not sell your data, share it with anyone else, or use it for advertising.</p>
 
 <h2>Where it is stored</h2>
-<p>The data is stored and processed on Cloudflare: a D1 database, Workers, and a private Workers KV store for receipt photos.</p>
+<p>The data is stored and processed on Cloudflare: a D1 database, Workers, and a private Workers KV store for receipt photos and cleaned email copies.</p>
 
 <h2>Disconnecting and deleting your data</h2>
 <p>In the app, open Budget, then Receipts, and choose Disconnect. You can also tick the option to delete your extracted receipts. When you disconnect:</p>
