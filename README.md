@@ -2808,8 +2808,13 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
 - **Pages.** Budget has Overview (the default) and Loans, listed under Budget in the ☰ menu and shown in the top bar as `Budget › Loans`. Loans is `?section=budget&b_page=loans` (Overview writes nothing; any other value reads as Overview), and the Budget row reopens the page this login used last (saved per login in this browser). A page change adds one history entry, so Back returns to the page as it was. The loan open on Loans (an account id, which names an institution) lives in `history.state` only, never in the URL; opening a debt from Overview is one entry (Loans page and loan together). Loans shows the person filter but no range or chart toggles.
 - **Local setup.** `npm run budget:migrate:local` creates the local database. Turn a private seed plus a
   folder of import requests into one SQL file with
-  `npm run budget:load-sql -- --seed <seed.json> --requests <dir> --out <file.sql>`, then run
-  `npx wrangler d1 execute gss-budget --local --file <file.sql>`. The tool refuses an output path inside a
+  `npm run budget:load-sql -- --seed <seed.json> --requests <dir> --out <file.sql> --context remote|local|none`, then run
+  `npx wrangler d1 execute gss-budget --local --file <file.sql>`. `--context` is required: it says where the load reads
+  your rules and past purchases, so statement rows are categorized like bank-synced ones (rules, then how the same
+  merchant was filed before, then the keyword map, then Needs review; Plaid's category is not used). `remote` or `local`
+  reads the production or local budget database once before planning (two read-only queries at most, nothing written,
+  and the tool prints counts only); `none` makes no read and plans from the seed's rules and the keyword map alone. If a
+  read fails the tool stops before it writes any file. The tool refuses an output path inside a
   git work tree. Remote migrations and loads are run by hand by the owner, never by an agent or by CI. Exception: Mike delegated migrations 0004 (email receipts), 0005 (bank links) and 0006 (receipt photo uploads) to the agent lead, who applies each with a Time Travel bookmark first; 0007 (Plaid category columns, 0.93.0) is delegated the same way (Budget lead, 2026-12-02) to the release writer, who applies it at landing before the merge that deploys the Worker. The steps are in 0007's APPLY RULE header.
 - **Layout.** Three tabs at every width: Spending, Debts and Both (`b_tab=spending|debts|both`, always written to
   the address; with none, 1024 px and wider opens on Both and narrower on Spending, `defaultTabFor` in

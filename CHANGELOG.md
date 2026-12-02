@@ -6,6 +6,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Statement imports use past purchases** — imported statement rows are categorized like bank-synced rows: your rules, then how you filed the same merchant before, then the keyword list, and otherwise they wait in Needs review.
+- **Imports follow rules made in the app** — a rule you created from a transaction now applies to new statement imports too, and a seed rule never replaces it.
+
 ## [0.93.0] — 2026-12-02
 
 ### Changed

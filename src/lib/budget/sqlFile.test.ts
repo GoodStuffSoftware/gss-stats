@@ -3,6 +3,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { MAX_STATEMENT_BYTES, bankSyncsRowSql, pairUpdateSql, planStatements, renderPlanSql, sqlInt, sqlStr } from './sqlFile'
 import { extendContext, planImport } from './import'
+import { buildHistory } from './history'
+import { merchantKey } from './merchant'
+import { normalizeDescription } from './normalize'
 import { SEED, emptyContext, row, syntheticRequest, withoutBankGuard } from './__fixtures__/synthetic'
 import type { ImportPlan, ImportRequest } from './types'
 
@@ -180,6 +183,32 @@ describe('the SQL against the real migration (local SQLite)', () => {
       db.exec(pairUpdateSql(spend.id, other.id, NOW, 'u'))
       expect((db.prepare('SELECT pair_id AS p FROM transactions WHERE id = ?').get(spend.id) as { p: string | null }).p).toBeNull()
     }
+  })
+
+  it('a re-import never overwrites a manual edit, even when the rebuilt plan now has history that says another category', async () => {
+    const TEXT = 'MADE UP GROCER #4417' // no keyword the keyword map knows
+    const mk = merchantKey(normalizeDescription(TEXT).clean)
+    const req = (): ImportRequest => ({ importId: 'imp-keep', sourceLabel: 's', seed: SEED, statements: [
+      { accountId: 'chk-a', periodStart: '2026-11-01', periodEnd: '2026-11-30', rows: [row('2026-11-14', -1234, TEXT)] }] })
+    // Load A: no history, so the row is uncategorized.
+    const a = await plan(req())
+    expect(a.txns[0]).toMatchObject({ categoryId: null, categorySource: 'none' })
+    const db = freshDb()
+    db.exec(renderPlanSql(a))
+    const id = a.txns[0].id
+    // A person files it (an '@' writer, category_source 'manual') and the edit is logged.
+    db.prepare("UPDATE transactions SET category_id = 'gifts', category_source = 'manual', confidence = 100, needs_review = 0, review_reason = NULL, note = 'mine', updated_at = ?, updated_by = 'person-a@example.com' WHERE id = ?").run('2026-12-06T08:00:00.000Z', id)
+    db.prepare("INSERT INTO category_edits (txn_id, old_category_id, new_category_id, edited_at, edited_by) VALUES (?, NULL, 'gifts', '2026-12-06T08:00:00.000Z', 'person-a@example.com')").run(id)
+    const snapshot = () => ({ row: db.prepare('SELECT * FROM transactions WHERE id = ?').get(id), edits: db.prepare('SELECT * FROM category_edits ORDER BY id').all(), n: count(db, 'transactions') })
+    const before = snapshot()
+    expect(before.row).toMatchObject({ category_id: 'gifts', category_source: 'manual', updated_by: 'person-a@example.com' })
+    // Rebuild the same requests with history that now points at another category, then apply.
+    const history = buildHistory([{ merchantKey: mk.key, merchantName: mk.name, categoryId: 'shopping', source: 'manual', count: 3 }])
+    const b = await plan(req(), emptyContext({ history }))
+    expect(b.txns[0]).toMatchObject({ id, categoryId: 'shopping', categorySource: 'auto' }) // the new plan would file it elsewhere
+    db.exec(renderPlanSql(b))
+    for (const [x, y] of b.pairs) db.exec(pairUpdateSql(x, y, NOW, 'tool:test'))
+    expect(snapshot()).toEqual(before) // every column of the row, the edit log and the row count: unchanged
   })
 
   it('a later load never pairs away a hand-edited category: loaded unpaired, edited, partner arrives later', async () => {
