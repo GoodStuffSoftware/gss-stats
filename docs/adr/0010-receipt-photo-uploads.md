@@ -35,7 +35,7 @@ fields, the same matching and the same suggestions as an emailed receipt.
 7. **Review list, owner test.** "Mine" is the Gmail connection owner OR the uploader. The list is a `UNION ALL` of the
    email arm (`idx_rcpt_review`) and the upload arm (`idx_rcpt_up_review`), each with the keyset cursor and
    LIMIT, merged by (email_date, id).
-8. **Retention 90 days.** Each KV key is written with an `expirationTtl` of keep days x 86400 s (90 days, above the KV
+8. **Retention 183 days (6 months).** Each KV key is written with an `expirationTtl` of keep days x 86400 s (183 days, above the KV
    60 s minimum), and the daily sweep deletes older images (covers the 75-day stale window); an R2 bucket would use a
    lifecycle rule on `img/` instead. Delete removes the photo and the receipt at once. The hash stays after the photo goes, for duplicate detection.
 9. **No PDFs in v1.** The server accepts JPEG only; the browser converts what it can decode.
@@ -59,5 +59,5 @@ fields, the same matching and the same suggestions as an emailed receipt.
 1. Apply migration 0006 by hand (after a Time Travel bookmark) BEFORE this Worker deploys: the upload code names `receipts.source`
    and `image_key`, so on the old schema the email receipt list and auto-apply fail (auto-apply logs `schema_old`).
 2. The KV namespace exists and is bound in `workers/receipts/wrangler.toml`; its per-key `expirationTtl` is the backstop
-   for an image whose row insert never happened. (With R2 instead: a lifecycle rule on prefix `img/`, keep days + 1.)
+   for an image whose row insert never happened. (With R2 instead: a lifecycle rule on prefix `img/`, keep days + 1 = 184.)
 3. Then merge to main, which deploys the Worker and Pages.

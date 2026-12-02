@@ -15,7 +15,7 @@ export interface ImageStoreEnv {
   RECEIPTS_IMAGE_KEEP_DAYS?: string
 }
 
-export const DEFAULT_KEEP_DAYS = 90
+export const DEFAULT_KEEP_DAYS = 183
 /** KV's smallest expirationTtl is 60 s. */
 const KV_MIN_TTL = 60
 
