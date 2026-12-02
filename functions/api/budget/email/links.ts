@@ -12,11 +12,13 @@
 //   fields_and_link every listed person's fields and `gmailMsgId`
 // An upload (photo) receipt follows the same modes; it has no gmailMsgId. Its `imageUrl` goes to the uploader always and to the
 // other listed person only when RECEIPTS_IMAGE_SHARE is `both` (the default; `owner` = uploader only).
+// An email receipt's `originalUrl` (the kept copy of the mail) follows the photo rule: its mailbox owner always, the other listed
+// person when RECEIPTS_SHARE is not `none` and RECEIPTS_IMAGE_SHARE is `both`.
 // Never returned: tokens, key_id, the Google sub, any email address, connection ids, or raw email text.
 
 import { budgetJson, type BudgetEnv } from '../../../_lib/budgetAccess'
 import { badRequest, defineRoute, readJsonObject } from '../../../_lib/budgetDb'
-import { imageUrlFor } from '../../../_lib/receiptsDb'
+import { imageUrlFor, originalUrlFor } from '../../../_lib/receiptsDb'
 import { imageShareBoth } from '../../../_lib/receiptUploads'
 
 export const MAX_LINK_TXNS = 200
@@ -87,6 +89,8 @@ export interface ReceiptLink {
   hasImage?: boolean
   /** Only when this viewer may see the photo (RECEIPTS_IMAGE_SHARE). */
   imageUrl?: string
+  /** An email receipt only, when this viewer may see the kept copy of the mail (same rule as `imageUrl`). An opaque path: no address or Gmail id. */
+  originalUrl?: string
 }
 
 export function parseTxnIds(body: Record<string, unknown>): string[] {
@@ -128,7 +132,11 @@ export const onRequest = defineRoute({
           link.source = 'upload'
           link.hasImage = r.has_image === 1
           if (r.has_image === 1 && (r.mine === 1 || imageBoth)) link.imageUrl = imageUrlFor(r.receipt_id)
-        } else if (r.gmail_msg_id !== null && (r.mine === 1 || mode === 'fields_and_link')) link.gmailMsgId = r.gmail_msg_id
+        } else {
+          if (r.gmail_msg_id !== null && (r.mine === 1 || mode === 'fields_and_link')) link.gmailMsgId = r.gmail_msg_id
+          // The kept copy of the email: the same rule as a photo (the row is applied here; mode `none` returns only the caller's own).
+          if (r.mine === 1 || (mode !== 'none' && imageBoth)) link.originalUrl = originalUrlFor(r.receipt_id)
+        }
       }
       if (r.seq !== null && r.description !== null) {
         link.items.push({ description: r.description, quantity: r.quantity, amountCents: r.amount_cents, categoryId: r.category_id, category: r.category_label })

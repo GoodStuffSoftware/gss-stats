@@ -76,7 +76,7 @@ describe('email/links: sharing', () => {
     const own = await j(await post(A, { txnIds: [ta, tb] }, 'fields'))
     expect(Object.keys(own.links).sort()).toEqual([ta, tb].sort())
     expect(own.links[ta]).toEqual({
-      merchant: 'Shop A', date: '2026-11-09', totalCents: 1234, taxCents: 100, currency: 'USD', orderRef: '111-222', cardLast4: '4242', gmailMsgId: MSG_A,
+      merchant: 'Shop A', date: '2026-11-09', totalCents: 1234, taxCents: 100, currency: 'USD', orderRef: '111-222', cardLast4: '4242', gmailMsgId: MSG_A, originalUrl: '/api/budget/email/receipts/r0000000000000001/original',
       items: [
         { description: 'first item', quantity: 2, amountCents: 934, categoryId: 'groceries', category: 'Groceries' },
         { description: 'second item', quantity: 1, amountCents: 300, categoryId: null, category: null },

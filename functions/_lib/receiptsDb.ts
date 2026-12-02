@@ -108,12 +108,31 @@ export async function loadOwnUpload(db: D1Database, id: string, email: string): 
   return { status, row: (await hydrateReceipts(db, [r]))[0] }
 }
 
+export const originalUrlFor = (id: string): string => `/api/budget/email/receipts/${id}/original`
+
+/** The one read behind `mayViewOriginal` and `mayViewImage`: the receipts primary key, plus the connection's primary key for an email row's owner. */
+export const VIEW_ACCESS_SQL = `SELECT r.status AS status, r.image_key AS image_key, coalesce(c.owner_email, r.uploader_email) AS owner
+  FROM receipts r LEFT JOIN email_connections c ON c.id = r.connection_id
+ WHERE r.id = ?1 AND r.source = ?2`
+
+/**
+ * Who may fetch a receipt's stored content (an email's kept original, or an upload's photo): the owner (the mailbox owner, or the
+ * uploader), or (RECEIPTS_SHARE not none, RECEIPTS_IMAGE_SHARE both) another listed person once the receipt is applied. One read.
+ * A photo also needs its `image_key` (the retention sweep clears it); the default `source` is an email's original.
+ */
+export async function mayViewOriginal(
+  db: D1Database, id: string, email: string, shareFields: boolean, imageShareBoth: boolean, source: 'email' | 'upload' = 'email',
+): Promise<boolean> {
+  const r = await db.prepare(VIEW_ACCESS_SQL).bind(id, source).first<Row>()
+  if (!r) return false
+  if (source === 'upload' && (r.image_key === null || r.image_key === undefined)) return false
+  if (r.owner === email) return true
+  return shareFields && imageShareBoth && r.status === 'applied'
+}
+
 /** Who may fetch an upload's photo: the uploader, or (RECEIPTS_SHARE not none, RECEIPTS_IMAGE_SHARE both) another listed person once the receipt is applied. */
 export async function mayViewImage(db: D1Database, id: string, email: string, shareFields: boolean, imageShareBoth: boolean): Promise<boolean> {
-  const r = await db.prepare("SELECT status, image_key, uploader_email FROM receipts WHERE id = ?1 AND source = 'upload'").bind(id).first<Row>()
-  if (!r || r.image_key === null || r.image_key === undefined) return false
-  if (r.uploader_email === email) return true
-  return shareFields && imageShareBoth && r.status === 'applied'
+  return mayViewOriginal(db, id, email, shareFields, imageShareBoth, 'upload')
 }
 
 /** Whether the caller uploaded this receipt (one PK read). */
