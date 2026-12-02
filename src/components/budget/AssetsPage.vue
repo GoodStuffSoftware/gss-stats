@@ -201,12 +201,18 @@ const DEBT_COLUMNS: Col<DebtRow>[] = [
   { key: 'rate', label: 'Rate', testid: 'debt-rate', cell: (d) => rateText(d) },
   { key: 'rateSource', label: 'Rate source', cell: (d) => (d.aprBp !== null && d.aprSource ? APR_SOURCE[d.aprSource] : '') },
   { key: 'asOf', label: 'As of', cell: (d) => asOfText(d.asOf) },
-  { key: 'intMonth', label: 'Interest / month (about)', num: true, testid: 'debt-int-month', pre: 'About ', post: ' / mo', cell: (d) => interestText(monthlyInterestCents(d.balanceCents, d.aprBp), true) },
-  { key: 'intYear', label: 'Interest / year (about)', num: true, testid: 'debt-int-year', pre: 'About ', post: ' / yr', cell: (d) => interestText(yearlyInterestCents(d.balanceCents, d.aprBp), false) },
+  { key: 'intMonth', label: 'Interest / month (about)', num: true, testid: 'debt-int-month', pre: 'About ', post: ' / mo', cell: (d) => interestText(monthlyInterestCents(d.balanceCents, d.aprBp), true, d) },
+  { key: 'intYear', label: 'Interest / year (about)', num: true, testid: 'debt-int-year', pre: 'About ', post: ' / yr', cell: (d) => interestText(yearlyInterestCents(d.balanceCents, d.aprBp), false, d) },
 ]
-const COLS = DEBT_COLUMNS.length
-// No rate: "Rate not known" once (in the monthly cell), the yearly cell left empty, and no "About" around either.
-const interestText = (c: number | null, first: boolean) => (c === null ? (first ? 'Rate not known' : '') : formatAmount(c))
+// The table is as wide as its widest group: the asset rows add an Edit column when editing is allowed (9), the debt rows have 8.
+const COLS = computed(() => Math.max(DEBT_COLUMNS.length, ASSET_COLUMNS.length + (props.canEdit ? 1 : 0)))
+const DEBT_COLS = DEBT_COLUMNS.length
+// Banks shows its Assets controls only for the Item's owner, on investment accounts and on deposit accounts that do not sync to Spending.
+// The row does not say whether it syncs, so only investment and retirement rows (always unsynced) get the link.
+const showBanksLink = (a: AssetRow) => a.canEdit && (a.assetType === 'investment' || a.assetType === 'retirement')
+// No rate (or a rate with no balance): "Rate not known" / "Balance not known" once (in the monthly cell), the yearly cell left empty, and no "About" around either.
+const interestText = (c: number | null, first: boolean, d: DebtRow) =>
+  c === null ? (first ? (d.aprBp === null ? 'Rate not known' : 'Balance not known') : '') : formatAmount(c)
 const affix = (v: string | undefined, d: DebtRow) => (d.aprBp === null || yearlyInterestCents(d.balanceCents, d.aprBp) === null ? undefined : v)
 const rateText = (d: DebtRow) => (d.aprBp === null ? 'Rate not known' : formatApr(d.aprBp))
 // ── Interest ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -302,7 +308,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
                 </td>
                 <td v-if="canEdit" class="ap-c-edit">
                   <button v-if="a.ref.kind === 'manual'" type="button" class="btn" data-testid="asset-edit" :aria-label="`Edit ${a.label}`" @click="openEditor(a, false, $event)">Edit</button>
-                  <a v-else-if="a.canEdit" class="ap-link" :href="banksHref()" data-testid="asset-banks-link">Change on Banks</a>
+                  <a v-else-if="showBanksLink(a)" class="ap-link" :href="banksHref()" data-testid="asset-banks-link">Change on Banks</a>
                 </td>
               </tr>
               <tr class="ap-sum" data-testid="assets-subtotal">
@@ -340,12 +346,13 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               <tr class="ap-sum" data-testid="debts-subtotal">
                 <th colspan="2" scope="row">Total debts</th>
                 <td class="ap-num ap-c-balance">{{ formatAmount(data.debtsCents) }}</td>
-                <td :colspan="COLS - 4" />
+                <td :colspan="DEBT_COLS - 4" />
                 <td class="ap-num ap-c-intYear" data-testid="debts-interest-year" data-pre="About " data-post=" / yr">{{ formatAmount(interest.yearlyCents) }}</td>
+                <td v-if="COLS > DEBT_COLS" :colspan="COLS - DEBT_COLS" />
               </tr>
               <tr v-if="interest.withoutRate > 0" class="ap-miss">
                 <td :colspan="COLS" class="ap-note" data-testid="debts-no-rate">
-                  {{ interest.withoutRate }} without a rate, left out of the interest total
+                  {{ interest.withoutRate }} without a rate or balance, left out of the interest total
                 </td>
               </tr>
             </tbody>

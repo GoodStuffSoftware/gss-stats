@@ -127,7 +127,7 @@ export interface InterestDebt { kind: string; balanceCents: number | null; aprBp
 
 /**
  * The Debts subtotal's interest: the yearly estimate summed over the debts that have a rate, the count of debts with no
- * rate (left out of the sum), and the yearly sum per debt kind for the bar chart. Cosigned debts are in none of it.
+ * rate or no balance (left out of the sum; `withoutRate` counts both), and the yearly sum per debt kind for the bar chart. Cosigned debts are in none of it.
  */
 export function debtInterestSummary(debts: InterestDebt[]): {
   yearlyCents: number; withoutRate: number; byKind: Array<{ kind: string; cents: number }>
@@ -137,7 +137,7 @@ export function debtInterestSummary(debts: InterestDebt[]): {
   for (const d of debts) {
     if (d.cosigned) continue
     const y = yearlyInterestCents(d.balanceCents, d.aprBp)
-    if (y === null) { if (d.aprBp === null) withoutRate++; continue }
+    if (y === null) { withoutRate++; continue } // no rate, or a rate with no balance: either way it is not in the sum
     yearlyCents += y
     by.set(d.kind, (by.get(d.kind) ?? 0) + y)
   }

@@ -44,6 +44,7 @@ const label = ref('')
 const assetType = ref<AssetType>('property')
 const kind = ref<Kind>('home')
 const tax = ref<TaxType>('taxable')
+const taxTouched = ref(false) // add mode: the tax type follows the type until the person picks it by hand
 const person = ref<string>('') // '' = shared
 const valueText = ref('')
 const asOf = ref('')
@@ -57,12 +58,17 @@ const confirmDelete = ref(false)
 const isProperty = computed(() => assetType.value === 'property')
 let seq = 0
 
+watch(assetType, (t) => {
+  if (adding.value && !taxTouched.value) tax.value = t === 'retirement' ? 'retirement' : 'taxable'
+})
+
 function reset() {
   const a = props.asset
   label.value = a?.label ?? ''
   assetType.value = a?.assetType ?? 'property'
   kind.value = a?.propertyKind ?? 'home'
   tax.value = a?.taxType ?? 'taxable'
+  taxTouched.value = false
   person.value = a?.personId ?? ''
   valueText.value = ''
   asOf.value = todayStr.value
@@ -102,7 +108,8 @@ function errText(e: unknown): string {
 }
 
 function checkLabel(): string | null {
-  if (label.value.length < 1 || label.value.length > 40) return 'The name needs 1 to 40 characters.'
+  const n = label.value.trim().length
+  if (n < 1 || n > 40) return 'The name needs 1 to 40 characters.'
   return null
 }
 function checkValue(): { cents: number } | { error: string } {
@@ -124,12 +131,12 @@ async function saveDetails() {
       const v = checkValue()
       if ('error' in v) { detailError.value = v.error; return }
       await createManualAsset({
-        label: label.value, assetType: assetType.value, personId: person.value || null, valueCents: v.cents, asOf: asOf.value,
+        label: label.value.trim(), assetType: assetType.value, personId: person.value || null, valueCents: v.cents, asOf: asOf.value,
         ...(isProperty.value ? { propertyKind: kind.value } : { taxType: tax.value }),
       })
     } else {
       await patchManualAsset(id.value, {
-        label: label.value, personId: person.value || null,
+        label: label.value.trim(), personId: person.value || null,
         ...(isProperty.value ? { propertyKind: kind.value } : { taxType: tax.value }),
       })
     }
@@ -241,7 +248,7 @@ async function doDelete() {
         </label>
         <label v-else class="ae-field">
           <span>Tax type</span>
-          <select v-model="tax" data-testid="ae-tax">
+          <select v-model="tax" data-testid="ae-tax" @change="taxTouched = true">
             <option v-for="t in TAXES" :key="t.value" :value="t.value">{{ t.label }}</option>
           </select>
         </label>
@@ -255,7 +262,7 @@ async function doDelete() {
         <template v-if="adding">
           <div class="ae-field">
             <span>As of</span>
-            <SmartDateRange :from="asOf" :to="asOf" :today="todayStr" :max="todayStr" label="As of" testid="ae-date" @change="(r) => (asOf = r.from)" />
+            <SmartDateRange :from="asOf" :to="asOf" :today="todayStr" :max="todayStr" :max-days="1" label="As of" testid="ae-date" @change="(r) => (asOf = r.from)" />
           </div>
           <label class="ae-field">
             <span>Value ($)</span>
@@ -287,7 +294,7 @@ async function doDelete() {
           <div class="ae-vform" data-testid="ae-vform">
             <div class="ae-field">
               <span>As of</span>
-              <SmartDateRange :from="asOf" :to="asOf" :today="todayStr" :max="todayStr" label="Value date" testid="ae-vdate" @change="(r) => (asOf = r.from)" />
+              <SmartDateRange :from="asOf" :to="asOf" :today="todayStr" :max="todayStr" :max-days="1" label="Value date" testid="ae-vdate" @change="(r) => (asOf = r.from)" />
             </div>
             <label class="ae-field">
               <span>Value ($)</span>

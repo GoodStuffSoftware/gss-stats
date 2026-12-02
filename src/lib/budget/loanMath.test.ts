@@ -128,4 +128,10 @@ describe('debtInterestSummary', () => {
     expect(r.withoutRate).toBe(1)
     expect(r.byKind).toEqual([{ kind: 'card', cents: 31_992 }, { kind: 'loan', cents: 0 }])
   })
+
+  it('counts a rated debt with no balance among those left out, never as $0', () => {
+    const r = debtInterestSummary([{ kind: 'card', balanceCents: null, aprBp: 1999 }, { kind: 'card', balanceCents: 100_000, aprBp: 1999 }])
+    expect(r.withoutRate).toBe(1)
+    expect(r.yearlyCents).toBe(19_992)
+  })
 })

@@ -63,6 +63,32 @@ describe('AssetEditor: add', () => {
     expect(w.emitted('close')).toHaveLength(1)
   })
 
+  it('Tax type follows the type until it is picked by hand', async () => {
+    const tax = () => (q('ae-tax') as unknown as HTMLSelectElement).value
+    await mountEditor(null)
+    await setVal('ae-type', 'cash')
+    expect(tax()).toBe('taxable')
+    await setVal('ae-type', 'retirement')
+    expect(tax()).toBe('retirement')
+    await setVal('ae-type', 'cash')
+    expect(tax()).toBe('taxable')
+    await setVal('ae-tax', 'retirement')
+    await setVal('ae-type', 'investment')
+    expect(tax()).toBe('retirement')
+  })
+
+  it('rejects a name of only spaces and saves the name trimmed', async () => {
+    await mountEditor(null)
+    await setVal('ae-type', 'cash')
+    await setVal('ae-value', '10')
+    await setVal('ae-label', '   ')
+    await click('ae-save')
+    expect(calls).toHaveLength(0)
+    await setVal('ae-label', '  Jar  ')
+    await click('ae-save')
+    expect(calls[0].body).toMatchObject({ label: 'Jar' })
+  })
+
   it('property needs a kind and hides the tax type', async () => {
     const w = await mountEditor(null)
     await setVal('ae-type', 'property')

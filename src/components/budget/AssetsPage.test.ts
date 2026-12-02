@@ -279,8 +279,9 @@ describe('AssetsPage', () => {
       expect(w.find('[data-testid=asset-banks-link]').exists()).toBe(false)
     })
 
-    it('edit control only on typed-in rows; an owned linked row gets a Change on Banks link, no editor', async () => {
-      const w = await mountPage(OWNED, null, { canEdit: true })
+    it('edit control only on typed-in rows; an owned linked investment row gets a Change on Banks link, no editor', async () => {
+      const OWN_INV: AssetsResponse = { ...DATA, assets: DATA.assets.map((a) => (a.ref.id === 'chk' ? { ...a, assetType: 'investment' as const, canEdit: true } : a)) }
+      const w = await mountPage(OWN_INV, null, { canEdit: true })
       expect(w.findAll('[data-testid=asset-edit]')).toHaveLength(1)
       const cabin = w.get('[data-key="manual:m0001"]')
       expect(cabin.find('[data-testid=asset-edit]').exists()).toBe(true)
@@ -289,6 +290,20 @@ describe('AssetsPage', () => {
       expect(owned.get('[data-testid=asset-banks-link]').text()).toBe('Change on Banks')
       expect(owned.get('[data-testid=asset-banks-link]').attributes('href')).toContain('b_page=banks')
       expect(w.get('[data-key="bank:brk"]').find('[data-testid=asset-banks-link]').exists()).toBe(false)
+    })
+
+    it('the Banks link is for the owner on investment and retirement rows only', async () => {
+      const data: AssetsResponse = { ...DATA, assets: [asset({ id: 'k1', assetType: 'retirement', taxType: 'retirement', balanceCents: 5, canEdit: true }), asset({ id: 'sav', assetType: 'savings', balanceCents: 5, canEdit: true }), asset({ id: 'inv', assetType: 'investment', balanceCents: 5, canEdit: false })] }
+      const w = await mountPage(data, null, { canEdit: true })
+      expect(w.get('[data-key="bank:k1"]').find('[data-testid=asset-banks-link]').exists()).toBe(true)
+      expect(w.get('[data-key="bank:sav"]').find('[data-testid=asset-banks-link]').exists()).toBe(false)
+      expect(w.get('[data-key="bank:inv"]').find('[data-testid=asset-banks-link]').exists()).toBe(false)
+    })
+
+    it('a debt with a rate and no balance says "Balance not known" and is counted as left out', async () => {
+      const w = await mountPage({ ...DATA, debts: [debt({ accountId: 'd9', label: 'Card Z', balanceCents: null, aprBp: 1500, aprSource: 'typed' })] })
+      expect(w.get('[data-testid=debt-int-month]').text()).toBe('Balance not known')
+      expect(w.get('[data-testid=debts-no-rate]').text()).toContain('1 without a rate or balance')
     })
 
     it('Add asset opens the add editor', async () => {
