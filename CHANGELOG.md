@@ -13,6 +13,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Receipts are matched right after a bank sync** — new bank rows are offered to your open receipts as soon as they arrive (suggestions only).
 - **Privacy page names Plaid's category** — the Bank links section says Plaid's category label is stored with each synced transaction and used only to suggest a Budget category.
 
+## [0.92.2] — 2026-12-02
+
+### Fixed
+- **Secret scan passes again.** Made-up test addresses on the reserved .test domain are no longer flagged.
+
 ## [0.92.1] — 2026-12-02
 
 ### Added
