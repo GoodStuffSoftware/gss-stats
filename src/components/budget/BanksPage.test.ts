@@ -564,3 +564,123 @@ describe('OAuth resume', () => {
     expect(cfgs.length).toBe(0)
   })
 })
+
+// ── Assets rows and the owner-only classification ──────────────────────────────────────────────────────────────
+const ASSETS_KEY = 'GET /api/budget/assets?person=all'
+const PEOPLE = [{ id: 'p-1', label: 'Alex' }, { id: 'p-2', label: 'Sam' }]
+const inv = (over: Partial<BankAccountView> = {}) => acct({ id: 'ba-inv', name: 'Example Brokerage', mask: '8812', type: 'investment', subtype: 'brokerage', balanceCents: 5_000_000, ...over })
+const sav = (over: Partial<BankAccountView> = {}) => acct({ id: 'ba-sav', name: 'Example Savings', mask: '3300', type: 'depository', subtype: 'savings', balanceCents: 250_000, ...over })
+const assetRow = (id: string, over: Record<string, unknown> = {}) => ({
+  ref: { kind: 'bank', id }, label: 'x', mask: null, assetType: 'investment', taxType: 'taxable', propertyKind: null, personId: null, balanceCents: 1, asOf: '2026-11-27',
+  stale: false, counted: true, canEdit: true, overridden: false, ...over,
+})
+const assetsReply = (...rows: unknown[]) => ({ body: { assetsCents: 0, debtsCents: 0, netWorthCents: 0, cosignedCents: 0, byType: [], byTax: { taxable: 0, retirement: 0, property: 0 }, assets: rows, debts: [], firstDay: null } })
+const mountAssets = (accounts: BankAccountView[], over: Partial<BankItemView> = {}, rows: unknown[] = []) => {
+  R(ASSETS_KEY, assetsReply(...rows))
+  return mountPage(status({ items: [item(over, accounts)] }), { accounts: BUDGET_ACCOUNTS, people: PEOPLE })
+}
+const assetPatches = () => calls.filter((c) => c.method === 'PATCH' && c.path.includes('/assets/linked/'))
+
+describe('assets rows on the Banks page', () => {
+  it('an investment row shows balance, as-of, chips and no sync toggle', async () => {
+    await mountAssets([inv()])
+    const row = byId('banks-asset-row')
+    expect(row.text()).toContain('Example Brokerage ending 8812')
+    expect(byId('banks-asset-balance').text()).toBe('$50,000.00')
+    expect(byId('banks-asset-asof').text()).toContain('As of Nov 27, 2026')
+    expect(byId('banks-asset-type').text()).toBe('In Assets as Investments')
+    expect(byId('banks-asset-tax').text()).toBe('Taxable')
+    expect(allById('banks-sync-on').length).toBe(0)
+    expect(allById('banks-account-select').length).toBe(0)
+  })
+  it('a retirement subtype defaults to retirement; the stale wording shows for an old balance', async () => {
+    await mountAssets([inv({ subtype: '401k', balanceAsOf: '2020-01-01T00:00:00Z' })])
+    expect(byId('banks-asset-type').text()).toBe('In Assets as Retirement')
+    expect(byId('banks-asset-tax').text()).toBe('Retirement')
+    expect(byId('banks-asset-asof').text()).toContain('more than 3 days old')
+  })
+  it('a savings account that is not syncing keeps its sync row and gets an Assets row; a syncing one does not', async () => {
+    await mountAssets([sav(), sav({ id: 'ba-sav2', name: 'Synced Savings', sync: 'on', accountId: 'chk-1' })])
+    expect(allById('banks-asset-row').length).toBe(1)
+    expect(byId('banks-asset-type').text()).toBe('In Assets as Savings')
+    expect(allById('banks-sync-on').length).toBe(2)
+  })
+  it('the link goes to the Assets page and keeps the section', async () => {
+    await mountAssets([inv()])
+    const href = byId('banks-see-assets').attributes('href')!
+    const q = new URLSearchParams(href.slice(href.indexOf('?')))
+    expect(q.get('section')).toBe('budget')
+    expect(q.get('b_page')).toBe('assets')
+    expect(byId('banks-see-assets').text()).toBe('See in Assets')
+  })
+  it('uses the effective values Assets reports', async () => {
+    await mountAssets([inv()], {}, [assetRow('ba-inv', { assetType: 'retirement', taxType: 'retirement', counted: false })])
+    expect(byId('banks-asset-type').text()).toBe('In Assets as Retirement')
+    expect(byId('banks-asset-uncounted').text()).toBe('Not counted')
+    expect((byId('banks-asset-type-select').element as unknown as HTMLSelectElement).value).toBe('retirement')
+  })
+})
+
+describe('the classification control', () => {
+  it('a non-owner sees the row but no control', async () => {
+    await mountAssets([inv()], { mine: false })
+    expect(allById('banks-asset-row').length).toBe(1)
+    expect(allById('banks-asset-controls').length).toBe(0)
+    expect(allById('banks-asset-type-select').length).toBe(0)
+  })
+  it.each([
+    ['banks-asset-type-select', 'savings', { assetType: 'savings' }],
+    ['banks-asset-type-select', '', { assetType: null }],
+    ['banks-asset-tax-select', 'retirement', { taxType: 'retirement' }],
+    ['banks-asset-tax-select', '', { taxType: null }],
+    ['banks-asset-person-select', 'p-2', { personId: 'p-2' }],
+    ['banks-asset-person-select', '', { personId: null }],
+    ['banks-asset-counted-select', 'no', { counted: false }],
+    ['banks-asset-counted-select', 'yes', { counted: true }],
+    ['banks-asset-counted-select', '', { counted: null }],
+  ])('%s = "%s" sends %j and refetches', async (testid, value, body) => {
+    // start from a non-default so choosing the default is a real change
+    const seed = assetRow('ba-inv', { assetType: 'cash', taxType: 'retirement', personId: 'p-1', counted: false })
+    await mountAssets([inv()], {}, [seed])
+    R('PATCH /api/budget/assets/linked/ba-inv', { body: { ok: true } })
+    R(ASSETS_KEY, assetsReply(seed))
+    const before = calls.length
+    await byId(testid).setValue(value)
+    await flushPromises()
+    expect(assetPatches().length).toBe(1)
+    expect(assetPatches()[0].body).toEqual(body)
+    const after = calls.slice(before).map((c) => `${c.method} ${c.path}`)
+    expect(after).toContain('GET /api/budget/banks/status')
+    expect(after).toContain(ASSETS_KEY)
+    expect(allById('banks-asset-error').length).toBe(0)
+  })
+  it('every select offers a Use default choice', async () => {
+    await mountAssets([inv()])
+    for (const id of ['banks-asset-type-select', 'banks-asset-tax-select', 'banks-asset-person-select', 'banks-asset-counted-select']) {
+      expect(byId(id).findAll('option')[0].text()).toContain('Use default')
+    }
+  })
+  it('no person control once the account has a Budget account', async () => {
+    await mountAssets([sav({ accountId: 'chk-1' })])
+    expect(allById('banks-asset-person-select').length).toBe(0)
+    expect(allById('banks-asset-type-select').length).toBe(1)
+  })
+  it('not_owner shows inline', async () => {
+    await mountAssets([inv()])
+    R('PATCH /api/budget/assets/linked/ba-inv', { status: 403, body: { error: 'not_owner' } })
+    await byId('banks-asset-type-select').setValue('cash')
+    await flushPromises()
+    expect(byId('banks-asset-error').text()).toBe('Only the person who linked this bank can do that.')
+  })
+  it('a 400 shows inline and a later success clears it', async () => {
+    await mountAssets([inv()])
+    R('PATCH /api/budget/assets/linked/ba-inv', { status: 400, body: { error: 'bad_request' } })
+    await byId('banks-asset-tax-select').setValue('retirement')
+    await flushPromises()
+    expect(byId('banks-asset-error').text()).toContain('could not be saved')
+    R('PATCH /api/budget/assets/linked/ba-inv', { body: { ok: true } })
+    await byId('banks-asset-tax-select').setValue('taxable')
+    await flushPromises()
+    expect(allById('banks-asset-error').length).toBe(0)
+  })
+})

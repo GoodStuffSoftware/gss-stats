@@ -461,7 +461,7 @@ onBeforeUnmount(() => {
 
         <ReceiptsPage v-else-if="state.page === 'receipts'" :categories="meta.categories" />
 
-        <BanksPage v-else-if="state.page === 'banks'" :accounts="meta.accounts" @account-added="onAccountAdded" />
+        <BanksPage v-else-if="state.page === 'banks'" :accounts="meta.accounts" :people="meta.people" @account-added="onAccountAdded" />
 
         <template v-else>
         <div class="b-tabs" role="tablist" aria-label="Budget view">

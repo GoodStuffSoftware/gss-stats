@@ -25,13 +25,17 @@ import {
 } from '../../lib/budget/banksClient'
 import { openLink, readLink, resumeLink, takeOAuthReturn } from '../../lib/budget/plaidLink'
 import { formatCents } from '../../lib/budget/money'
+import { patchLinkedAsset, type LinkedAssetPatch } from '../../lib/budget/clientEdit'
+import { fetchAssets } from '../../lib/budget/clientRead'
+import { assetDefaults } from '../../lib/budget/assets'
+import { searchWithSection } from '../../lib/budget/sectionLink'
 import { accountOptionLabel } from '../../lib/budget/bankAutomatch'
-import type { Account, AccountKind, BankAccountView, BankDroppedRow, BankItemView, BanksStatus } from '../../lib/budget/types'
+import type { Account, AccountKind, AssetRow, AssetType, BankAccountView, BankDroppedRow, BankItemView, BanksStatus, Person, TaxType } from '../../lib/budget/types'
 import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
 import EditableTable, { type EditableColumn, type RowStatus, type SelectOption } from '../table/EditableTable.vue'
 
-const props = withDefaults(defineProps<{ accounts?: Account[] }>(), { accounts: () => [] })
+const props = withDefaults(defineProps<{ accounts?: Account[]; people?: Person[] }>(), { accounts: () => [], people: () => [] })
 const emit = defineEmits<{ 'account-added': [account: Account] }>()
 
 const status = ref<BanksStatus | null>(null)
@@ -291,6 +295,82 @@ function onEdit(item: BankItemView, rowKey: string, field: string, value: string
   else if (field === 'sync') void setSync(a, value)
 }
 
+// ── Assets rows (investment accounts, and savings or checking not synced to Spending) ────────────────────────
+// Net worth reads a bank account's balance whether or not it feeds Spending. The page shows what Assets will count (balance,
+// as-of, type and tax chips) with a link to Assets. The Item's owner can change the classification here (type, tax type,
+// person when the account has no Budget account, "Count in net worth"); each choice has "Use default" (sends null).
+const ASSET_TYPE_OPTIONS: Array<{ value: AssetType; label: string }> = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'savings', label: 'Savings' },
+  { value: 'investment', label: 'Investments' },
+  { value: 'retirement', label: 'Retirement' },
+]
+const TAX_LABEL: Record<TaxType, string> = { taxable: 'Taxable', retirement: 'Retirement' }
+const typeLabel = (t: AssetType) => ASSET_TYPE_OPTIONS.find((o) => o.value === t)?.label ?? t
+const assetRows = ref<Record<string, AssetRow>>({})
+const assetBusy = reactive<Record<string, boolean>>({})
+const assetErr = reactive<Record<string, string>>({})
+/** What Assets says about each linked account (effective type, tax type, person, counted, stale). Not needed to show the page: a failure leaves the defaults. */
+async function loadAssets() {
+  try {
+    const r = await fetchAssets('all')
+    const m: Record<string, AssetRow> = {}
+    for (const a of r.assets) if (a.ref.kind === 'bank') m[a.ref.id] = a
+    assetRows.value = m
+  } catch {
+    // keep what was there
+  }
+}
+const defaultsOf = (a: BankAccountView) => assetDefaults(a.type, a.subtype, null)
+/** Investment accounts are never synced to Spending, so they live here only; savings and checking join once they are not syncing. */
+const isInvestmentRow = (a: BankAccountView) => a.type === 'investment' && defaultsOf(a) !== null
+const isAssetRow = (a: BankAccountView) => defaultsOf(a) !== null && (a.type === 'investment' || a.sync !== 'on')
+const tableRows = (item: BankItemView) => item.accounts.filter((a) => !isInvestmentRow(a))
+const assetAccounts = (item: BankItemView) => item.accounts.filter(isAssetRow)
+const effective = (a: BankAccountView) => {
+  const d = defaultsOf(a)!
+  const r = assetRows.value[a.id]
+  return { type: r?.assetType ?? d.assetType, tax: r?.taxType ?? d.taxType, counted: r?.counted ?? true, person: r?.personId ?? null }
+}
+function assetStale(item: BankItemView, a: BankAccountView): boolean {
+  const r = assetRows.value[a.id]
+  if (r) return r.stale
+  if (item.status === 'needs_reconnect') return true
+  const t = a.balanceAsOf ? new Date(a.balanceAsOf).getTime() : NaN
+  return Number.isNaN(t) || Date.now() - t > 3 * 86_400_000
+}
+const asOfText = (a: BankAccountView) => (a.balanceAsOf ? fmtDate(a.balanceAsOf.slice(0, 10)) : 'not yet')
+/** The Assets page link, built as the section's other deep links are (sectionLink.ts keeps every other param). */
+const assetsHref = () => `${globalThis.location?.pathname ?? '/'}${searchWithSection(globalThis.location?.search ?? '', true, 'assets')}`
+function assetErrText(e: unknown): string {
+  const code = (e as { code?: string | null })?.code
+  const status = (e as { status?: number })?.status
+  if (code === 'not_owner' || status === 403) return banksMessage('not_owner')
+  if (status === 404) return banksMessage('not_found')
+  if (status === 400) return 'That choice could not be saved for this account. Check it and try again.'
+  return 'Something went wrong. Please try again.'
+}
+async function setAsset(a: BankAccountView, patch: LinkedAssetPatch) {
+  if (assetBusy[a.id]) return
+  assetBusy[a.id] = true
+  delete assetErr[a.id]
+  try {
+    await patchLinkedAsset(a.id, patch)
+    await Promise.all([load(), loadAssets()])
+  } catch (e) {
+    assetErr[a.id] = assetErrText(e)
+  } finally {
+    delete assetBusy[a.id]
+  }
+}
+const typeValue = (a: BankAccountView) => (effective(a).type === defaultsOf(a)!.assetType ? '' : effective(a).type)
+const taxValue = (a: BankAccountView) => (effective(a).tax === defaultsOf(a)!.taxType ? '' : effective(a).tax)
+const countedValue = (a: BankAccountView) => (effective(a).counted ? '' : 'no')
+const onType = (a: BankAccountView, v: string) => setAsset(a, { assetType: v === '' ? null : (v as AssetType) })
+const onTax = (a: BankAccountView, v: string) => setAsset(a, { taxType: v === '' ? null : (v as TaxType) })
+const onPerson = (a: BankAccountView, v: string) => setAsset(a, { personId: v === '' ? null : v })
+const onCounted = (a: BankAccountView, v: string) => setAsset(a, { counted: v === '' ? null : v === 'yes' })
+
 // ── Rows the bank removed ─────────────────────────────────────────────────────────────────────────────────────
 const DROPPED_COLUMNS: EditableColumn<BankDroppedRow>[] = [
   { key: 'postedDate', label: 'Date', editor: null, cardLine: 1, value: (r) => fmtDate(r.postedDate), minWidth: 110 },
@@ -316,6 +396,7 @@ async function settle(r: BankDroppedRow, action: 'delete' | 'keep') {
 onMounted(async () => {
   const href = takeOAuthReturn()
   await load()
+  void loadAssets()
   // A bank's OAuth page sent the browser back: reopen Link with the token saved before it left.
   if (href && readLink() && status.value?.linkEnabled !== undefined) {
     // What the person started (Reconnect, Share new accounts, or a new link) was saved with the token: finish the same way.
@@ -391,9 +472,9 @@ onMounted(async () => {
           <button v-if="item.mine" type="button" class="btn btn-ghost bp-btn" :disabled="busy" data-testid="banks-unlink" @click="unlinkTarget = item">Unlink</button>
         </div>
         <EditableTable
-          v-if="item.accounts.length"
+          v-if="tableRows(item).length"
           :columns="COLUMNS"
-          :rows="item.accounts"
+          :rows="tableRows(item)"
           row-key="id"
           :editable="item.mine && isLive(item)"
           :row-status="rowStatus(item)"
@@ -428,6 +509,53 @@ onMounted(async () => {
             />
           </template>
         </EditableTable>
+        <div v-if="assetAccounts(item).length" class="bp-assets" data-testid="banks-assets">
+          <p class="bp-lead">In Assets</p>
+          <div v-for="a in assetAccounts(item)" :key="a.id" class="bp-asset" data-testid="banks-asset-row" :data-account-id="a.id">
+            <p class="bp-asset-main">
+              <span class="bp-asset-name">{{ a.name }}{{ a.mask ? ` ending ${a.mask}` : '' }}</span>
+              <span class="bp-asset-bal" data-testid="banks-asset-balance">{{ a.balanceCents === null ? '—' : formatCents(a.balanceCents) }}</span>
+            </p>
+            <p class="bp-muted" data-testid="banks-asset-asof">
+              As of {{ asOfText(a) }}<template v-if="assetStale(item, a)"> · more than 3 days old</template>
+            </p>
+            <p class="bp-chips">
+              <span class="bp-chip" data-testid="banks-asset-type">In Assets as {{ typeLabel(effective(a).type) }}</span>
+              <span class="bp-chip" data-testid="banks-asset-tax">{{ TAX_LABEL[effective(a).tax] }}</span>
+              <span v-if="!effective(a).counted" class="bp-chip" data-testid="banks-asset-uncounted">Not counted</span>
+              <a class="bp-link" :href="assetsHref()" data-testid="banks-see-assets">See in Assets</a>
+            </p>
+            <div v-if="item.mine" class="bp-controls" data-testid="banks-asset-controls">
+              <label class="bp-field">Type
+                <select class="bp-select" :value="typeValue(a)" :disabled="assetBusy[a.id]" data-testid="banks-asset-type-select" @change="onType(a, ($event.target as HTMLSelectElement).value)">
+                  <option value="">Use default ({{ typeLabel(defaultsOf(a)!.assetType) }})</option>
+                  <option v-for="o in ASSET_TYPE_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+                </select>
+              </label>
+              <label class="bp-field">Tax type
+                <select class="bp-select" :value="taxValue(a)" :disabled="assetBusy[a.id]" data-testid="banks-asset-tax-select" @change="onTax(a, ($event.target as HTMLSelectElement).value)">
+                  <option value="">Use default ({{ TAX_LABEL[defaultsOf(a)!.taxType] }})</option>
+                  <option value="taxable">Taxable</option>
+                  <option value="retirement">Retirement</option>
+                </select>
+              </label>
+              <label v-if="!a.accountId" class="bp-field">Person
+                <select class="bp-select" :value="effective(a).person ?? ''" :disabled="assetBusy[a.id]" data-testid="banks-asset-person-select" @change="onPerson(a, ($event.target as HTMLSelectElement).value)">
+                  <option value="">Use default (Shared)</option>
+                  <option v-for="p in people" :key="p.id" :value="p.id">{{ p.label }}</option>
+                </select>
+              </label>
+              <label class="bp-field">Count in net worth
+                <select class="bp-select" :value="countedValue(a)" :disabled="assetBusy[a.id]" data-testid="banks-asset-counted-select" @change="onCounted(a, ($event.target as HTMLSelectElement).value)">
+                  <option value="">Use default (Counted)</option>
+                  <option value="yes">Counted</option>
+                  <option value="no">Not counted</option>
+                </select>
+              </label>
+            </div>
+            <p v-if="assetErr[a.id]" class="bp-warn-text" role="alert" data-testid="banks-asset-error">{{ assetErr[a.id] }}</p>
+          </div>
+        </div>
       </section>
 
       <section v-if="status.dropped.length" class="card bp-card" data-testid="banks-dropped">
@@ -569,6 +697,74 @@ onMounted(async () => {
 }
 .bp-static {
   overflow-wrap: anywhere;
+}
+.bp-assets {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+.bp-asset {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid rgb(var(--line-2));
+}
+.bp-asset-main {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bp-asset-name {
+  overflow-wrap: anywhere;
+}
+.bp-asset-bal {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.bp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.bp-chip {
+  padding: 2px 8px;
+  border: 1px solid rgb(var(--line-2));
+  border-radius: 999px;
+  font-size: 12px;
+}
+.bp-link {
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+}
+.bp-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+  min-width: 0;
+}
+@media (max-width: 599px) {
+  .bp-link {
+    min-height: 44px;
+  }
+  .bp-field {
+    width: 100%;
+  }
+  .bp-field .bp-select {
+    min-height: 44px;
+    width: 100%;
+    font-size: 15px;
+  }
 }
 .bp-disabled {
   opacity: 0.6;
