@@ -2810,7 +2810,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   folder of import requests into one SQL file with
   `npm run budget:load-sql -- --seed <seed.json> --requests <dir> --out <file.sql>`, then run
   `npx wrangler d1 execute gss-budget --local --file <file.sql>`. The tool refuses an output path inside a
-  git work tree. Remote migrations and loads are run by hand by the owner, never by an agent or by CI. Exception: Mike delegated migrations 0004 (email receipts) and 0005 (bank links) to the agent lead, who applies each with a Time Travel bookmark first.
+  git work tree. Remote migrations and loads are run by hand by the owner, never by an agent or by CI. Exception: Mike delegated migrations 0004 (email receipts), 0005 (bank links) and 0006 (receipt photo uploads) to the agent lead, who applies each with a Time Travel bookmark first.
 - **Layout.** Three tabs at every width: Spending, Debts and Both (`b_tab=spending|debts|both`, always written to
   the address; with none, 1024 px and wider opens on Both and narrower on Spending, `defaultTabFor` in
   `lib/budget/viewState.ts`). Both shows the two panels on shared grid rows (header, donut, hint, list) from 1024 px
