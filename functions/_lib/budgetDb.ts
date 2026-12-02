@@ -424,17 +424,26 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): 
 
 /**
  * The choices of the table's Merchant and Category filters: every store and category with a row in the range, person
- * and scope, whatever page the list has loaded. The drill's own category / merchant / account and the cursor are left
- * out on purpose, and so are the toolbar's picks (they never reach the server), so choosing a store never shortens
- * the store list. One grouped read over the date index (idx_txn_date), asked for once per load of the first page.
+ * and scope, whatever page the list has loaded, and inside the drill path (category, merchant, account), so a drilled
+ * level lists what can actually produce rows there. Left out: the cursor, and the toolbar's own picks and search (they
+ * are applied client-side and never reach the server), so choosing a store never shortens the store list. One grouped
+ * read over the date index (idx_txn_date), asked for once per load of the first page.
  */
 export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   const where: string[] = ['posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
+  const params: Array<string | number> = [q.from, q.to, idsJson]
   if (q.scope === 'spending' && !q.review) where.push(`kind IN (${SPENDING_SQL})`)
+  if (q.category !== undefined) {
+    const c = categoryFragment(q.category)
+    where.push(c.sql)
+    params.push(...c.params)
+  }
+  if (q.merchant !== undefined) { where.push(`${STORE_SQL} = ?`); params.push(q.merchant) }
+  if (q.account !== undefined) { where.push('account_id = ?'); params.push(q.account) }
   if (q.review) where.push('needs_review = 1')
   return {
     sql: `SELECT merchant_key, category_id, MIN(COALESCE(NULLIF(merchant_name, ''), description)) AS label FROM transactions WHERE ${where.join(' AND ')} GROUP BY merchant_key, category_id LIMIT ?`,
-    params: [q.from, q.to, idsJson, MAX_FACET_ROWS],
+    params: [...params, MAX_FACET_ROWS],
   }
 }
 /** Distinct (store, category) pairs read for the facets: far above what a person's range holds. */
