@@ -2,6 +2,7 @@
 // the category the shared classifier gives today. The rule these tests guard (Mike's): a person's edit is never overwritten, and a
 // review reason that needs a person (possible duplicate, unknown transfer target) is never cleared by a guess. D1 is the fake over
 // the real migrations; every merchant and amount is made up.
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
 import { merchantKey } from '../../../src/lib/budget/merchant'
@@ -841,7 +842,7 @@ describe('the statement pass bound', () => {
     for (let i = 0; i < STMT_WINDOW + 10; i++) stmtRow(shop(i))
     for (let i = 3; i < STMT_ACCOUNTS_MAX + 10; i++) run(`INSERT INTO accounts (id, label, kind) VALUES (?, ?, 'checking')`, `extra-${i}`, `Account ${i}`)
     for (let i = 0; i < STMT_RULES_MAX + 10; i++) addRule(`rule-lim-${String(i).padStart(8, '0')}`, `${shop(i).toLowerCase().replace(/ /g, '-')}`, { category: 'fuel' })
-    for (let i = 0; i < STMT_MERCHANT_ROWS_MAX + 10; i++) evidence('QZQ HOWLER STORE', 'shopping', 'manual')
+    for (let i = 0; i < 2 * STMT_EVIDENCE_ENDS + 10; i++) evidence('QZQ HOWLER STORE', i % 2 ? 'shopping' : 'fuel', 'manual')
     for (let i = 0; i < RECAT_READ_LIMIT + 10; i++) bankRow(shop(i + 1000))
     run('COMMIT')
     const key = keyOf('QZQ HOWLER STORE').key
@@ -849,7 +850,8 @@ describe('the statement pass bound', () => {
       ['window', STMT_WINDOW_SQL, ['9999-99-99', 0], (r) => r.length, STMT_WINDOW],
       ['accounts', STMT_ACCOUNTS_SQL, [], (r) => r.length, STMT_ACCOUNTS_MAX + 1],
       ['rules', STMT_RULES_SQL, [], (r) => r.length, STMT_RULES_MAX + 1],
-      ['size check', STMT_SIZE_SQL, [JSON.stringify([key]), '[]'], (r) => Number(r[0].n), STMT_MERCHANT_ROWS_MAX + 1],
+      ['evidence, first end', STMT_EVIDENCE_SQL, [JSON.stringify([key]), '[]'], (r) => (JSON.parse(String(r[0].lo)) as unknown[]).length, STMT_EVIDENCE_ENDS],
+      ['evidence, last end', STMT_EVIDENCE_SQL, [JSON.stringify([key]), '[]'], (r) => (JSON.parse(String(r[0].hi)) as unknown[]).length, STMT_EVIDENCE_ENDS],
       ['synced candidates', CANDIDATES, [ENV], (r) => r.length, RECAT_READ_LIMIT],
     ]
     for (const [label, sql, params, measure, cap] of cases) {
@@ -924,10 +926,17 @@ describe('the query plans (synced candidates and the statement pass)', () => {
     expect(win, `WIN ${label}`).toMatch(/SEARCH m USING (COVERING )?INDEX idx_match_txn/)
     expect(win, `WIN ${label}`).not.toMatch(NO_SCAN)
 
-    const size = plan(STMT_SIZE_SQL, key, name).join('\n')
-    expect(size, `SIZE ${label}: ${size}`).toMatch(/SEARCH x USING COVERING INDEX idx_txn_merchant \(merchant_key=\?\)/)
-    expect(size, `SIZE ${label}`).toMatch(/SEARCH y USING COVERING INDEX idx_txn_mname/)
-    expect(size, `SIZE ${label}`).not.toMatch(NO_SCAN)
+    const evid = plan(STMT_EVIDENCE_SQL, key, name)
+    const evidText = evid.join('\n')
+    expect(evidText, `EVID ${label}: ${evidText}`).not.toMatch(/TEMP B-TREE/) // a sort would read the whole range before the LIMIT
+    expect(evidText, `EVID ${label}`).not.toMatch(/\bSCAN (x|transactions)\b/) // every read of transactions is a SEARCH of an evidence index
+    expect(evid.filter((l) => l === 'SCAN e'), `EVID ${label}: ${evidText}`).toHaveLength(4) // only the four co-routine results (at most STMT_EVIDENCE_ENDS entries each) are scanned
+    expect(evid.filter((l) => /SEARCH x USING/.test(l)), `EVID ${label}: ${evidText}`).toHaveLength(4) // first and last end of the key and of the name
+    expect(evid.filter((l) => /idx_txn_evid_key/.test(l)).every((l) => /SEARCH x USING COVERING INDEX idx_txn_evid_key \(merchant_key=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
+    expect(count(evidText, /idx_txn_evid_key/), `EVID ${label}`).toBe(2)
+    expect(count(evidText, /idx_txn_evid_name/), `EVID ${label}`).toBe(2)
+    expect(evid.filter((l) => /idx_txn_evid_name/.test(l)).every((l) => /SEARCH x USING (COVERING )?INDEX idx_txn_evid_name \(<expr>=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
+    expect(count(evidText, /SCAN [km] VIRTUAL TABLE INDEX/), `EVID ${label}`).toBe(2) // the two json_each lists
 
     const hist = plan(HISTORY_SQL, key, name).join('\n')
     expect(hist, `HIST ${label}: ${hist}`).toMatch(/SEARCH transactions USING (COVERING )?INDEX idx_txn_merchant \(merchant_key=\?\)/)
@@ -961,24 +970,47 @@ describe('the query plans (synced candidates and the statement pass)', () => {
 describe('the worst-case run', () => {
   // D1 bills the rows a query reads; the fake reports the rows each query returns (meta.rows_read = results.length), and the pass sums them
   // into its log line. The index and table rows read behind a LIMITed probe are bounded by the plan tests above and the formula in ADR 0009.
-  it.each([STMT_MERCHANT_ROWS_MAX - 10, STMT_MERCHANT_ROWS_MAX + 1])('a full window, 100 accounts, 400 rules and merchants with %i history rows reads at most STMT_ROWS_READ_MAX rows', async (history) => {
+  it.each([200, 10])('a full window, 100 accounts, 400 rules and 12 merchants with %i evidence rows each reads at most STMT_ROWS_READ_MAX rows, in at most STMT_MAX_QUERIES queries', async (history) => {
     run('BEGIN')
     for (let i = 3; i < STMT_ACCOUNTS_MAX; i++) run(`INSERT INTO accounts (id, label, kind) VALUES (?, ?, 'checking')`, `extra-${i}`, `Account ${i}`)
     for (let i = 0; i < STMT_RULES_MAX; i++) addRule(`rule-max-${String(i).padStart(8, '0')}`, `rulefill-${i}`, { category: 'fuel' })
-    for (let m = 0; m < 8; m++) evidence(shop(m), 'shopping', 'manual', history)
-    for (let i = 0; i < STMT_WINDOW; i++) stmtRow(shop(i % 8))
+    for (let m = 0; m < STMT_KEY_LOOKUPS_MAX; m++) evidence(shop(m), 'shopping', 'manual', history)
+    for (let i = 0; i < STMT_WINDOW; i++) stmtRow(shop(i % STMT_KEY_LOOKUPS_MAX))
     run('COMMIT')
     expect(db.get<{ n: number }>('SELECT count(*) AS n FROM accounts')!.n).toBe(STMT_ACCOUNTS_MAX)
+    const before = db.statements.length
     const budget = { used: 0 }
     await recS(PROD, budget)
     const log = stmtLogs().pop()!
     expect(log.skipped).toBeUndefined() // neither cap was hit: the whole run happened
     expect(log.window).toBe(STMT_WINDOW)
+    expect(log.taken).toBe(STMT_WINDOW) // 12 merchants: 12 key and 12 name lookups, within both caps
+    expect(log.key_lookups).toBe(STMT_KEY_LOOKUPS_MAX)
+    expect(log.name_lookups).toBe(STMT_NAME_LOOKUPS_MAX)
     expect(Number(log.rows_read)).toBeGreaterThanOrEqual(STMT_WINDOW + STMT_ACCOUNTS_MAX + STMT_RULES_MAX) // the fixture really is the adversarial one
     expect(Number(log.rows_read)).toBeLessThanOrEqual(STMT_ROWS_READ_MAX)
     expect(budget.used).toBeLessThanOrEqual(STMT_MAX_QUERIES)
-    // the distinct lookups stopped the run at the cap: 12 lookups of two per merchant is six merchants
-    expect(log.stopped).toBe(1)
-    if (history > STMT_MERCHANT_ROWS_MAX) { expect(log.written).toBe(0); expect(Number(log.big_rows)).toBe(Number(log.taken)) } else expect(Number(log.written)).toBeGreaterThan(0)
+    expect(queriesSince(before, [Number(log.planned)])).toBe(budget.used) // the budget counts what the database saw
+    expect(db.statements.filter((s) => s === STMT_EVIDENCE_SQL)).toHaveLength(1) // one evidence read for the whole run
+    // every merchant, big or small, gets history: no rules-only path, no big_rows
+    expect(log).not.toHaveProperty('big_rows')
+    expect(Number(log.written)).toBeGreaterThan(0)
+  })
+
+  it('the evidence read of a 200-row merchant returns two ends of STMT_EVIDENCE_ENDS entries, not the 200', () => {
+    evidence(ZEBRA, 'shopping', 'manual', 200)
+    const mk = keyOf(ZEBRA)
+    const r = (db.sqlite.prepare(STMT_EVIDENCE_SQL) as any).all(JSON.stringify([mk.key]), JSON.stringify([mk.name.toLowerCase()])) as Array<Record<string, any>>
+    expect(r).toHaveLength(2) // one row per lookup
+    for (const x of r) {
+      expect((JSON.parse(String(x.lo)) as unknown[]).length).toBe(STMT_EVIDENCE_ENDS)
+      expect((JSON.parse(String(x.hi)) as unknown[]).length).toBe(STMT_EVIDENCE_ENDS)
+    }
+  })
+
+  it("the evidence WHERE of both partial indexes in migration 0010 is EVIDENCE('') word for word", () => {
+    const sql = readFileSync(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url), 'utf8').replace(/\s+/g, ' ')
+    const where = EVIDENCE('').replace(/\s+/g, ' ')
+    expect(sql.split(`WHERE ${where}`).length - 1).toBe(2) // idx_txn_evid_key and idx_txn_evid_name
   })
 })
