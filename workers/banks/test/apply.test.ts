@@ -636,7 +636,9 @@ describe('the transaction updates carry no person-owned column', () => {
 
   it('every UPDATE transactions SET in the Worker (before its WHERE) sets none of them', () => {
     let seen = 0
-    for (const f of readdirSync(dir).filter((n) => n.endsWith('.ts'))) {
+    // recategorize.ts is the one deliberate exception: its guarded compare-and-set UPDATE sets category_id/category_source on
+    // rows nobody has touched. recategorize.test.ts covers every guard of that UPDATE.
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.ts') && n !== 'recategorize.ts')) {
       const src = readFileSync(join(dir, f), 'utf8')
       for (const m of src.matchAll(/UPDATE transactions SET([\s\S]*?)WHERE/g)) {
         seen++
