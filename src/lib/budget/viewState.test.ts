@@ -4,7 +4,7 @@ import { mount } from '@vue/test-utils'
 import { defineComponent, nextTick, onBeforeUnmount, onMounted } from 'vue'
 import { MARK_KEY, readMark, readSteps } from './drillHistory'
 import {
-  DEBT_MARK_KEY, LOAN_MARK_KEY, defaultTabFor, defaultViewState, parseDebtSteps, parseDrillSteps, parseLoanSteps, monthsLabel, presetLabel, presetOf, rangeForPreset, rangeMonths, rangeValid, searchWithoutPath, searchWithState, stateFromSearch, summaryQueryOf, todayIso, txnQueryOf,
+  DEBT_MARK_KEY, LOAN_MARK_KEY, defaultTabFor, defaultViewState, parseDebtSteps, parseDrillSteps, parseLoanSteps, monthsLabel, presetOf, rangeForPreset, rangeMonths, rangeValid, searchWithoutPath, searchWithState, stateFromSearch, summaryQueryOf, todayIso, txnQueryOf,
   hasExplicitViewState, restorePatch, savedViewOfState, useBudgetViewState, type BudgetViewState,
 } from './viewState'
 import { parseSavedView, type SavedView } from './savedView'
@@ -1188,11 +1188,5 @@ describe('month labels', () => {
     expect(rangeMonths('2026-11-01', '2026-11-20', TODAY)).toBe('November 2026 (to date)')
     expect(rangeMonths('2026-10-01', '2026-10-31', TODAY)).toBe('October 2026')
     expect(rangeMonths('2026-09-01', '2026-11-20', TODAY)).toBe('Sep – Nov 2026 (to date)')
-  })
-  it('preset labels come from the preset range, across a year boundary too', () => {
-    expect(presetLabel('last-month', TODAY)).toBe('Last month · October 2026')
-    expect(presetLabel('3-months', TODAY)).toBe('Last 3 months · Sep – Nov 2026')
-    expect(presetLabel('3-months', '2026-02-10')).toBe('Last 3 months · Dec 2025 – Feb 2026')
-    expect(presetLabel('custom', TODAY)).toBe('Custom')
   })
 })

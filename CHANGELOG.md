@@ -6,6 +6,12 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Clear dates in Transactions Filters** — a Clear dates button appears beside the Dates field while a date is set, and removes the date filter in one click.
+
+### Removed
+- **Range dropdown on the Budget top row** — the smart Dates field is now the one range control; old links with dates still open on the same range.
+
 ## [0.89.0] — 2026-12-02
 
 ### Added

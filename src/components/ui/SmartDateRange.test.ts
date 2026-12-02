@@ -236,3 +236,19 @@ describe('SmartDateRange: calendar', () => {
     expect((day(w, '2026-11-20').element as HTMLButtonElement).disabled).toBe(true)
   })
 })
+
+describe('SmartDateRange: clearable', () => {
+  const clearBtn = (w: ReturnType<typeof mountField>) => w.find('[data-testid="sd-clear"]')
+  it('has no Clear dates button unless it opts in', () => {
+    expect(clearBtn(mountField()).exists()).toBe(false)
+  })
+  it('shows Clear dates only while dates are set, and pressing it emits clear', async () => {
+    const w = mountField({ clearable: true })
+    expect(clearBtn(w).attributes('aria-label')).toBe('Clear dates')
+    await clearBtn(w).trigger('click')
+    expect(w.emitted('clear')).toHaveLength(1)
+    expect(w.emitted('change')).toBeUndefined()
+    await w.setProps({ from: '', to: '' })
+    expect(clearBtn(w).exists()).toBe(false)
+  })
+})

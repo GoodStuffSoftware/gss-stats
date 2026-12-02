@@ -4,8 +4,11 @@
 // use it for a date or a date range. The phrase rules live in lib/smartDate.ts, the calendar in DateCalendar.vue.
 // Props: from, to ('YYYY-MM-DD'; one day is from === to), today (tests only; default: the local date),
 //        maxDays (longest range, both ends counted), min / max (earliest / latest date), label (accessible name),
-//        testid (prefix of the data-testids: `<testid>-input`, `-calendar`, `-note`, `-hint`).
+//        testid (prefix of the data-testids: `<testid>-input`, `-calendar`, `-note`, `-hint`, `-clear`),
+//        clearable (opt in to a "Clear dates" button, shown only while from and to are set; off by default, for a screen
+//        where a range is required).
 // Emits: `change` ({from, to}) with a range that passed the checks; the field never emits anything it cannot read.
+//        `clear` when the Clear dates button is pressed; the parent empties its dates (the field never clears itself).
 // While typing, a line under the field shows what it understood ("Understood: Oct 1 – Nov 15, 2026"). Enter or leaving the
 // field applies it. Text it cannot read (or a range outside min / max / maxDays) shows a short hint, restores the current
 // dates and changes nothing. Escape closes the calendar, or drops the typed text. Exposes focus().
@@ -22,8 +25,9 @@ const props = withDefaults(defineProps<{
   max?: string
   label?: string
   testid?: string
-}>(), { label: 'Dates', testid: 'smart-date' })
-const emit = defineEmits<{ change: [r: { from: string; to: string }] }>()
+  clearable?: boolean
+}>(), { label: 'Dates', testid: 'smart-date', clearable: false })
+const emit = defineEmits<{ change: [r: { from: string; to: string }]; clear: [] }>()
 
 const uid = Math.random().toString(36).slice(2, 8)
 const root = ref<HTMLElement | null>(null)
@@ -122,6 +126,13 @@ function onPick(r: { from: string; to: string }) {
   draft.value = null
   emit('change', r)
 }
+function onClear() {
+  hint.value = ''
+  draft.value = null
+  open.value = false
+  emit('clear')
+  input.value?.focus()
+}
 function onDone() {
   open.value = false
   calBtn.value?.focus()
@@ -184,6 +195,17 @@ defineExpose({ focus: () => input.value?.focus() })
           <path d="M3 9.5h18M8 2.5v4M16 2.5v4" />
         </svg>
       </button>
+      <button
+        v-if="clearable && from && to"
+        type="button"
+        class="sdr-clear"
+        :aria-label="`Clear ${label.toLowerCase()}`"
+        :title="`Clear ${label.toLowerCase()}`"
+        :data-testid="`${testid}-clear`"
+        @click="onClear"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+      </button>
     </div>
     <p :id="`sdr-note-${uid}`" class="sdr-note" :class="{ hint: note?.kind === 'hint', none: !note }" aria-live="polite" :data-testid="note ? `${testid}-${note.kind === 'hint' ? 'hint' : 'note'}` : undefined">{{ note?.text ?? '' }}</p>
     <div v-if="open" class="sdr-pop" role="dialog" aria-label="Choose dates" :data-testid="`${testid}-popover`">
@@ -229,8 +251,26 @@ defineExpose({ focus: () => input.value?.focus() })
   color: rgb(var(--ink));
   cursor: pointer;
 }
+.sdr-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  margin-left: 4px;
+  padding: 0;
+  border: 1px solid rgb(var(--line-2));
+  border-radius: 9px;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink-3));
+  cursor: pointer;
+}
+.sdr-clear:hover {
+  color: rgb(var(--ink));
+}
 .sdr-input:focus-visible,
-.sdr-cal:focus-visible {
+.sdr-cal:focus-visible,
+.sdr-clear:focus-visible {
   outline: 2px solid rgb(var(--amber));
   outline-offset: 1px;
 }
@@ -288,7 +328,8 @@ defineExpose({ focus: () => input.value?.focus() })
     min-height: 44px;
     font-size: 16px; /* no zoom-in on focus in iOS */
   }
-  .sdr-cal {
+  .sdr-cal,
+  .sdr-clear {
     min-width: 44px;
     min-height: 44px;
   }

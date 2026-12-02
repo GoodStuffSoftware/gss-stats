@@ -123,13 +123,6 @@ export function monthsLabel(from: string, to: string, toDate = false): string {
 export function rangeMonths(from: string, to: string, today: IsoDate): string {
   return monthsLabel(from, to, to >= today)
 }
-/** A preset's picker text: 'Last month · October 2026'. The preset's range comes from rangeForPreset, the same
- * code the queries use; 'custom' stays 'Custom' (its dates are shown beside it). */
-export function presetLabel(preset: RangePreset, today: IsoDate): string {
-  const base = RANGE_PRESETS.find((p) => p.id === preset)?.label ?? ''
-  const r = rangeForPreset(preset, today)
-  return r ? `${base} · ${monthsLabel(r.from, r.to)}` : base
-}
 /** Which preset a range is on `today`, else 'custom'. */
 export function presetOf(from: string, to: string, today: IsoDate): RangePreset {
   for (const p of RANGE_PRESETS) {
