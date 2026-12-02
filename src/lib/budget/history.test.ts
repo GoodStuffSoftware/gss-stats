@@ -191,8 +191,8 @@ describe('classifyRow with history', () => {
   })
 
   it('history beats the keyword map', () => {
-    // "GROCERY" would give groceries; the person filed this merchant under shopping.
-    const text = 'ZEBRA GROCERY OUTLET'
+    // "SUPERMARKET" would give groceries; the person filed this merchant under shopping.
+    const text = 'ZEBRA SUPERMARKET'
     expect(classify(spend(text)).cat.categoryId).toBe('groceries')
     expect(classify(spend(text), [], hist(ev(text, 'shopping', 'manual', 2))).cat.categoryId).toBe('shopping')
   })
@@ -230,7 +230,7 @@ describe('classifyRow with history', () => {
     const run = (extras: { history?: ReturnType<typeof buildHistory>; plaidCategoryId?: string | null }, text: string) =>
       classifyRow(spend(text), chk, ACCOUNTS, [], new Set(), extras).cat.categoryId
     expect(run({ plaidCategoryId: 'utilities' }, ZEBRA)).toBe('utilities')
-    expect(run({ plaidCategoryId: 'utilities' }, 'ZEBRA GROCERY OUTLET')).toBe('utilities') // beats the keyword map
+    expect(run({ plaidCategoryId: 'utilities' }, 'ZEBRA SUPERMARKET')).toBe('utilities') // beats the keyword map
     expect(run({ plaidCategoryId: 'utilities', history: hist(ev(ZEBRA, 'shopping', 'manual', 2)) }, ZEBRA)).toBe('shopping') // history beats it
   })
 })
