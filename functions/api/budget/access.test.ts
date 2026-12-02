@@ -38,6 +38,7 @@ const PATHS = [
   '/api/budget/access',
   '/api/budget/transactions/x',
   '/api/budget/transactions/similar',
+  '/api/budget/transactions?from=2026-11-01&to=2026-12-31&facets=1', // the facets flag adds no way around the gate
   '/api/budget/prefs',
   '/api/Budget/meta',
   '/api//budget/meta',

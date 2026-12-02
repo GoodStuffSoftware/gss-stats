@@ -157,6 +157,76 @@ describe('GET /api/budget/transactions', () => {
     await bad({ ...RANGE, person: 'nobody' }, 'person')
   })
 
+  describe('?facets=1 (the Merchant and Category filter choices)', () => {
+    const facets = async (q: Record<string, string> = {}) => (await json<TxnPage>(await get({ ...RANGE, facets: '1', ...q }))).facets!
+    const keys = (f: { merchants: { key: string }[] }) => f.merchants.map((m) => m.key).sort()
+
+    it('covers the whole range, not just the loaded page', async () => {
+      for (let i = 0; i < 12; i++) insertTxn(db, { posted_date: '2026-11-03', merchant_key: `far-shop-${i}`, merchant_name: `Far Shop ${i}`, category_id: 'fuel' })
+      const page = await json<TxnPage>(await get({ ...RANGE, facets: '1', limit: '5' }))
+      expect(page.rows.length).toBe(5)
+      expect(page.nextCursor).not.toBeNull()
+      const loaded = new Set(page.rows.map((r) => r.merchantKey))
+      const far = page.facets!.merchants.filter((m) => m.key.startsWith('far-shop-'))
+      expect(far.length).toBe(12)
+      expect(far.some((m) => !loaded.has(m.key))).toBe(true)
+      expect(far.find((m) => m.key === 'far-shop-3')!.label).toBe('Far Shop 3')
+      expect(page.facets!.categories).toContain('fuel')
+    })
+
+    it('a drilled level lists only what can produce rows there', async () => {
+      insertTxn(db, { merchant_key: 'only-dining-spot', merchant_name: 'Only Dining Spot', category_id: 'dining' })
+      insertTxn(db, { merchant_key: 'out-of-range', merchant_name: 'Out Of Range', category_id: 'dining', posted_date: '2026-09-01' })
+      const all = await facets()
+      expect(keys(all)).toContain('only-dining-spot')
+      expect(keys(all)).not.toContain('out-of-range')
+      const drilled = await facets({ category: 'dining' })
+      const rows = (await json<TxnPage>(await get({ ...RANGE, category: 'dining', limit: '200' }))).rows
+      expect(keys(drilled)).toEqual([...new Set(rows.map((r) => r.merchantKey))].sort())
+      expect(drilled.categories).toEqual(['dining'])
+      expect(keys(drilled).length).toBeLessThan(keys(all).length)
+      const acct = await facets({ category: 'dining', account: 'chk-a' })
+      const acctRows = (await json<TxnPage>(await get({ ...RANGE, category: 'dining', account: 'chk-a', limit: '200' }))).rows
+      expect(keys(acct)).toEqual([...new Set(acctRows.map((r) => r.merchantKey))].sort())
+    })
+
+    it('follows the person and scope', async () => {
+      addPersonB(db)
+      insertTxn(db, { account_id: 'chk-b', merchant_key: 'pb-only-shop', merchant_name: 'Pb Only Shop' })
+      expect(keys(await facets({ person: 'pb' }))).toEqual(['pb-only-shop'])
+      expect(keys(await facets({ person: 'pa' }))).not.toContain('pb-only-shop')
+      insertTxn(db, { merchant_key: 'a-transfer', merchant_name: 'A Transfer', kind: 'transfer' })
+      expect(keys(await facets())).not.toContain('a-transfer')
+      expect(keys(await facets({ scope: 'all' }))).toContain('a-transfer')
+    })
+
+    it('uncategorized rows list as __none__', async () => {
+      insertTxn(db, { merchant_key: 'no-cat-shop', merchant_name: 'No Cat Shop', category_id: null })
+      expect((await facets()).categories).toContain('__none__')
+    })
+
+    it('rides on the first page only; 400 for a bad value', async () => {
+      const first = await json<TxnPage>(await get({ ...RANGE, facets: '1', limit: '3' }))
+      expect(first.facets).toBeDefined()
+      const next = await json<TxnPage>(await get({ ...RANGE, facets: '1', limit: '3', cursor: first.nextCursor! }))
+      expect(next.facets).toBeUndefined()
+      expect((await get({ ...RANGE, facets: 'yes' })).status).toBe(400)
+    })
+
+    it('the response is unchanged without the flag', async () => {
+      const plain = await json<TxnPage>(await get({ ...RANGE, limit: '200' }))
+      expect(Object.keys(plain).sort()).toEqual(['nextCursor', 'rows'])
+      const zero = await json<TxnPage>(await get({ ...RANGE, limit: '200', facets: '0' }))
+      expect(zero).toEqual(plain)
+      const flagged = await json<TxnPage>(await get({ ...RANGE, limit: '200', facets: '1' }))
+      expect({ rows: flagged.rows, nextCursor: flagged.nextCursor }).toEqual(plain)
+    })
+
+    it('403 without identity, before any read', async () => {
+      expect((await callRoute(onRequest, db, '/api/budget/transactions', { query: { ...RANGE, facets: '1' }, email: null })).status).toBe(403)
+    })
+  })
+
   it('limit 200 is the most a page returns; the default page is 100', async () => {
     for (let i = 0; i < 260; i++) insertTxn(db, { posted_date: '2026-11-12', amount_cents: -100 - i })
     const dflt = await json<TxnPage>(await get({ ...RANGE }))

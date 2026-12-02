@@ -297,6 +297,7 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
       v-if="showToolbar"
       :model-value="viewPrefs"
       :rows="rows"
+      :facets="model.facets.value"
       :categories="categories"
       :accounts="accounts"
       :people="people ?? []"

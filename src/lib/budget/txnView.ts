@@ -225,18 +225,6 @@ export function applyTxnView(rows: readonly Txn[], p: TxnViewPrefs, ctx: TxnView
 
 export interface Choice { value: string; label: string }
 
-/** The merchants present in these rows (one entry per merchant key), A to Z. */
-export function merchantChoices(rows: readonly Txn[]): Choice[] {
-  const seen = new Map<string, string>()
-  for (const t of rows) if (!seen.has(t.merchantKey)) seen.set(t.merchantKey, merchantLabel(t))
-  return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => collator.compare(a.label, b.label))
-}
-export function categoryChoices(rows: readonly Txn[], ctx: TxnViewContext): Choice[] {
-  const seen = new Map<string, string>()
-  for (const t of rows) if (!seen.has(categoryValue(t))) seen.set(categoryValue(t), categoryText(ctx, t))
-  return [...seen].map(([value, label]) => ({ value, label })).sort((a, b) => collator.compare(a.label, b.label))
-}
-
 const byLabel = (a: Choice, b: Choice) => collator.compare(a.label, b.label)
 /** The rows the Filters dates keep (the dates narrow the loaded rows; the server's range is the page's period). */
 function inFilterDates(rows: readonly Txn[], p: Pick<TxnViewPrefs, 'from' | 'to'>): readonly Txn[] {

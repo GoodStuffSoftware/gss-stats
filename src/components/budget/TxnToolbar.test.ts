@@ -182,3 +182,36 @@ describe('TxnToolbar dates', () => {
     expect(w.find('[data-testid="txn-date-clear"]').exists()).toBe(false)
   })
 })
+
+describe('TxnToolbar merchant and category combo boxes', () => {
+  const facets = { merchants: [{ key: 'acme', label: 'Acme Market' }, { key: 'far', label: 'Far Away Store' }], categories: ['groceries', 'rent'] }
+  function mountCombos(extra: Record<string, unknown> = {}) {
+    wrapper = mount(TxnToolbar, {
+      attachTo: document.body,
+      props: { modelValue: defaultTxnViewPrefs(), rows: [], categories: [{ id: 'groceries', label: 'Groceries', color: null, sort: 1 }, { id: 'rent', label: 'Rent', color: null, sort: 2 }], accounts: [], people: [], shown: 0, facets, ...extra },
+    })
+    return wrapper
+  }
+  it('list every store and category of the range from the facets, though no row is loaded', async () => {
+    const w = mountCombos()
+    await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')
+    expect(w.findAll('[data-testid="txn-filter-merchants-opt"]').map((o) => o.text())).toEqual(expect.arrayContaining([expect.stringContaining('Acme Market'), expect.stringContaining('Far Away Store')]))
+    await w.get('[data-testid="txn-filter-categories-input"]').trigger('click')
+    expect(w.findAll('[data-testid="txn-filter-categories-opt"]').map((o) => o.text().replace('✓', '').trim())).toEqual(['Groceries', 'Rent'])
+  })
+  it('picking two merchants puts both in the prefs', async () => {
+    const w = mountCombos()
+    await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')
+    const opts = w.findAll('[data-testid="txn-filter-merchants-opt"]')
+    await opts[0].trigger('click')
+    await w.setProps({ modelValue: { ...defaultTxnViewPrefs(), merchants: ['acme'] } })
+    await w.findAll('[data-testid="txn-filter-merchants-opt"]')[1].trigger('click')
+    const emitted = w.emitted('update:modelValue')!
+    expect(emitted[emitted.length - 1][0]).toMatchObject({ merchants: ['acme', 'far'] })
+  })
+  it('fall back to the loaded rows when there are no facets', async () => {
+    const w = mountCombos({ facets: null, rows: [{ id: 't1', accountId: 'a', postedDate: '2026-11-10', merchantKey: 'solo', merchantName: 'Solo Shop', description: 'x', categoryId: 'rent', amountCents: -100, kind: 'spend' }] })
+    await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')
+    expect(w.findAll('[data-testid="txn-filter-merchants-opt"]').map((o) => o.text().replace('✓', '').trim())).toEqual(['Solo Shop'])
+  })
+})
