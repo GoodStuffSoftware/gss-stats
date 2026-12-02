@@ -4,21 +4,31 @@
 // an empty chart.
 // Props: history (the rows of GET /api/budget/debts/:id, any order), dark (site theme), label (names the debt, for
 // the chart's accessible name).
+// Opt-in multi-line mode: pass `series` (BalanceSeries[]: label, points {day, cents}, optional color) and the chart draws
+// one legend-labelled line per series on a shared day axis; `history` is then ignored. A series that starts later leaves a
+// gap before its first point, never a zero. `emptyText` replaces the "no history" line when no series has a point.
 import { computed } from 'vue'
-import { balanceLineConfig } from '../../lib/budget/balanceChart'
+import { balanceLineConfig, seriesEmpty, type BalanceSeries } from '../../lib/budget/balanceChart'
 import BaseChart from '../charts/BaseChart.vue'
 
-const props = defineProps<{ history: ReadonlyArray<{ asOf: string; balanceCents: number }>; dark: boolean; label: string }>()
+const props = defineProps<{
+  history?: ReadonlyArray<{ asOf: string; balanceCents: number }>
+  series?: ReadonlyArray<BalanceSeries>
+  dark: boolean
+  label: string
+  emptyText?: string
+}>()
 
-const sorted = computed(() => [...props.history].sort((a, b) => a.asOf.localeCompare(b.asOf)))
-const config = computed(() => balanceLineConfig(sorted.value, props.dark))
+const sorted = computed(() => [...(props.history ?? [])].sort((a, b) => a.asOf.localeCompare(b.asOf)))
+const hasData = computed(() => (props.series ? !seriesEmpty(props.series) : sorted.value.length > 0))
+const config = computed(() => balanceLineConfig(sorted.value, props.dark, props.series))
 </script>
 
 <template>
-  <div v-if="sorted.length" class="dd-chart" role="img" :aria-label="`Balance history of ${label}`" data-testid="debt-chart">
+  <div v-if="hasData" class="dd-chart" role="img" :aria-label="`Balance history of ${label}`" data-testid="debt-chart">
     <BaseChart :config="config" :drill-open="false" />
   </div>
-  <p v-else class="dd-chart-none" data-testid="debt-chart-none">No balance history yet.</p>
+  <p v-else class="dd-chart-none" data-testid="debt-chart-none">{{ emptyText ?? 'No balance history yet.' }}</p>
 </template>
 
 <style scoped>
