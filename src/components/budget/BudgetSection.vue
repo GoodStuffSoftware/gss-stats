@@ -443,7 +443,9 @@ onBeforeUnmount(() => {
           v-if="state.page === 'assets'"
           :person="state.person === 'all' ? null : state.person"
           :people="meta.people"
+          :can-edit="canEdit"
           :dark="dark"
+          @open-loan="(id) => setPage('loans', id)"
         />
 
         <LoansPage

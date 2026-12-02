@@ -11,10 +11,12 @@ import { fetchAssets } from '../../lib/budget/clientRead'
 import { paletteSlot } from '../../lib/budget/colors'
 import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
 import { formatApr, interestBarConfig } from '../../lib/budget/pieModel'
+import { searchWithSection } from '../../lib/budget/sectionLink'
 import { formatAmount, formatDate } from '../../lib/budget/tableModel'
 import type { AssetRow, AssetsResponse, AssetType, Person } from '../../lib/budget/types'
 import BaseChart from '../charts/BaseChart.vue'
 import DrillPie, { type PieSlice } from '../charts/DrillPie.vue'
+import AssetEditor from './AssetEditor.vue'
 import AssetTrendCard from './AssetTrendCard.vue'
 import ComparePanel from './ComparePanel.vue'
 import Crumbs from '../nav/Crumbs.vue'
@@ -50,6 +52,27 @@ const APR_SOURCE: Record<NonNullable<AprSource>, string> = {
 }
 const KIND_LABEL: Record<string, string> = { card: 'Card', loan: 'Loan', line_of_credit: 'Line of credit' }
 const TOP_LABEL = 'All assets'
+
+// ── Editor (typed-in assets) ──────────────────────────────────────────────────────────────────────────────
+// The summary hides archived assets, so the ones archived in this visit are kept here for the "Show archived" toggle.
+const editorOpen = ref(false)
+const editing = ref<AssetRow | null>(null)
+const editingArchived = ref(false)
+const editorReturn = ref<HTMLElement | null>(null)
+const archivedLocal = ref<AssetRow[]>([])
+const showArchived = ref(false)
+function openEditor(row: AssetRow | null, archived: boolean, ev?: Event) {
+  editing.value = row
+  editingArchived.value = archived
+  editorReturn.value = (ev?.currentTarget as HTMLElement | null) ?? null
+  editorOpen.value = true
+}
+function onArchiveChange(r: { asset: AssetRow; archived: boolean }) {
+  const rest = archivedLocal.value.filter((a) => a.ref.id !== r.asset.ref.id)
+  archivedLocal.value = r.archived ? [...rest, r.asset] : rest
+  if (!archivedLocal.value.length) showArchived.value = false
+}
+const banksHref = () => `${globalThis.location?.pathname ?? '/'}${searchWithSection(globalThis.location?.search ?? '', true, 'banks')}`
 
 // Below 1024 px every row collapses to two lines (no sideways scroll); from 1024 px the full columns stay.
 const NARROW_QUERY = '(max-width: 1023.98px)'
@@ -128,7 +151,7 @@ function onSelect(key: string) {
 const pieLabel = computed(() => `Assets in ${openedLabel.value}`)
 
 // ── Lists ────────────────────────────────────────────────────────────────────────────────────────────────
-const sortedAssets = computed(() => [...(data.value?.assets ?? [])].sort((a, b) => (b.balanceCents ?? 0) - (a.balanceCents ?? 0)))
+const sortedAssets = computed(() => (data.value?.assets ?? []).filter((a) => !archivedLocal.value.some((x) => x.ref.id === a.ref.id)).sort((a, b) => (b.balanceCents ?? 0) - (a.balanceCents ?? 0)))
 const debtSort = ref<DebtSort>('balance')
 type DebtRow = AssetsResponse['debts'][number]
 // A plain sort inside the group, largest first; a debt with no figure for the sort key goes last.
@@ -225,12 +248,25 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       </div>
 
       <section class="ap-card ap-holdings" aria-label="Holdings" data-testid="holdings">
+        <div v-if="canEdit || archivedLocal.length" class="ap-tools" data-testid="asset-tools">
+          <button v-if="canEdit" type="button" class="btn" data-testid="asset-add" @click="openEditor(null, false, $event)">Add asset</button>
+          <button v-if="archivedLocal.length" type="button" class="btn" :aria-expanded="showArchived" data-testid="archived-toggle" @click="showArchived = !showArchived">
+            {{ showArchived ? 'Hide' : 'Show' }} archived ({{ archivedLocal.length }})
+          </button>
+        </div>
+        <ul v-if="showArchived && archivedLocal.length" class="ap-archived" data-testid="archived-list">
+          <li v-for="a in archivedLocal" :key="a.ref.id" class="ap-arch" data-testid="archived-row">
+            <span>{{ a.label }}</span>
+            <button v-if="canEdit" type="button" class="btn" :data-testid="`archived-edit-${a.ref.id}`" @click="openEditor(a, true, $event)">Edit</button>
+          </li>
+        </ul>
         <div class="ap-scroll">
           <table class="ap-table" :class="{ 'ap-stack': narrow }" data-testid="holdings-table">
             <tbody data-testid="group-assets">
               <tr class="ap-group"><th :colspan="COLS" scope="colgroup"><h3 class="ap-h3">Assets</h3></th></tr>
               <tr class="ap-cols">
                 <th v-for="c in ASSET_COLUMNS" :key="c.key" scope="col" :class="c.num ? 'ap-num' : ''">{{ c.label }}</th>
+                <th v-if="canEdit" scope="col"><span class="ap-sr">Edit</span></th>
               </tr>
               <tr v-if="!sortedAssets.length"><td :colspan="COLS" class="ap-note" data-testid="assets-empty">No assets yet.</td></tr>
               <tr v-for="a in sortedAssets" :key="keyOf(a)" class="ap-row" :class="`ap-r-${a.ref.kind}`" data-testid="asset-row" :data-key="keyOf(a)">
@@ -246,6 +282,10 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
                     @click="openCompare(a)"
                   >Compare</button>
                   <template v-else>{{ c.cell(a) }}</template>
+                </td>
+                <td v-if="canEdit" class="ap-c-edit">
+                  <button v-if="a.ref.kind === 'manual'" type="button" class="btn" data-testid="asset-edit" :aria-label="`Edit ${a.label}`" @click="openEditor(a, false, $event)">Edit</button>
+                  <a v-else-if="a.canEdit" class="ap-link" :href="banksHref()" data-testid="asset-banks-link">Change on Banks</a>
                 </td>
               </tr>
               <tr class="ap-sum" data-testid="assets-subtotal">
@@ -327,6 +367,16 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 
       <p class="ap-foot" data-testid="assets-footnote">Facts only. This page does not give financial advice.</p>
     </template>
+    <AssetEditor
+      :open="editorOpen"
+      :asset="editing"
+      :archived="editingArchived"
+      :people="people"
+      :return-to="editorReturn"
+      @close="editorOpen = false"
+      @saved="load"
+      @archive-change="onArchiveChange"
+    />
   </section>
 </template>
 
@@ -462,6 +512,37 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 }
 .ap-stack td.ap-c-compare {
   margin-inline-start: auto;
+}
+.ap-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.ap-archived {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+}
+.ap-arch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgb(var(--line));
+}
+.ap-link {
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+}
+.ap-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 /* Phone and tablet (below 1024 px): each row is two lines, label and balance on top, the rest beneath. */
 .ap-table.ap-stack {

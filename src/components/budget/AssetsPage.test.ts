@@ -217,6 +217,71 @@ describe('AssetsPage', () => {
     expect(wide.get('[data-testid=holdings-table]').classes()).not.toContain('ap-stack')
   })
 
+  describe('editor wiring', () => {
+    const OWNED: AssetsResponse = { ...DATA, assets: [...DATA.assets.slice(0, 1).map((a) => ({ ...a, canEdit: true })), ...DATA.assets.slice(1)] }
+    const body = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+
+    it('shows no add, edit or Banks link when canEdit is off', async () => {
+      const w = await mountPage(OWNED)
+      expect(w.find('[data-testid=asset-add]').exists()).toBe(false)
+      expect(w.find('[data-testid=asset-edit]').exists()).toBe(false)
+      expect(w.find('[data-testid=asset-banks-link]').exists()).toBe(false)
+    })
+
+    it('edit control only on typed-in rows; an owned linked row gets a Change on Banks link, no editor', async () => {
+      const w = await mountPage(OWNED, null, { canEdit: true })
+      expect(w.findAll('[data-testid=asset-edit]')).toHaveLength(1)
+      const cabin = w.get('[data-key="manual:m0001"]')
+      expect(cabin.find('[data-testid=asset-edit]').exists()).toBe(true)
+      const owned = w.get('[data-key="bank:chk"]')
+      expect(owned.find('[data-testid=asset-edit]').exists()).toBe(false)
+      expect(owned.get('[data-testid=asset-banks-link]').text()).toBe('Change on Banks')
+      expect(owned.get('[data-testid=asset-banks-link]').attributes('href')).toContain('b_page=banks')
+      expect(w.get('[data-key="bank:brk"]').find('[data-testid=asset-banks-link]').exists()).toBe(false)
+    })
+
+    it('Add asset opens the add editor', async () => {
+      const w = await mountPage(DATA, null, { canEdit: true })
+      await w.get('[data-testid=asset-add]').trigger('click')
+      await flushPromises()
+      expect(body('ae-save')?.textContent).toContain('Add asset')
+    })
+
+    it('archiving hides the row behind "Show archived (N)"; unarchiving clears the count', async () => {
+      const w = await mountPage(DATA, null, { canEdit: true })
+      expect(w.find('[data-testid=archived-toggle]').exists()).toBe(false)
+      const base = vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') return json({ ok: true })
+        if (String(url).includes('/values')) return json({ values: [] })
+        return json({ ...DATA, assets: DATA.assets.filter((a) => a.ref.id !== 'm0001') })
+      })
+      vi.stubGlobal('fetch', base)
+      await w.get('[data-testid=asset-edit]').trigger('click')
+      await flushPromises()
+      body('ae-archive')!.click()
+      await flushPromises()
+      expect(w.get('[data-testid=archived-toggle]').text()).toBe('Show archived (1)')
+      expect(w.find('[data-key="manual:m0001"]').exists()).toBe(false)
+      await w.get('[data-testid=archived-toggle]').trigger('click')
+      expect(w.get('[data-testid=archived-row]').text()).toContain('Lake cabin')
+      await w.get('[data-testid=archived-edit-m0001]').trigger('click')
+      await flushPromises()
+      body('ae-unarchive')!.click()
+      await flushPromises()
+      expect(w.find('[data-testid=archived-toggle]').exists()).toBe(false)
+    })
+
+    it('a saved edit refetches the summary', async () => {
+      const w = await mountPage(DATA, null, { canEdit: true })
+      const before = fetchMock.mock.calls.length
+      await w.get('[data-testid=asset-edit]').trigger('click')
+      await flushPromises()
+      body('ae-save')!.click()
+      await flushPromises()
+      expect(fetchMock.mock.calls.slice(before).some((c) => String(c[0]).startsWith('/api/budget/assets?person='))).toBe(true)
+    })
+  })
+
   it('copy guard: no advice words in the component strings', () => {
     const src = readFileSync('src/components/budget/AssetsPage.vue', 'utf8')
       .replace(/<!--[\s\S]*?-->/g, '').replace(/\/\/.*$/gm, '').replace(/<style[\s\S]*<\/style>/, '')

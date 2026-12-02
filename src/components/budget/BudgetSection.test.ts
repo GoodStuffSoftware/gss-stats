@@ -346,6 +346,16 @@ describe('BudgetSection: data', () => {
     expect(w.emitted('page')?.[0]).toEqual(['assets'])
   })
 
+  it('wires the Assets page: canEdit from the access probe, and open-loan opens that loan on the Loans page', async () => {
+    route()
+    const w = await mountSection('/?section=budget&b_page=assets')
+    expect(w.findComponent(AssetsPage).props('canEdit')).toBe(true)
+    w.findComponent(AssetsPage).vm.$emit('open-loan', 'd2')
+    await flushPromises()
+    expect(w.findComponent(AssetsPage).exists()).toBe(false)
+    expect(w.findComponent(LoansPage).props('loanId')).toBe('d2')
+  })
+
   it('opens on the Receipts page from a deep link with email: no range, no overview table; page reported', async () => {
     route()
     const w = await mountSection('/?section=budget&b_page=receipts&email=connected')
