@@ -52,6 +52,11 @@ who sees whose receipt needs an explicit answer.
 8. **Auto-apply is off by default.** The Worker only suggests (`RECEIPTS_AUTO_APPLY` is `0`). It is
    turned on only after the suggestions' precision has been checked by hand, and then only at or
    above a minimum score.
+   **When matching runs.** After each connection's mail read (hourly), after each person's upload
+   retries, and on request: the Worker's internal `POST /rematch` re-matches every allowed person's
+   open receipts (suggestions only, whatever `RECEIPTS_AUTO_APPLY` says, and skipping a connection with a
+   run open), so new bank rows need not wait for the hour. A connection awaiting reconnect is not read
+   but is still re-matched each hour; a disconnected one is not.
 9. **Spend limits stop the run.** A model call that answers 400 (a spend limit on the workspace) or
    429/529 (rate or organisation cap) stops that run, uses up no attempt, and is retried by the next
    hourly run. They are never recorded as a bad receipt. The run records a distinct code (a rejected

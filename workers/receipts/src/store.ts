@@ -105,6 +105,17 @@ export async function loadActiveConnectionIds(db: Db): Promise<string[]> {
   return results.map((r) => r.id)
 }
 
+/** Connections in the given statuses (?1 a JSON array) that have no run open and younger than ?2 (the run lock's window, so a crashed
+ *  run row ages out): the scopes a bare re-match may take. Not-open is checked here, once, with the listing. */
+export const REMATCH_CONNECTIONS_SQL = `SELECT c.id, c.owner_email FROM email_connections c WHERE c.status IN (SELECT value FROM json_each(?1))
+AND NOT EXISTS (SELECT 1 FROM receipt_sync_runs r WHERE r.connection_id = c.id AND r.finished_at IS NULL AND r.started_at > ?2)`
+
+export async function loadRematchConnections(db: Db, statuses: readonly string[], now: Date): Promise<Array<{ id: string; ownerEmail: string }>> {
+  const cutoff = iso(new Date(now.getTime() - OPEN_RUN_WINDOW_MS))
+  const { results } = await db.prepare(REMATCH_CONNECTIONS_SQL).bind(JSON.stringify(statuses), cutoff).all<{ id: string; owner_email: string }>()
+  return results.map((r) => ({ id: r.id, ownerEmail: r.owner_email }))
+}
+
 /** The sync watermark in epoch milliseconds (afterBound's input), or null on the first run. */
 export function watermarkMs(c: Pick<ConnectionRow, 'watermarkAt'>): number | null {
   const ms = c.watermarkAt ? Date.parse(c.watermarkAt) : NaN

@@ -3,7 +3,7 @@
 // Plan: email receipts sections 1, 5 and 9; ADR 0008.
 import { loadActiveConnectionIds, loadConnection, loadRevokedConnectionIds, BACKFILL_STATUSES } from './store'
 import { backfillMayFollow, backfillOriginals } from './backfill'
-import { MANUAL_BUDGET_MS, allowedEmails, jsonResponse, runConnection, runIsOpen, runUploads, sweepImages, type Env } from './run'
+import { MANUAL_BUDGET_MS, allowedEmails, jsonResponse, rematchScopes, runConnection, runIsOpen, runUploads, sweepImages, type Env } from './run'
 import { handleDisconnect } from './disconnect'
 import { handleExchange } from './exchange'
 import { log } from './log'
@@ -48,6 +48,20 @@ export const handleSync: Handler = async (request, env, ctx) => {
   return jsonResponse(202, { ok: true })
 }
 
+/** POST /rematch (service binding only, no body read): re-match every allowlisted person's open receipts (connections that are active or
+ *  needs_reconnect, and uploaders), suggestions only, so a new batch of bank rows is not left waiting for the hourly cron. A connection
+ *  with a run open is skipped (that run re-matches it at its end). Answers counts only: {ok, suggested, scopes}. */
+export const handleRematch: Handler = async (request, env) => {
+  if (request.method !== 'POST') return fail(405, 'method_not_allowed')
+  try {
+    const r = await rematchScopes(env, ['active', 'needs_reconnect'], true, new Date())
+    if (r === null) return fail(503, 'secrets_missing')
+    return jsonResponse(200, { ok: true, suggested: r.suggested, scopes: r.scopes })
+  } catch {
+    return fail(500, 'server_error')
+  }
+}
+
 const RECEIPT_ID = /^r[0-9a-f]{16}$/
 /** Statuses whose email copy is still to come: the backfill's stages, and a row whose read is still being retried. */
 const COPY_COMING: ReadonlySet<string> = new Set<string>([...BACKFILL_STATUSES, 'pending'])
@@ -81,6 +95,7 @@ export const handleOriginal: Handler = async (request, env) => {
 // ---- ROUTE TABLE: one line per route, exact path match. Add a route here and nowhere else. ----
 export const ROUTES: Readonly<Record<string, Handler>> = {
   '/sync': handleSync,
+  '/rematch': handleRematch,
   '/exchange': (request, env) => handleExchange(request, env),
   '/disconnect': (request, env, ctx) => handleDisconnect(request, env, ctx),
   '/upload': handleUpload,
@@ -118,6 +133,12 @@ export async function handleScheduled(env: Env, now: Date = new Date()): Promise
     } catch {
       log('connection_failed')
     }
+  }
+  try {
+    // A connection awaiting reconnect is not read, but its parsed receipts are still matched against new bank rows (suggestions only).
+    await rematchScopes(env, ['needs_reconnect'], false, now)
+  } catch {
+    log('rematch_failed')
   }
   try {
     await purgeRevoked(env)
