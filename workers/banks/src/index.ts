@@ -8,6 +8,7 @@ import { handleExchange } from './exchange'
 import { handleWebhook } from './webhook'
 import { syncTick, type QueryBudget } from './apply'
 import { recategorize } from './recategorize'
+import { pfcBackfillTick } from './pfcBackfill'
 import { reconnectCheck } from './reconnectCheck'
 import { handleUnlink } from './unlink'
 import { handleAccountsRefresh } from './accounts'
@@ -128,8 +129,15 @@ export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}, ct
     log('scheduled_failed', {}, 'sync_tick')
   }
   const inserted = budget.inserted ?? 0
-  // The re-categorize pass: after a sync that inserted rows, and otherwise once an hour (the first tick of the hour, 1 read when idle).
-  if (inserted > 0 || d.now().getUTCMinutes() < 10) {
+  // The one-time Plaid category backfill (stage 2b): one Item per tick, 1 read when every Item is done. Rows it fills reach the pass below.
+  let backfilled = 0
+  try {
+    backfilled = await pfcBackfillTick(env.BUDGET_DB, createPlaidClient({ env, fetch: d.fetch, now: d.now }), keys, env.PLAID_ENV ?? '', d.now(), budget)
+  } catch {
+    log('scheduled_failed', {}, 'pfc_backfill')
+  }
+  // The re-categorize pass: after a sync that inserted rows or a backfill that filled some, and otherwise once an hour (the first tick of the hour, 1 read when idle).
+  if (inserted > 0 || backfilled > 0 || d.now().getUTCMinutes() < 10) {
     try {
       await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', d.now(), budget)
     } catch {

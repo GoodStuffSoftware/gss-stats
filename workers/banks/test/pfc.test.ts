@@ -296,7 +296,7 @@ describe('the re-categorize pass uses the stored Plaid category', () => {
 describe('query counts: stage 2a adds none to an idle tick or a sync that inserts nothing', () => {
   // Measured at stage 1 (commit 3ad24ae8, before the PFC change) with the same fixtures: the numbers below were identical there.
   const NO_INSERT_SYNC = 10
-  const IDLE_TICK_QUERIES = 5
+  const IDLE_TICK_QUERIES = 5 + 1 // + the one cheap read of stage 2b's category backfill (its pick of an Item still to do; pfcBackfill.test.ts)
 
   it('a sync that inserts nothing runs no history read and no categories read, however many stored categories exist', async () => {
     await sync(page([ptxn('plaid-a', GROCERIES)]))
