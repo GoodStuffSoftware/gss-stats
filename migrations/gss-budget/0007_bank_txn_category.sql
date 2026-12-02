@@ -2,17 +2,20 @@
 -- bank-sync categorization fix), plus two indexes: one for the history read (match a synced row to past purchases by shown name),
 -- one for the re-categorize pass (find the rows still waiting for a category without reading the whole table).
 --
--- APPLY RULE: by the Budget lead, by hand (never an agent or CI), AFTER a Time Travel bookmark
--- (npx wrangler d1 time-travel info gss-budget), and while nobody edits Budget. gss-budget is shared by Preview and Production,
--- so applying this for the preview touches production's file.
+-- APPLY RULE: the release writer of 0.93.0 applies it at landing, delegated by the Budget lead on 2026-12-02 (README, Migrations
+-- delegation), after a Time Travel bookmark (npx wrangler d1 time-travel info gss-budget), one `migrations list` read and one
+-- `SELECT COUNT(*) FROM transactions` read, and BEFORE the merge that deploys the Worker; never CI, and while nobody edits Budget.
+-- gss-budget is shared by Preview and Production, so applying this for the preview touches production's file.
 --
--- Additive only: five new nullable columns (four on bank_txns, one on bank_items) and two indexes. No table is rebuilt, no
+-- Additive only: six new nullable columns (four on bank_txns, two on bank_items) and two indexes. No table is rebuilt, no
 -- row changes, no existing constraint, index or trigger changes. Code from before 0007 never names the new columns, so it runs
 -- unchanged against either state; the 0.93.0 Worker names them on every bank_txns read and write, so apply 0007 BEFORE
 -- the Worker deploys (a merge to main deploys it).
--- D1 budget: ADD COLUMN touches no rows (SQLite stores the NULL default in the schema). The index builds read every transactions
--- row (once per index) and write one entry per row for idx_txn_mname, only one per unsettled row for the partial idx_txn_recat: take one `SELECT COUNT(*) FROM transactions` first and go ahead only when that
--- count is well under what is left of the day's 100,000 row writes. Never a probe sweep over production.
+-- D1 budget: ADD COLUMN writes no rows (SQLite stores the NULL default in the schema), but each of the four bank_txns ADD COLUMNs
+-- with a CHECK reads every existing bank_txns row once (SQLite 3.37+ tests the new constraint against existing rows; NULL passes,
+-- so no write). The index builds read every transactions row (once per index) and write one entry per row for idx_txn_mname, only
+-- one per unsettled row for the partial idx_txn_recat: take one `SELECT COUNT(*) FROM transactions` first and go ahead only when
+-- that count is well under what is left of the day's 100,000 row writes and 5,000,000 row reads. Never a probe sweep over production.
 --
 -- bank_txns.pfc_*: Plaid's personal_finance_category for the transaction, as Plaid sent it (the Worker stores nothing it
 -- cannot shape-check, else NULL): primary (e.g. FOOD_AND_DRINK), detailed (e.g. FOOD_AND_DRINK_GROCERIES), confidence_level
@@ -20,11 +23,14 @@
 -- batch) and the taxonomy version (v1 or v2). NULL = Plaid sent none, or the row was synced before 0007 (stage 2b backfills
 -- those). These are category names, never a merchant, an amount or an account number.
 -- bank_items.pfc_backfilled_at: when this Item's rows synced before 0007 got their Plaid category fetched; NULL = not yet.
+-- bank_items.pfc_backfill_tried_at: when the last backfill attempt for the Item failed or stalled; the Worker waits PFC_RETRY_MS
+-- (workers/banks/src/pfcBackfill.ts) before trying it again, which bounds the daily D1 reads of an Item that keeps failing.
 ALTER TABLE bank_txns ADD COLUMN pfc_primary TEXT CHECK (pfc_primary IS NULL OR (length(pfc_primary) BETWEEN 1 AND 60 AND pfc_primary NOT GLOB '*[^A-Z_]*'));
 ALTER TABLE bank_txns ADD COLUMN pfc_detailed TEXT CHECK (pfc_detailed IS NULL OR (length(pfc_detailed) BETWEEN 1 AND 90 AND pfc_detailed NOT GLOB '*[^A-Z0-9_]*'));
 ALTER TABLE bank_txns ADD COLUMN pfc_confidence TEXT CHECK (pfc_confidence IS NULL OR (length(pfc_confidence) BETWEEN 1 AND 20 AND pfc_confidence NOT GLOB '*[^A-Z_]*'));
 ALTER TABLE bank_txns ADD COLUMN pfc_version TEXT CHECK (pfc_version IS NULL OR (length(pfc_version) BETWEEN 2 AND 3 AND pfc_version GLOB 'v[0-9]*' AND pfc_version NOT GLOB 'v*[^0-9]*'));
 ALTER TABLE bank_items ADD COLUMN pfc_backfilled_at TEXT;
+ALTER TABLE bank_items ADD COLUMN pfc_backfill_tried_at TEXT;
 
 -- The history read (workers/banks/src/apply.ts SQL.history) matches past purchases by merchant_key (idx_txn_merchant) and now also
 -- by the shown name, as lower(merchant_name), so a synced row finds purchases filed under the same name with a different key.
@@ -43,6 +49,7 @@ CREATE INDEX IF NOT EXISTS idx_txn_recat ON transactions (posted_date)
 -- Run as ONE batch, in this order (the last statement un-records the migration):
 --   DROP INDEX idx_txn_recat;
 --   DROP INDEX idx_txn_mname;
+--   ALTER TABLE bank_items DROP COLUMN pfc_backfill_tried_at;
 --   ALTER TABLE bank_items DROP COLUMN pfc_backfilled_at;
 --   ALTER TABLE bank_txns DROP COLUMN pfc_version;
 --   ALTER TABLE bank_txns DROP COLUMN pfc_confidence;

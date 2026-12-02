@@ -2810,7 +2810,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   folder of import requests into one SQL file with
   `npm run budget:load-sql -- --seed <seed.json> --requests <dir> --out <file.sql>`, then run
   `npx wrangler d1 execute gss-budget --local --file <file.sql>`. The tool refuses an output path inside a
-  git work tree. Remote migrations and loads are run by hand by the owner, never by an agent or by CI. Exception: Mike delegated migrations 0004 (email receipts), 0005 (bank links) and 0006 (receipt photo uploads) to the agent lead, who applies each with a Time Travel bookmark first.
+  git work tree. Remote migrations and loads are run by hand by the owner, never by an agent or by CI. Exception: Mike delegated migrations 0004 (email receipts), 0005 (bank links) and 0006 (receipt photo uploads) to the agent lead, who applies each with a Time Travel bookmark first; 0007 (Plaid category columns, 0.93.0) is delegated the same way (Budget lead, 2026-12-02) to the release writer, who applies it at landing before the merge that deploys the Worker. The steps are in 0007's APPLY RULE header.
 - **Layout.** Three tabs at every width: Spending, Debts and Both (`b_tab=spending|debts|both`, always written to
   the address; with none, 1024 px and wider opens on Both and narrower on Spending, `defaultTabFor` in
   `lib/budget/viewState.ts`). Both shows the two panels on shared grid rows (header, donut, hint, list) from 1024 px
@@ -2909,7 +2909,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     map; otherwise it waits in Needs review. Plaid's `merchant_name` is tried as a second wording of the merchant; the stored
     description is unchanged. Plaid's category (primary, detailed, confidence, taxonomy version) is stored with each synced
     transaction (`bank_txns.pfc_*`). An hourly pass (also after a sync that inserted rows) re-categorizes synced rows still
-    uncategorized or in Needs review for low confidence or a hidden merchant (cap 2000 rows read, 500 written); it never
+    uncategorized or in Needs review for low confidence or a hidden merchant (at most 2,000 candidates and 500 writes per run); it never
     touches a manual edit, a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account).
     Rows synced before 0.93.0 get Plaid's category once per bank link by a read-only fetch, so the pass can re-categorize them.
     After a sync that inserted rows the Worker also asks the receipts Worker to re-match receipts (`RECEIPTS` service binding,

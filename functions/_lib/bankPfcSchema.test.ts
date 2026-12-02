@@ -21,7 +21,7 @@ describe('0007 bank_txn_category', () => {
     const d = through6()
     d.exec(SQL_0007)
     expect(cols(d, 'bank_txns').slice(-4)).toEqual(['pfc_primary', 'pfc_detailed', 'pfc_confidence', 'pfc_version'])
-    expect(cols(d, 'bank_items').at(-1)).toBe('pfc_backfilled_at')
+    expect(cols(d, 'bank_items').slice(-2)).toEqual(['pfc_backfilled_at', 'pfc_backfill_tried_at'])
     expect((d.prepare(`SELECT sql FROM sqlite_master WHERE name = 'idx_txn_mname'`).get() as { sql: string }).sql).toContain('lower(merchant_name)')
   })
 
@@ -63,7 +63,7 @@ describe('0007 bank_txn_category', () => {
     const base = master(d)
     d.exec(SQL_0007)
     const stmts = SQL_0007.split('\n').filter((l) => /^--   (DROP|ALTER)/.test(l)).map((l) => l.replace(/^--\s+/, ''))
-    expect(stmts).toHaveLength(7)
+    expect(stmts).toHaveLength(8)
     stmts.forEach((s) => d.exec(s))
     expect(master(d)).toEqual(base)
   })

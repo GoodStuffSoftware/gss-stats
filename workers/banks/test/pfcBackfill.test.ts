@@ -5,7 +5,8 @@ import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testi
 import { handleScheduled } from '../src/index'
 import { createPlaidClient } from '../src/plaid'
 import {
-  DONE_SQL, FILL_SQL, PFC_BATCH, PFC_MAX_PAGES, PFC_MAX_QUERIES, PFC_MAX_WRITES, PFC_PAGE_SIZE, PICK_SQL, ROWS_SQL, pfcBackfillTick,
+  DONE_SQL, FILL_SQL, PFC_BATCH, PFC_MAX_PAGES, PFC_MAX_QUERIES, PFC_MAX_WRITES, PFC_PAGE_SIZE, PFC_PICK_LIMIT, PFC_RETRY_MS, PICK_SQL, ROWS_SQL, STAMP_SQL,
+  pfcBackfillTick, pfcDailyRowsRead,
 } from '../src/pfcBackfill'
 import { RECAT_MAX_QUERIES } from '../src/recategorize'
 import { OTHER_TICK_QUERIES } from '../src/sync'
@@ -55,6 +56,8 @@ const run = (sql: string, ...v: unknown[]) => void (db.sqlite.prepare(sql) as an
 const one = <T = Record<string, any>>(sql: string, ...v: unknown[]) => db.get<T>(sql, ...v)
 const stored = (plaidId: string) => one('SELECT pfc_primary, pfc_detailed, pfc_confidence, pfc_version FROM bank_txns WHERE plaid_txn_id = ?', plaidId)
 const NONE = { pfc_primary: null, pfc_detailed: null, pfc_confidence: null, pfc_version: null }
+const triedAt = (item: string) => one<{ d: string | null }>('SELECT pfc_backfill_tried_at AS d FROM bank_items WHERE id = ?', item)!.d
+const later = (ms = PFC_RETRY_MS): void => { now = new Date(now.getTime() + ms) }
 const doneAt = (item: string) => one<{ d: string | null }>('SELECT pfc_backfilled_at AS d FROM bank_items WHERE id = ?', item)!.d
 const count = (table: string) => one<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)!.n
 const reads = (sql: string, since = 0) => db.statements.slice(since).filter((s) => s === sql).length
@@ -223,13 +226,15 @@ describe('failure', () => {
     ['a non-JSON answer', () => new Response('<html>', { status: 502 })],
     ['a malformed answer', () => json({ nothing: true })],
   ]
-  it.each(failures)('%s: nothing is written or marked, the Item stays NULL, and the next tick retries', async (_n, bad) => {
+  it.each(failures)('%s: nothing is written or marked, the Item stays NULL, and it is retried after the backoff', async (_n, bad) => {
     seedRow(BA, 'plaid-a')
     answers.push(bad)
     expect(await tick()).toBe(0)
     expect(doneAt(ITEM)).toBeNull()
     expect(stored('plaid-a')).toEqual(NONE)
     expect(one<{ status: string; last_error: string | null }>('SELECT status, last_error FROM bank_items WHERE id = ?', ITEM)).toEqual({ status: 'active', last_error: null })
+    expect(triedAt(ITEM)).toBe(now.toISOString())
+    later()
     answers.push(getPage([ptxn('plaid-a', GROCERIES)]))
     expect(await tick()).toBe(1)
     expect(doneAt(ITEM)).not.toBeNull()
@@ -251,6 +256,7 @@ describe('failure', () => {
     expect(await tick()).toBe(1)
     expect(doneAt(ITEM)).toBeNull()
     expect(doneAt(ITEM2)).not.toBeNull()
+    later() // the failed Item is in its backoff until then
     answers.push(getPage([ptxn('plaid-a', GROCERIES)]))
     expect(await tick()).toBe(1)
     expect(doneAt(ITEM)).not.toBeNull()
@@ -272,12 +278,112 @@ describe('failure', () => {
     seedRow(BA, 'plaid-a')
     answers.push(failures[0][1])
     await tick()
+    later()
     answers.push(getPage([ptxn('plaid-a', GROCERIES)]))
     await tick()
     const lines = (console.log as any).mock.calls.map((c: unknown[]) => String(c[0])).join('\n')
     expect(lines).toContain('pfc_backfill_failed')
     expect(lines).toContain('ITEM_LOGIN_REQUIRED')
     for (const bad of ['plaid-a', ACCESS, 'secret detail', 'Zebra', OWNER, 'client-id', 'secret-value']) expect(lines).not.toContain(bad)
+  })
+})
+
+describe('backoff and paging shifts', () => {
+  it('a failed Item is stamped and not read again on the next tick; after PFC_RETRY_MS it is tried once more', async () => {
+    seedRow(BA, 'plaid-a')
+    answers.push(() => json({ error_type: 'API_ERROR', error_code: 'INTERNAL_SERVER_ERROR' }, 500))
+    await tick()
+    expect(triedAt(ITEM)).toBe(now.toISOString())
+    later(10 * 60_000) // the next cron tick
+    const before = db.statements.length
+    const budget = { used: 0 }
+    expect(await tick(budget)).toBe(0)
+    expect(db.statements.slice(before)).toEqual([PICK_SQL]) // one cheap read, no rows read, no Plaid call
+    expect(budget.used).toBe(1)
+    expect(plaidCalls).toHaveLength(1)
+    later(PFC_RETRY_MS - 10 * 60_000)
+    answers.push(getPage([ptxn('plaid-a', GROCERIES)]))
+    expect(await tick()).toBe(1)
+    expect(plaidCalls).toHaveLength(2)
+  })
+
+  it('a failed Item is stamped (once) and the next Item is backfilled on the same tick; only the failed one is in backoff', async () => {
+    await seedItem(ITEM2, BA2)
+    seedRow(BA, 'plaid-a')
+    seedRow(BA2, 'plaid-b')
+    answers.push(() => json({ error_type: 'API_ERROR', error_code: 'INTERNAL_SERVER_ERROR' }, 500), getPage([ptxn('plaid-b', DINING)]))
+    expect(await tick()).toBe(1)
+    expect(triedAt(ITEM)).not.toBeNull()
+    expect(triedAt(ITEM2)).toBeNull()
+    expect(db.statements.filter((x) => x === STAMP_SQL)).toHaveLength(1)
+  })
+
+  it('a run that reads every page and fills nothing without finishing is stamped; one that wrote rows and hit a cap is not', async () => {
+    seedRow(BA, 'plaid-0')
+    const filler = (p: number) => Array.from({ length: PFC_PAGE_SIZE }, (_, i) => ptxn(`other-${p}-${i}`))
+    for (let p = 0; p < PFC_MAX_PAGES; p++) answers.push(getPage(filler(p), 1_000_000))
+    expect(await tick()).toBe(0)
+    expect(doneAt(ITEM)).toBeNull()
+    expect(triedAt(ITEM)).toBe(now.toISOString())
+  })
+
+  it('a total that changes between pages (a transaction came or went mid-paging) keeps what was read, does NOT mark the Item done, and the retry reads only the rows still without a category', async () => {
+    const ids = Array.from({ length: 600 }, (_, i) => `plaid-${i}`)
+    for (const id of ids) seedRow(BA, id)
+    const mk = (from: number, to: number) => ids.slice(from, to).map((id) => ptxn(id, GROCERIES))
+    // page 2 reports one transaction fewer than page 1 did: every row after it shifted up, plaid-599 was never seen
+    answers.push(getPage(mk(0, 500), 600), getPage(mk(500, 599), 599))
+    expect(await tick()).toBe(599)
+    expect(plaidCalls.map((c) => c.options.offset)).toEqual([0, 500])
+    expect(doneAt(ITEM)).toBeNull()
+    expect(triedAt(ITEM)).toBe(now.toISOString())
+    expect(stored('plaid-599')).toEqual(NONE)
+    // within the backoff: nothing; after it: only the one row left is read, and now the paging is stable
+    expect(await tick()).toBe(0)
+    expect(plaidCalls).toHaveLength(2)
+    later()
+    answers.push(getPage([ptxn('plaid-599', DINING)], 1))
+    expect(await tick()).toBe(1)
+    expect(plaidCalls).toHaveLength(3)
+    expect(doneAt(ITEM)).not.toBeNull()
+  })
+
+  it('a steady total is marked done as before (the check only fires on a change)', async () => {
+    for (let i = 0; i < 600; i++) seedRow(BA, `plaid-${i}`)
+    const all = Array.from({ length: 600 }, (_, i) => ptxn(`plaid-${i}`, GROCERIES))
+    answers.push(getPage(all.slice(0, 500), 600), getPage(all.slice(500), 600))
+    expect(await tick()).toBe(600)
+    expect(doneAt(ITEM)).not.toBeNull()
+    expect(triedAt(ITEM)).toBeNull()
+  })
+
+  it('bound: an Item that stays active and fails on every try reads under 1% of the 5,000,000 daily rows (50,000), over a whole day of 10-minute ticks', async () => {
+    const N = 2000
+    for (let i = 0; i < N; i++) seedRow(BA, `plaid-${i}`)
+    const attempts = Math.ceil(86_400_000 / PFC_RETRY_MS)
+    expect(attempts).toBe(4)
+    expect(attempts * (2 * N + 20)).toBe(pfcDailyRowsRead(N))
+    expect(pfcDailyRowsRead(N)).toBe(16_080)
+    expect(pfcDailyRowsRead(N)).toBeLessThan(50_000)
+    expect(pfcDailyRowsRead(N) * PFC_PICK_LIMIT).toBeLessThan(50_000) // even three such Items
+    for (let i = 0; i < 144; i++) answers.push(() => json({ error_type: 'API_ERROR', error_code: 'INTERNAL_SERVER_ERROR' }, 500))
+    const before = db.statements.length
+    for (let t = 0; t < 144; t++) { await tick(); later(10 * 60_000) }
+    expect(reads(ROWS_SQL, before)).toBe(attempts) // the only statement that reads the Item's rows
+    expect(plaidCalls).toHaveLength(attempts)
+    expect(reads(PICK_SQL, before)).toBe(144)
+  })
+
+  it('the backfill stops starting Items once the tick has no room left, also between Items of one tick', async () => {
+    await seedItem(ITEM2, BA2)
+    seedRow(BA, 'plaid-a')
+    seedRow(BA2, 'plaid-b')
+    // room for one Item only (the gate is 1000 minus the reserve for the pass, reconnect check and liabilities)
+    const budget = { used: 1000 - OTHER_TICK_QUERIES - PFC_MAX_QUERIES - 2 }
+    answers.push(() => json({ error_type: 'API_ERROR', error_code: 'INTERNAL_SERVER_ERROR' }, 500))
+    expect(await tick(budget)).toBe(0)
+    expect(plaidCalls).toHaveLength(1) // the second Item was not started
+    expect(doneAt(ITEM2)).toBeNull()
   })
 })
 
