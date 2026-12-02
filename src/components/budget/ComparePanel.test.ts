@@ -127,8 +127,8 @@ describe('ComparePanel', () => {
     expect(w.get('[data-testid=compare-s2-text]').text()).toBe('Withdrawing $2,000.00: about $400.00 federal tax, about $100.00 state tax, about $200.00 penalty; about $1,300.00 in hand.')
     // 3: 2000 x 1.1^5 = 3221.02; x 0.8 = 2576.82.
     expect(w.get('[data-testid=compare-s3-text]').text()).toBe('Left in Brokerage A, $2,000.00 would grow to about $3,221.02 in 5 years at 10% (about $2,576.82 after 20% tax later).')
-    // 4: $1,300 covers the whole $1,000, so $0 interest remains: a difference of $58.98.
-    expect(w.get('[data-testid=compare-s4-text]').text()).toBe('Putting about $1,300.00 toward the ticked debts leaves about $0.00 in interest over 5 years, a difference of about $58.98 from $58.98.')
+    // 4: $1,300 in hand but only the $1,000 debt takes any: $1,000 goes to it, $300 stays in hand; $0 interest remains: a difference of $58.98.
+    expect(w.get('[data-testid=compare-s4-text]').text().replace(/\s+/g, ' ')).toBe('Putting about $1,000.00 toward the ticked debts (about $300.00 of the cash in hand stays in hand) leaves about $0.00 in interest over 5 years, a difference of about $58.98 from $58.98.')
     expect(w.find('[data-testid=compare-chart]').exists()).toBe(true)
     expect(w.findAll('[data-testid=compare-table-row]').map((r) => r.get('th').text())).toEqual(['1', '5'])
     expect(w.get('[data-testid=compare-crossing]').text()).toContain('do not cross')
@@ -151,13 +151,22 @@ describe('ComparePanel', () => {
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     await fill(w, FULL)
     await type(w, 'compare-years', '1')
-    expect(w.get('[data-testid=compare-s1]').text()).toContain('Over the next 1 years')
+    expect(w.get('[data-testid=compare-s1]').text()).toContain('Over the next 1 year,')
     expect(w.findAll('[data-testid=compare-table-row]')).toHaveLength(1)
     await type(w, 'compare-years', '30')
     expect(w.findAll('[data-testid=compare-table-row]').map((r) => r.get('th').text())).toEqual(['1', '5', '10', '30'])
     await type(w, 'compare-years', '31')
     expect(w.get('[data-testid=compare-error]').text()).toContain('1 to 30')
     expect(w.find('[data-testid=compare-s1]').exists()).toBe(false)
+  })
+
+  it('an amount of 0 shows a prompt, not a crossing or a break-even', async () => {
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, { ...FULL, 'compare-withdraw': '0' })
+    expect(w.get('[data-testid=compare-zero]').text()).toContain('above $0')
+    expect(w.find('[data-testid=compare-crossing]').exists()).toBe(false)
+    expect(w.find('[data-testid=compare-breakeven]').exists()).toBe(false)
   })
 
   it('the amount defaults to what covers the ticked debts after tax and penalty', async () => {

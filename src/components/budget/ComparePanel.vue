@@ -11,6 +11,7 @@
 // editable, and empty = "the balance stays the same".
 import { computed, ref, watch } from 'vue'
 import { formatCents, parseMoney } from '../../lib/budget/money'
+import { PALETTE } from '../../lib/charts'
 import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
 import type { BalanceSeries } from '../../lib/budget/balanceChart'
@@ -55,7 +56,7 @@ const isRetirement = (a: AssetRow | null) => a !== null && a.taxType === 'retire
 watch(() => props.assetKey, () => {
   withdrawText.value = ''
   if (!penaltyTyped.value) penaltyText.value = isRetirement(asset.value) ? DEFAULT_PENALTY : '0'
-  taxLaterText.value = asset.value && asset.value.assetType !== 'retirement' ? '0' : ''
+  taxLaterText.value = asset.value && !isRetirement(asset.value) ? '0' : ''
 }, { immediate: true })
 // A reload can drop a debt: untick what is gone or no longer has a rate.
 watch(() => props.debts, (rows) => { ticked.value = ticked.value.filter((id) => rows.some((d) => d.accountId === id && canTick(d))) })
@@ -142,6 +143,9 @@ const result = computed(() => {
   return runWhatIf(m)
 })
 
+/** What actually goes to the ticked debts from the cash in hand: capped at their total; any rest stays in hand. */
+const toDebtsCents = computed(() => (result.value ? Math.min(result.value.breakdown.inHandCents, debtTotal.value) : 0))
+const leftInHandCents = computed(() => (result.value ? result.value.breakdown.inHandCents - toDebtsCents.value : 0))
 const hasDebts = computed(() => tickedDebts.value.length > 0)
 const waitWithdraw = computed(() => (withdraw.value === null ? ['amount to withdraw'] : []))
 const waitTax = computed(() => missing([['federal rate', federal.value], ['state rate', state.value], ['penalty', penalty.value]]))
@@ -150,6 +154,7 @@ const w3 = computed(() => [...waitWithdraw.value, ...missing([['expected return'
 const w3b = computed(() => missing([['tax rate later', taxLater.value]]))
 const wChart = computed(() => [...waitWithdraw.value, ...waitTax.value, ...missing([['expected return', returnPct.value], ['tax rate later', taxLater.value]])])
 
+const yearsWord = computed(() => `${years.value} ${years.value === 1 ? 'year' : 'years'}`)
 const money = (c: number) => formatAmount(c)
 const num = (n: number) => String(Number(n.toFixed(4)))
 
@@ -158,18 +163,20 @@ const interestLines = computed(() => {
   if (!r) return []
   return tickedDebts.value.map((d, k) => ({
     id: d.accountId,
-    text: `Over the next ${years.value} years, ${debtName(d)} costs about ${money(r.keepInterestCents[k])} in interest.`,
+    text: `Over the next ${yearsWord.value}, ${debtName(d)} costs about ${money(r.keepInterestCents[k])} in interest.`,
     zero: r.keepZeroMonth[k],
     growing: r.growing[k],
     stays: payment(d) === null,
   }))
 })
 
+// Two neutral, distinct palette colors (not the brand amber): neither line reads as the favoured one.
+const PATH_COLORS = [PALETTE[1], PALETTE[5]]
 const series = computed<BalanceSeries[]>(() => {
   const r = result.value
   if (!r) return []
   const pts = (v: number[]) => v.map((cents, y) => ({ day: `${2000 + y}-01-01`, cents }))
-  return [{ label: 'Keep both', points: pts(r.keepByYear) }, { label: 'Use the asset', points: pts(r.useByYear) }]
+  return [{ label: 'Keep both', points: pts(r.keepByYear), color: PATH_COLORS[0] }, { label: 'Use the asset', points: pts(r.useByYear), color: PATH_COLORS[1] }]
 })
 const dayLabel = (d: string) => `Year ${Number(d.slice(0, 4)) - 2000}`
 
@@ -269,7 +276,7 @@ defineExpose({ root })
         <section class="cp-block" data-testid="compare-s3">
           <p v-if="w3.length" class="cp-wait" data-testid="compare-s3-wait">{{ waitText(w3) }}</p>
           <p v-else-if="result && withdraw !== null" class="cp-line" data-testid="compare-s3-text">
-            Left in {{ assetName(asset) }}, {{ money(withdraw) }} would grow to about {{ money(result.grownCents) }} in {{ years }} years at {{ num(returnPct ?? 0) }}%<template v-if="!w3b.length">
+            Left in {{ assetName(asset) }}, {{ money(withdraw) }} would grow to about {{ money(result.grownCents) }} in {{ yearsWord }} at {{ num(returnPct ?? 0) }}%<template v-if="!w3b.length">
               (about {{ money(result.grownAfterTaxCents) }} after {{ num(taxLater ?? 0) }}% tax later)</template>.
             <span v-if="w3b.length" class="cp-wait" data-testid="compare-s3b-wait">{{ waitText(w3b) }}</span>
           </p>
@@ -278,7 +285,7 @@ defineExpose({ root })
         <section v-if="hasDebts" class="cp-block" data-testid="compare-s4">
           <p v-if="[...waitWithdraw, ...waitTax].length" class="cp-wait" data-testid="compare-s4-wait">{{ waitText([...waitWithdraw, ...waitTax]) }}</p>
           <p v-else-if="result" class="cp-line" data-testid="compare-s4-text">
-            Putting about {{ money(result.breakdown.inHandCents) }} toward the ticked debts leaves about {{ money(result.useInterestTotalCents) }} in interest over {{ years }} years,
+            Putting about {{ money(toDebtsCents) }} toward the ticked debts<template v-if="leftInHandCents > 0"> (about {{ money(leftInHandCents) }} of the cash in hand stays in hand)</template> leaves about {{ money(result.useInterestTotalCents) }} in interest over {{ yearsWord }},
             a difference of about {{ money(result.keepInterestTotalCents - result.useInterestTotalCents) }} from {{ money(result.keepInterestTotalCents) }}.
           </p>
         </section>
@@ -286,6 +293,7 @@ defineExpose({ root })
         <section v-if="hasDebts" class="cp-block" data-testid="compare-projection">
           <h4 class="cp-h4">Two paths over {{ years }} {{ years === 1 ? 'year' : 'years' }}</h4>
           <p v-if="wChart.length" class="cp-wait" data-testid="compare-chart-wait">{{ waitText(wChart) }}</p>
+          <p v-else-if="withdraw === 0" class="cp-wait" data-testid="compare-zero">Type an amount above $0 to compare the two paths.</p>
           <template v-else-if="result">
             <p class="cp-sub">Value of each path: the asset after tax later, plus savings, minus what is still owed.</p>
             <div class="cp-chart" data-testid="compare-chart">

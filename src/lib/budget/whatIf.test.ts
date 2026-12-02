@@ -133,20 +133,26 @@ describe('the crossing year', () => {
 })
 
 describe('break-even return', () => {
-  // W = B = $1,000, no tax, debt $1,000 at 12% with the payment empty ($10.00 a month on both paths), Y = 1.
-  // Keep: asset 1000(1+r), debt stays 1000, savings 0 -> value 1000 r.
-  // Use: asset 0, debt 0, savings = 10 x sum of (1+i)^j, j = 0..11 = 10 r / i, with i = (1+r)^(1/12) - 1.
-  // Equal when 10 / i = 1000, so i = 0.01 and r = 1.01^12 - 1 = 12.6825...%, shown as 12.7.
+  // Asset $1,000 at B = W, no tax, a $1,000 debt at 12% with the payment empty (interest only), Y = 1.
+  // Keep: asset 1000(1+r) minus the debt that stays at 1000 -> value 1000 r. Use: the cash clears the debt, nothing is left in the
+  // asset, and an empty payment on a $0 debt pays nothing -> value 0. Equal only at r = 0.
   const inside = base({ assetBalanceCents: 100_000, withdrawCents: 100_000, federalPct: 0, statePct: 0, penaltyPct: 0, debts: [card({ paymentCents: null })] })
   it('inside the range: found by bisection', () => {
-    expect(breakEvenReturnPct(inside)).toBe(12.7)
-    expect(runWhatIf(inside).breakEvenPct).toBe(12.7)
+    expect(Math.abs(breakEvenReturnPct(inside)!)).toBe(0)
+    expect(Math.abs(runWhatIf(inside).breakEvenPct!)).toBe(0)
   })
-  it('the values match the hand formulas at 10% (Use ahead by 10r/i - 1000r)', () => {
+  it('the values match the hand formulas at 10% (Keep 1000 r, Use 0)', () => {
     const r = runWhatIf({ ...inside, returnPct: 10 })
-    const i = Math.pow(1.1, 1 / 12) - 1
     expect(r.table[0].keepCents).toBe(Math.round(1000 * 0.1 * 100))
-    expect(r.table[0].useCents).toBe(Math.round(((10 * 0.1) / i) * 100))
+    expect(r.table[0].useCents).toBe(0)
+  })
+  it('an amount of 0, or no debt, gives no break-even and no crossing (the paths are equal at every return)', () => {
+    const zero = runWhatIf(base({ withdrawCents: 0 }))
+    expect(zero.breakEvenPct).toBeNull()
+    expect(zero.crossing).toBeNull()
+    const none = runWhatIf(base({ debts: [] }))
+    expect(none.breakEvenPct).toBeNull()
+    expect(none.crossing).toBeNull()
   })
   it('outside the range: none (the 10% penalty case never ends equal between -20% and +30%)', () => {
     expect(breakEvenReturnPct(base())).toBeNull()
@@ -187,17 +193,13 @@ describe('guards', () => {
 describe('two debts, both payments empty, in the order given (the sentence 4 check)', () => {
   // Auto loan $12,000 at 6.49% and card $6,000 at 23.99%, both "balance stays the same", Y = 5.
   // Asset $12,000, W = $10,000, 22% + 5% + 10%, N = $6,300; return 7%, tax later 15%. Auto loan first (Balance order).
-  // An empty payment is the first month's interest, FIXED for the run: auto 12,000 x 0.0649 / 12 = $64.90, card 6,000 x 0.2399 / 12 = $119.95.
-  // Sentence 1: the auto loan stays at $12,000, so 64.90 x 60 = $3,894.00; the card 119.95 x 60 = $7,197.00; together $11,091.00.
-  // Sentence 4: N pays the auto loan to $5,700, but the $64.90 payment stays. With r = 0.0649/12 the balance after n months is
-  //   12,000 - 6,300 x (1 + r)^n, so after 60 months (1 + r)^60 = 1.382131 and it is 12,000 - 8,707.42 = $3,292.58.
-  //   Auto interest = payments - principal repaid = 3,894.00 - (5,700 - 3,292.58) = $1,486.58. The card is untouched: $7,197.00.
-  //   Total $8,683.58. A hand count that holds the auto balance at $5,700 (9,046.65) misses that the fixed $64.90 payment
-  //   exceeds the interest on the smaller balance, so the balance falls. Card first (3,796.65 by the same shortcut) is likewise lower in the code,
-  //   because the card clears and the auto loan, at $11,700, also pays down a little: its interest is under $3,894.00 - $97.35.
-  // Years table at year 5, with 1.07^5 = 1.402552 and (1 - 0.15) x 1.402552 = 1.192169:
+  // An empty payment is each month's interest on that path's own current balance, so every balance stays level.
+  // Sentence 1: the auto loan stays at $12,000, so 12,000 x 0.0649 x 5 = $3,894.00; the card 6,000 x 0.2399 x 5 = $7,197.00; together $11,091.00.
+  // Sentence 4: N pays the auto loan to $5,700 and it stays there: 5,700 x 0.0649 x 5 = $1,849.65. The card is untouched: $7,197.00.
+  //   Total $9,046.65.
+  // Years table at year 5, with 1.07^5 x (1 - 0.15) = 1.192169:
   //   Keep both: 12,000 x 1.192169 - 18,000 = 14,306.03 - 18,000 = -$3,693.97
-  //   Use the asset: 2,000 x 1.192169 - (3,292.58 + 6,000) = 2,384.34 - 9,292.58 = -$6,908.24
+  //   Use the asset: 2,000 x 1.192169 - (5,700 + 6,000) = 2,384.34 - 11,700 = -$9,315.66
   const auto = card({ label: 'Auto loan', balanceCents: 1_200_000, aprBp: 649, paymentCents: null })
   const cc = card({ label: 'Card', balanceCents: 600_000, aprBp: 2399, paymentCents: null })
   const mk = (debts: DebtInput[]) => base({ assetBalanceCents: 1_200_000, withdrawCents: 1_000_000, federalPct: 22, statePct: 5, penaltyPct: 10, returnPct: 7, taxLaterPct: 15, years: 5, debts })
@@ -206,22 +208,48 @@ describe('two debts, both payments empty, in the order given (the sentence 4 che
     expect(r.keepInterestCents).toEqual([389_400, 719_700])
     expect(r.keepInterestTotalCents).toBe(1_109_100)
   })
-  it('sentence 4: $6,300 in hand, auto loan paid first, leaves $8,683.58 in interest', () => {
+  it('sentence 4: $6,300 in hand, auto loan paid first, leaves $9,046.65 in interest', () => {
     const r = runWhatIf(mk([auto, cc]))
     expect(r.breakdown.inHandCents).toBe(630_000)
-    expect(r.useInterestCents[1]).toBe(719_700)
-    expect(Math.abs(r.useInterestCents[0] - 148_658)).toBeLessThanOrEqual(1)
-    expect(Math.abs(r.useInterestTotalCents - 868_358)).toBeLessThanOrEqual(1)
+    expect(r.useInterestCents).toEqual([184_965, 719_700])
+    expect(r.useInterestTotalCents).toBe(904_665)
   })
-  it('years table at year 5: Keep both -$3,693.97, Use the asset -$6,908.24', () => {
+  it('years table at year 5: Keep both -$3,693.97, Use the asset -$9,315.66', () => {
     const row = runWhatIf(mk([auto, cc])).table.find((t) => t.year === 5)!
     expect(Math.abs(row.keepCents - -369_397)).toBeLessThanOrEqual(1)
-    expect(Math.abs(row.useCents - -690_824)).toBeLessThanOrEqual(1)
+    expect(Math.abs(row.useCents - -931_566)).toBeLessThanOrEqual(1)
   })
-  it('the order is the payoff order: the card first clears the card, and the auto loan costs under $3,796.65', () => {
+  it('the order is the payoff order: the card first clears the card, and the auto loan keeps $11,700 level', () => {
     const r = runWhatIf(mk([cc, auto]))
     expect(r.useInterestCents[0]).toBe(0)
-    expect(r.useInterestCents[1]).toBeLessThan(379_665)
-    expect(r.useInterestTotalCents).toBeLessThan(379_665 + 1)
+    expect(r.useInterestCents[1]).toBe(379_665) // 11,700 x 0.0649 x 5
+  })
+})
+
+describe('an empty payment is true on both paths', () => {
+  it('a $10,000 debt at 24% with $5,000 in hand: both balances stay level, no payoff month', () => {
+    const r = runWhatIf(base({ assetBalanceCents: 2_000_000, withdrawCents: 500_000, federalPct: 0, statePct: 0, penaltyPct: 0, years: 5,
+      debts: [card({ balanceCents: 1_000_000, aprBp: 2400, paymentCents: null })] }))
+    expect(r.keepInterestCents).toEqual([1_200_000]) // 10,000 x 0.24 x 5
+    expect(r.useInterestCents).toEqual([600_000]) // 5,000 x 0.24 x 5
+    expect(r.keepZeroMonth).toEqual([null])
+  })
+})
+
+describe('a false crossing at month 1', () => {
+  it('tax later equal to tax now leaves a sub-cent start gap: no crossing is reported', () => {
+    // W = $12,500.02 at 15% + 5%, tax later 20%, so the month-0 gap is +0.4 cents (rounding only). The lines then part (Use ends lower).
+    const r = runWhatIf({ assetBalanceCents: 5_000_000, withdrawCents: 1_250_002, federalPct: 15, statePct: 5, penaltyPct: 0, returnPct: 7, taxLaterPct: 20, years: 1,
+      debts: [{ label: 'Card', balanceCents: 1_000_001, aprBp: 0, paymentCents: 20_000 }] })
+    expect(r.table[0].useCents).toBeLessThan(r.table[0].keepCents)
+    expect(r.crossing).toBeNull()
+  })
+})
+
+describe('the default amount', () => {
+  it('leaves nothing unpaid after the three parts are rounded separately', () => {
+    // $1,000.08 owed at 22 / 4.95 / 10: a plain ceil gave $1,586.17, which left 1 cent owed.
+    const w = defaultWithdrawCents(100_008, 10_000_000, 22, 4.95, 10)!
+    expect(withdrawalBreakdown(w, 22, 4.95, 10).inHandCents).toBeGreaterThanOrEqual(100_008)
   })
 })

@@ -7,8 +7,9 @@
 // Each month a debt adds balance x APR/12 interest and takes min(its payment, balance + interest). Whatever a payment
 // does not use (a debt that has reached $0, or the last part-month) goes into savings S, which grows at i. Both paths
 // spend the same payments every month, so they are compared like for like.
-// An empty payment (null) means "the balance stays the same": the payment is the debt's first month of interest, the
-// same fixed amount on both paths.
+// An empty payment (null) means "the balance stays the same": each month the debt pays exactly that month's interest on
+// its own current balance, so its balance stays level on both paths (a debt the cash has partly cleared pays interest on
+// what is left; a debt at $0 pays nothing).
 // Shown value of a path at a month: asset x (1 - tax later) + S - the debts still owed.
 // Internal steps stay in unrounded cents; every figure that leaves this file is rounded to a whole cent.
 // No tax on S's growth, a fixed APR and return, monthly compounding, no new borrowing.
@@ -76,7 +77,10 @@ export function withdrawalBreakdown(withdrawCents: number, federalPct: number, s
 export function defaultWithdrawCents(debtTotalCents: number, assetBalanceCents: number, federalPct: number, statePct: number, penaltyPct: number): number | null {
   const keep = 1 - (federalPct + statePct + penaltyPct) / 100
   if (keep <= 0) return null
-  return Math.min(assetBalanceCents, Math.ceil(debtTotalCents / keep - 1e-9))
+  let w = Math.ceil(debtTotalCents / keep - 1e-9)
+  // The three parts are rounded separately, so the first guess can leave a cent unpaid: add a cent until it is covered.
+  for (let n = 0; n < 5 && w < assetBalanceCents && withdrawalBreakdown(w, federalPct, statePct, penaltyPct).inHandCents < debtTotalCents; n++) w++
+  return Math.min(assetBalanceCents, w)
 }
 
 export interface PathResult {
@@ -98,7 +102,7 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
   const later = 1 - inp.taxLaterPct / 100
   let asset = useAsset ? inp.assetBalanceCents - inp.withdrawCents : inp.assetBalanceCents
   let cash = useAsset ? inHandCents : 0
-  const pay = inp.debts.map((d) => d.paymentCents ?? d.balanceCents * monthlyRate(d.aprBp))
+  const pay = inp.debts.map((d) => d.paymentCents)
   const bal = inp.debts.map((d) => {
     const used = Math.min(cash, d.balanceCents)
     cash -= used
@@ -107,20 +111,22 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
   let s = cash
   const interest = inp.debts.map(() => 0)
   const zeroMonth: Array<number | null> = bal.map((b) => (b <= 0 ? 0 : null))
-  const growing = inp.debts.map((d, k) => pay[k] < d.balanceCents * monthlyRate(d.aprBp) - 1e-9)
+  const growing = inp.debts.map((d, k) => pay[k] !== null && (pay[k] as number) < d.balanceCents * monthlyRate(d.aprBp) - 1e-9)
   const owed = () => bal.reduce((a, b) => a + b, 0)
   const value = [asset * later + s - owed()]
   for (let m = 1; m <= months; m++) {
     asset *= 1 + i
     s *= 1 + i
     for (let k = 0; k < bal.length; k++) {
-      if (bal[k] <= 0) { s += pay[k]; continue }
+      const fixed = pay[k]
+      if (bal[k] <= 0) { if (fixed !== null) s += fixed; continue }
       const add = bal[k] * monthlyRate(inp.debts[k].aprBp)
       interest[k] += add
+      if (fixed === null) continue // interest only: the balance stays level
       const owe = bal[k] + add
-      const paid = Math.min(pay[k], owe)
+      const paid = Math.min(fixed, owe)
       bal[k] = owe - paid
-      s += pay[k] - paid
+      s += fixed - paid
       if (bal[k] <= 0 && zeroMonth[k] === null) zeroMonth[k] = m
     }
     value.push(asset * later + s - owed())
@@ -142,6 +148,7 @@ export function breakEvenReturnPct(inp: CompareInput): number | null {
   let hi = RETURN_MAX
   const fLo = endGap(inp, lo)
   const fHi = endGap(inp, hi)
+  if (inp.withdrawCents === 0 || inp.debts.length === 0) return null // nothing to compare: the paths are equal at every return
   if (Math.abs(fLo) < 0.5) return lo
   if (Math.abs(fHi) < 0.5) return hi
   if (Math.sign(fLo) === Math.sign(fHi)) return null
@@ -192,8 +199,9 @@ export function runWhatIf(inp: CompareInput): WhatIfResult {
   const at = (p: PathResult, y: number) => Math.round(p.value[y * 12])
   const years = [...new Set([1, 5, 10, inp.years].filter((y) => y <= inp.years))].sort((a, b) => a - b)
   let crossing: WhatIfResult['crossing'] = null
-  let prev = Math.sign(use.value[0] - keep.value[0])
-  for (let m = 1; m < keep.value.length && !crossing; m++) {
+  let prev = Math.sign(Math.round(use.value[0] - keep.value[0]))
+  const comparable = inp.withdrawCents > 0 && inp.debts.length > 0
+  for (let m = 1; comparable && m < keep.value.length && !crossing; m++) {
     const d = Math.sign(Math.round(use.value[m] - keep.value[m]))
     if (d === 0) { if (prev !== 0) crossing = { month: m, year: Math.ceil(m / 12) }; continue }
     if (prev !== 0 && d !== prev) crossing = { month: m, year: Math.ceil(m / 12) }
