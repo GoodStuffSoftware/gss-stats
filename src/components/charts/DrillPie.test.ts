@@ -466,6 +466,101 @@ describe('DrillPie deliberate picking', () => {
   })
 })
 
+// singleTap: a touch or pen tap picks at once, like a mouse click; without it a tap stays a tooltip (deliberate).
+describe('DrillPie singleTap picking', () => {
+  const CanvasStub = defineComponent({ name: 'BaseChart', props: { config: { type: Object, required: true }, drillOpen: Boolean }, emits: ['point'], template: '<canvas />' })
+  const mountTap = (props: Record<string, unknown> = {}) => {
+    const w = mount(DrillPie, { props: { slices: SLICES, dark: false, singleTap: true, ...props }, global: { stubs: { BaseChart: CanvasStub } }, attachTo: document.body })
+    mounted.push(w)
+    return w
+  }
+  const fire = (w: VueWrapper, type: string, x = 50, extra: Record<string, unknown> = {}) => {
+    const e = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId: 1, pointerType: 'touch', button: 0, clientX: x, clientY: 50 }, extra)
+    w.get('canvas').element.dispatchEvent(e)
+    return e
+  }
+  /** A whole touch tap: down, up, then the click the browser adds. */
+  const tap = (w: VueWrapper, x = 50) => {
+    fire(w, 'pointerdown', x)
+    vi.advanceTimersByTime(60)
+    fire(w, 'pointerup', x)
+    fire(w, 'click', x)
+  }
+  beforeEach(() => {
+    setReducedMotion(false)
+    vi.useFakeTimers()
+    vi.spyOn(Chart, 'getChart').mockReturnValue({
+      getElementsAtEventForMode: (e: { clientX: number }) => [{ index: e.clientX < 100 ? 0 : 1, datasetIndex: 0 }],
+    } as never)
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('one touch tap picks the slice under the finger, once', () => {
+    const w = mountTap()
+    tap(w, 150)
+    expect(w.emitted('select')).toEqual([['b']])
+    vi.advanceTimersByTime(1000) // no hold or late event picks it again
+    expect(w.emitted('select')).toEqual([['b']])
+  })
+
+  it('a pen tap picks too, and the chart long-press does not pick a second time', () => {
+    const w = mountTap()
+    fire(w, 'pointerdown', 50, { pointerType: 'pen' })
+    fire(w, 'pointerup', 50, { pointerType: 'pen' })
+    fire(w, 'click', 50, { pointerType: 'pen' })
+    w.findComponent(CanvasStub).vm.$emit('point', { index: 1, datasetIndex: 0, x: 0, y: 0 })
+    expect(w.emitted('select')).toEqual([['a']])
+  })
+
+  it('a double-tap does not pick twice (one level only), nor does the dblclick that follows', () => {
+    const w = mountTap()
+    tap(w, 50)
+    vi.advanceTimersByTime(100)
+    tap(w, 50)
+    fire(w, 'dblclick', 50)
+    expect(w.emitted('select')).toEqual([['a']])
+  })
+
+  it('a finger that drags (a scroll) picks nothing, and a tap on empty space picks nothing', () => {
+    const w = mountTap()
+    fire(w, 'pointerdown', 50)
+    fire(w, 'pointermove', 90)
+    fire(w, 'pointerup', 90)
+    expect(w.emitted('select')).toBeUndefined()
+    vi.mocked(Chart.getChart).mockReturnValue({ getElementsAtEventForMode: () => [] } as never)
+    tap(w, 300)
+    expect(w.emitted('select')).toBeUndefined()
+  })
+
+  it('a mouse click still picks once', () => {
+    const w = mountTap()
+    fire(w, 'pointerdown', 150, { pointerType: 'mouse' })
+    fire(w, 'pointerup', 150, { pointerType: 'mouse' })
+    fire(w, 'click', 150, { pointerType: 'mouse' })
+    expect(w.emitted('select')).toEqual([['b']])
+  })
+
+  it('the folded bucket opens its member list on one tap when expandFold is on', async () => {
+    const members = [{ key: 'm1', label: 'M1', value: 500, color: '#111111' }, { key: 'm2', label: 'M2', value: 500, color: '#222222' }]
+    const w = mountTap({ expandFold: true, slices: [SLICES[0], { key: '__b__', label: '2 smaller', value: 1000, color: '#C9C3B8', members }] })
+    tap(w, 150)
+    await w.vm.$nextTick()
+    expect(w.find('[data-testid="pie-members-__b__"]').exists()).toBe(true)
+  })
+
+  it('the hint on a touch screen says tap; without singleTap a touch screen still says press and hold', () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(((q: string) => ({ matches: false, media: q, addEventListener: () => {}, removeEventListener: () => {} })) as never)
+    expect(mountTap({ deliberate: true }).get('[data-testid="pie-hint"]').text()).toBe('Tap a slice to open it')
+    expect(mountTap({ deliberate: true, singleTap: false }).get('[data-testid="pie-hint"]').text()).toBe('Press and hold a slice to open it')
+  })
+
+  it('without singleTap a deliberate pie keeps its tap: tooltip only', () => {
+    const w = mountTap({ deliberate: true, singleTap: false })
+    tap(w, 50)
+    expect(w.emitted('select')).toBeUndefined()
+  })
+})
+
 describe('DrillPie is generic (ADR 0005: no one-off widgets)', () => {
   it('its source has no knowledge of what the slices are', () => {
     expect(source).not.toMatch(/budget|categor|merchant|transaction|cents|account|debt|spend/i)

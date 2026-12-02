@@ -54,6 +54,12 @@ describe('extractReceipt', () => {
     expect(body.max_tokens).toBe(800)
     expect(body.model).toBe('test-model')
     expect(body.system).toContain('untrusted data')
+    expect(body.system).toMatch(/never the\s+payment service/)
+    expect(body.system).toMatch(/business that was paid, never the payment service/)
+    expect(body.system).toMatch(/business behind the payment, and the service goes in\s+payment_via/)
+    expect(body.system).toMatch(/individual person, merchant is null: never a person's name/)
+    expect(body.system).toMatch(/marketplace such as Amazon, merchant is the marketplace \(Amazon\), not a third-party seller/)
+    expect(body.system).toContain('Never copy addresses, phone numbers, full names or account numbers')
     expect(body.system).toContain('groceries, dining, shopping, other')
     const user = body.messages[0].content as string
     expect(user.startsWith('<email>\n')).toBe(true)
@@ -124,6 +130,11 @@ describe('extractReceipt', () => {
       const r = await extractReceipt(INPUT, ENV, mockFetch(new Response(body, { status })))
       expect(r, String(status)).toEqual({ ok: false, code, reason })
     }
+  })
+
+  it('maps a timeout that fires while the body downloads to stop_run, not extract_invalid', async () => {
+    const f = vi.fn(async () => ({ ok: true, status: 200, json: async () => { throw new DOMException('timed out', 'TimeoutError') } })) as unknown as typeof fetch
+    expect(await extractReceipt(INPUT, ENV, f)).toEqual({ ok: false, code: 'stop_run', reason: 'api_unavailable' })
   })
 
   it('maps a network failure to stop_run', async () => {

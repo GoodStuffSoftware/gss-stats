@@ -2862,7 +2862,19 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   - **Connect.** A Budget person opens the connect step in Budget, reads the consent text, and approves on Google's
     screen. The owner can disconnect at any time (the grant is revoked at Google).
   - **Who sees what.** See [ADR 0008](docs/adr/0008-email-receipts.md) (`RECEIPTS_SHARE` is a var in `wrangler.toml`).
-  - **Cleaned copies.** A sanitized copy of each receipt email is kept in private KV for 183 days, owner-only by
+  - **Scan range.** Each hourly run lists mail since the connection's watermark (minus 2 days; the first run looks back
+    `RECEIPTS_BACKFILL_DAYS`, 14). The mail query also names a fixed list of platform senders (Amazon order, update and
+    digital mail; PayPal receipts; not shipment-tracking or PayPal marketing), because their mail has none of the generic subject phrases; `exclude_from` rows still apply.
+    A **history pass** then reads older mail, newest first, in date slices going back from the live scan's lower bound to
+    `RECEIPTS_HISTORY_FLOOR`, where it stops for good. It runs through the same query, dedupe, extraction and consent gates,
+    keeps its cursor in KV (`hist/<connection>`, purged on disconnect, never moves `watermark_at`), and only for active
+    connections. Vars: `RECEIPTS_HISTORY` (`"1"` = on, the kill switch), `RECEIPTS_HISTORY_FLOOR` (`2024-12-01`),
+    `RECEIPTS_HISTORY_PER_RUN` (40) and `RECEIPTS_HISTORY_DAILY_CAP` (800, per connection per UTC day). A receipt dated past
+    the 75-day match window stays open for matching for 90 minutes after it is stored (the ingest grace); then an unmatched one is dismissed as stale,
+    while one with a suggestion waits for review until 75 days after it was stored (it is not matched again, and no hourly or `/rematch` read touches it: the open read and the stale sweep seek `idx_rcpt_open_age`, the one index 0008 adds for the receipts table; the sweep's unmatched branch reads the live unmatched receipts more than 90 minutes old, so rows read per run is about 2 x the live open, graced and live unmatched receipts, about 10-20k including candidates, whatever the number of waiting suggestions). A message that fails
+    in the history pass is retried on the next runs and skipped after 3 strikes (counts-only logs); history trouble never marks the run
+    failed. A cron run stops between messages after 10 minutes (cursor and counts saved) and the next run continues.
+  - **Cleaned copies.** A sanitized copy of each receipt email is kept in private KV for 183 days counted from the email's date (mail already older gets no copy), owner-only by
     default, and older receipts are backfilled hourly. See [ADR 0011](docs/adr/0011-receipt-originals.md). Vars: Worker
     `RECEIPTS_ORIGINALS` (`"1"` = on, the kill switch), `RECEIPTS_ORIGINALS_PER_RUN` (backfill messages per hourly run, default 20); Pages `RECEIPTS_ORIGINAL_SHARE` (`owner` default, or `both`).
   - **When matching runs.** After each connection's hourly mail read, after each person's upload retries, and on
@@ -2871,6 +2883,19 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     `RECEIPTS_AUTO_APPLY` is) and skips a connection with a run open. A connection in `needs_reconnect` is not read
     but its saved receipts are re-matched each hour; a disconnected one is not. See
     [ADR 0008](docs/adr/0008-email-receipts.md).
+  - **Near matches.** A receipt with no exact and no split candidate may be offered a bank row in its window that is in its
+    family (or names the same merchant) and whose amount is off by at most the larger of its parsed tax plus shipping and 15%
+    of its total (a per-shipment charge, a gift card, a promo). The rule is `near`: suggestions only (the score is held below
+    the auto-apply line, so it is never auto-applied and the review list shows it as "Likely", never "Strong", with "Bank
+    amount differs by $x.xx"), never a row another receipt matches exactly, and never a change to a category a person set.
+    A PayPal-paid payment receipt also matches PayPal-named bank rows, and an "AMZN" bank row counts as Amazon.
+  - **Near-match schema.** `migrations/gss-budget/0008_receipt_match_near.sql` rebuilds `receipt_matches` so its `rule`
+    CHECK also allows `near` (nothing else changes: same columns, indexes and trigger, rows kept; a guard fails the file if
+    any row differs). Applied by hand, once, never by CI: Time Travel bookmark first (`npx wrangler d1 time-travel info
+    gss-budget`), `npx wrangler d1 migrations list gss-budget --remote` (read-only; it must list only
+    `0008_receipt_match_near.sql`), then `npx wrangler d1 migrations apply gss-budget --remote`. Apply it BEFORE the receipts
+    Worker that writes `near` deploys (its match upsert would fail the old CHECK); code from before 0008 runs unchanged on
+    the new schema. The rollback is the comment block at the end of the file.
   - **Consent and viewer.** The consent wording is versioned (`CONSENT_VERSION`); a connection made under older wording sees the card once more and agrees with one click (`POST /api/budget/email/consent`), and copies start only after that. A transaction with a matched receipt shows a button that opens the shared receipt lightbox (photo or saved email, Previous and Next); the copy is served by `GET /api/budget/email/receipts/:id/original`. See [ADR 0011](docs/adr/0011-receipt-originals.md).
   - **Names (values never in the repo).** Secrets Store, read by the Worker `gss-budget-receipts` only:
     `RECEIPTS_GMAIL_CLIENT_ID`, `RECEIPTS_GMAIL_CLIENT_SECRET`, `RECEIPTS_TOKEN_KEY`, `RECEIPTS_TOKEN_KEY_OLD`,

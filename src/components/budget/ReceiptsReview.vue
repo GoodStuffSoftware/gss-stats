@@ -94,7 +94,7 @@ const othersOf = (r: ReceiptRow): ReceiptMatch[] => {
   const g = new Set(groupOf(r).map((m) => m.matchId))
   return sorted(r).filter((m) => !g.has(m.matchId))
 }
-/** Strong needs the exact rule (equal cents) and a high score; a split, refund or declined-then-retried match is at most Likely. */
+/** Strong needs the exact rule (equal cents) and a high score; a split, refund, near (amount a little off) or declined-then-retried match is at most Likely. */
 const strength = (m: ReceiptMatch) => (m.rule === 'exact' && m.score >= 90 ? 'Strong' : 'Likely')
 /** The split note: charges that add up to the total say so; otherwise just the count. */
 const splitText = (r: ReceiptRow): string => {

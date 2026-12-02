@@ -308,37 +308,73 @@ export function openSince(today: string): string {
   return addDays(today, -STALE_AFTER_DAYS)
 }
 
+/**
+ * Ingest grace: an email receipt whose date is already past the 75-day rule (history-scan mail) stays open for matching until this long
+ * after it was stored (judged by created_at), then goes stale like any other. 90 minutes = the run that stores it, the next hourly run,
+ * and dismissal at the one after, so each old receipt is matched once or twice and the hourly matching reads stay bounded.
+ */
+export const INGEST_GRACE_MS = 90 * 60_000
+/** created_at cutoff (ISO): a receipt stored at or after it is still inside its grace. */
+export function graceCutoff(now: Date): string {
+  return iso(new Date(now.getTime() - INGEST_GRACE_MS))
+}
+
 const OPEN_BASE = `coalesce(receipt_date, email_date)`
+/** created_at cutoff (ISO): a suggested receipt stored before it has waited STALE_AFTER_DAYS for review and may go stale. */
+export function suggestedCutoff(now: Date): string {
+  return iso(new Date(now.getTime() - STALE_AFTER_DAYS * 86_400_000))
+}
+// Email receipts, past the base-date cutoff (?2): an unmatched one goes once past its ingest grace (?4); a suggested one is kept for
+// review until it is STALE_AFTER_DAYS old by created_at (?5), so a history receipt's suggestion is not swept away unseen.
+// Each branch seeks idx_rcpt_open_age (connection_id, status, created_at < ?) so it reads only rows already past their own cutoff (waiting
+// suggestions are never read until they are 75 days old; the unmatched branch reads each live unmatched receipt older than the 90-minute
+// grace, so its cost is bounded by the live unmatched set, not by suggestions). It never
+// ranges the base-date index, which would read every waiting suggestion on every run. The redundant status IN (...) is deliberate: SQLite
+// only uses a partial index when the query repeats its WHERE term literally (status = 'x' alone does not imply the IN list).
+const EMAIL_STALE_IDS = `SELECT id FROM receipts WHERE connection_id = ?1 AND status IN ('unmatched','suggested') AND status = 'unmatched' AND created_at < ?4 AND ${OPEN_BASE} <= ?2
+UNION ALL SELECT id FROM receipts WHERE connection_id = ?1 AND status IN ('unmatched','suggested') AND status = 'suggested' AND created_at < ?5 AND ${OPEN_BASE} <= ?2`
 export const STALE_SUPERSEDE_SQL = `UPDATE receipt_matches SET status = 'superseded', decided_at = ?3, decided_by = '${ACTOR}'
-WHERE status = 'suggested' AND receipt_id IN (SELECT id FROM receipts WHERE connection_id = ?1 AND status IN ('unmatched','suggested') AND ${OPEN_BASE} <= ?2)`
+WHERE status = 'suggested' AND receipt_id IN (${EMAIL_STALE_IDS})`
 export const STALE_DISMISS_SQL = `UPDATE receipts SET status = 'dismissed', updated_at = ?3, updated_by = '${ACTOR}'
-WHERE connection_id = ?1 AND status IN ('unmatched','suggested') AND ${OPEN_BASE} <= ?2`
+WHERE id IN (${EMAIL_STALE_IDS})`
 /** Upload twins: one person's uploads (idx_rcpt_up_open). */
 export const UP_STALE_SUPERSEDE_SQL = `UPDATE receipt_matches SET status = 'superseded', decided_at = ?3, decided_by = '${ACTOR}'
 WHERE status = 'suggested' AND receipt_id IN (SELECT id FROM receipts WHERE uploader_email = ?1 AND uploader_email IS NOT NULL AND status IN ('unmatched','suggested') AND ${OPEN_BASE} <= ?2)`
 export const UP_STALE_DISMISS_SQL = `UPDATE receipts SET status = 'dismissed', updated_at = ?3, updated_by = '${ACTOR}'
 WHERE uploader_email = ?1 AND uploader_email IS NOT NULL AND status IN ('unmatched','suggested') AND ${OPEN_BASE} <= ?2`
 
-/** Unmatched or suggested receipts older than 75 days go dismissed on their own (their open suggestions are superseded). Returns how many. */
+/** Unmatched or suggested receipts older than 75 days go dismissed on their own (their open suggestions are superseded), once past their
+ *  ingest grace (INGEST_GRACE_MS after they were stored; email receipts only). Returns how many. */
 export async function markStale(db: Db, scope: ReceiptScope | string, now: Date): Promise<number> {
   const sc = asScope(scope)
   const [supersede, dismiss, key] = sc.kind === 'connection' ? [STALE_SUPERSEDE_SQL, STALE_DISMISS_SQL, sc.connectionId] : [UP_STALE_SUPERSEDE_SQL, UP_STALE_DISMISS_SQL, sc.email]
   const cutoff = staleCutoff(dayOf(now))
   const at = iso(now)
+  // An email receipt is also held back while inside its ingest grace (?4); an upload twin has no grace (a photo is never old on arrival).
+  const extra = sc.kind === 'connection' ? [graceCutoff(now), suggestedCutoff(now)] : []
   const res = await db.batch([
-    db.prepare(supersede).bind(key, cutoff, at),
-    db.prepare(dismiss).bind(key, cutoff, at),
+    db.prepare(supersede).bind(key, cutoff, at, ...extra),
+    db.prepare(dismiss).bind(key, cutoff, at, ...extra),
   ])
   return res[1].meta?.changes ?? 0
 }
 
 // ---------- open receipts and candidate bank rows ----------
 
-export const OPEN_RECEIPTS_SQL = `SELECT id, kind, merchant, payment_via, card_last4, order_ref, sender_domain, currency, email_date, receipt_date, related_date, total_cents, charges_json
-FROM receipts WHERE connection_id = ?1 AND status IN ('unmatched','suggested') AND ${OPEN_BASE} >= ?2
-ORDER BY ${OPEN_BASE} DESC LIMIT ${MAX_OPEN_PER_RUN}`
+/**
+ * Open email receipts to re-match: those stored inside the ingest grace (created_at >= ?3, seeks idx_rcpt_open_age) plus those whose base
+ * date is inside the 75-day window (>= ?2, ranges idx_rcpt_open; created_at < ?3 keeps the two branches apart). A suggested history
+ * receipt past its grace is in neither, so waiting suggestions are never read: rows read per call is about 2 x (live open L + graced G)
+ * for the index entries and the row lookups, plus the items, whatever the number of waiting suggestions.
+ */
+const OPEN_COLS = `id, kind, merchant, payment_via, card_last4, order_ref, sender_domain, currency, email_date, receipt_date, related_date, total_cents, tax_cents, shipping_cents, charges_json`
+export const OPEN_RECEIPTS_SQL = `SELECT ${OPEN_COLS} FROM (
+SELECT ${OPEN_COLS}, created_at, ${OPEN_BASE} AS base FROM receipts WHERE connection_id = ?1 AND status IN ('unmatched','suggested') AND created_at >= ?3
+UNION ALL
+SELECT ${OPEN_COLS}, created_at, ${OPEN_BASE} AS base FROM receipts WHERE connection_id = ?1 AND status IN ('unmatched','suggested') AND ${OPEN_BASE} >= ?2 AND created_at < ?3
+) ORDER BY (created_at >= ?3) DESC, base DESC LIMIT ${MAX_OPEN_PER_RUN}`
 /** Upload twin (idx_rcpt_up_open): one person's open uploads. */
-export const UP_OPEN_RECEIPTS_SQL = `SELECT id, kind, merchant, payment_via, card_last4, order_ref, sender_domain, currency, email_date, receipt_date, related_date, total_cents, charges_json
+export const UP_OPEN_RECEIPTS_SQL = `SELECT id, kind, merchant, payment_via, card_last4, order_ref, sender_domain, currency, email_date, receipt_date, related_date, total_cents, tax_cents, shipping_cents, charges_json
 FROM receipts WHERE uploader_email = ?1 AND uploader_email IS NOT NULL AND status IN ('unmatched','suggested') AND ${OPEN_BASE} >= ?2
 ORDER BY ${OPEN_BASE} DESC LIMIT ${MAX_OPEN_PER_RUN}`
 export const ITEMS_SQL = `SELECT receipt_id, seq, description, amount_cents, quantity, category_hint FROM receipt_items
@@ -365,7 +401,7 @@ function parseCharges(text: unknown): MatchReceipt['charges'] {
 export async function loadOpenReceipts(db: Db, scope: ReceiptScope | string, now: Date): Promise<MatchReceipt[]> {
   const sc = asScope(scope)
   const { results } = await db.prepare(sc.kind === 'connection' ? OPEN_RECEIPTS_SQL : UP_OPEN_RECEIPTS_SQL)
-    .bind(sc.kind === 'connection' ? sc.connectionId : sc.email, openSince(dayOf(now))).all<Record<string, unknown>>()
+    .bind(...(sc.kind === 'connection' ? [sc.connectionId, openSince(dayOf(now)), graceCutoff(now)] : [sc.email, openSince(dayOf(now))])).all<Record<string, unknown>>()
   if (results.length === 0) return []
   const items = await db.prepare(ITEMS_SQL).bind(JSON.stringify(results.map((r) => r.id))).all<Record<string, unknown>>()
   const byReceipt = new Map<string, MatchReceipt['items']>()
@@ -378,6 +414,7 @@ export async function loadOpenReceipts(db: Db, scope: ReceiptScope | string, now
     id: r.id as string, kind: (r.kind as MatchReceipt['kind']) ?? null, merchant: (r.merchant as string | null) ?? null, paymentVia: (r.payment_via as string | null) ?? null,
     cardLast4: (r.card_last4 as string | null) ?? null, orderRef: (r.order_ref as string | null) ?? null, senderDomain: (r.sender_domain as string | null) ?? null, currency: (r.currency as string | null) ?? null, emailDate: r.email_date as string,
     receiptDate: (r.receipt_date as string | null) ?? null, relatedDate: (r.related_date as string | null) ?? null, totalCents: (r.total_cents as number | null) ?? null,
+    taxCents: (r.tax_cents as number | null) ?? null, shippingCents: (r.shipping_cents as number | null) ?? null,
     charges: parseCharges(r.charges_json), items: byReceipt.get(r.id as string) ?? [],
   }))
 }
@@ -769,17 +806,18 @@ export function capRemaining(dailyCap: number, usedToday: number): number {
 export const BACKFILL_STATUSES = ['applied', 'suggested', 'unmatched', 'no_total', 'dismissed'] as const
 export type BackfillStatus = (typeof BACKFILL_STATUSES)[number]
 
-/** One keyset page of one stage (?1 connection, ?2 status, ?3/?4 the (email_date, id) cursor, ?5 created_at floor, ?6 limit). Served by
+/** One keyset page of one stage (?1 connection, ?2 status, ?3/?4 the (email_date, id) cursor, ?5 email_date floor (YYYY-MM-DD: mail older than the retention gets no copy), ?6 limit). Served by
  *  idx_rcpt_review (connection_id, status, email_date, id) scanned backward: a seek, no sort, never a table scan (pinned by an EXPLAIN test). */
-export const BACKFILL_CANDIDATES_SQL = `SELECT id, gmail_msg_id, email_date, created_at FROM receipts
- WHERE connection_id = ?1 AND status = ?2 AND (email_date, id) < (?3, ?4) AND created_at > ?5
+export const BACKFILL_CANDIDATES_SQL = `SELECT id, gmail_msg_id, email_date FROM receipts
+ WHERE connection_id = ?1 AND status = ?2 AND (email_date, id) < (?3, ?4) AND email_date > ?5
  ORDER BY email_date DESC, id DESC LIMIT ?6`
 
-export interface BackfillCandidate { id: string; gmailMsgId: string; emailDate: string; createdAt: string }
+/** `keepFrom` is the copy's retention start: the email's own date (a copy expires 183 days after the mail, not after it was stored). */
+export interface BackfillCandidate { id: string; gmailMsgId: string; emailDate: string; keepFrom: string }
 
-export async function loadBackfillCandidates(db: Db, connectionId: string, status: BackfillStatus, after: { emailDate: string; id: string }, createdAfterIso: string, limit: number): Promise<BackfillCandidate[]> {
-  const { results } = await db.prepare(BACKFILL_CANDIDATES_SQL).bind(connectionId, status, after.emailDate, after.id, createdAfterIso, limit).all<{ id: string; gmail_msg_id: string; email_date: string; created_at: string }>()
-  return results.map((r) => ({ id: r.id, gmailMsgId: r.gmail_msg_id, emailDate: r.email_date, createdAt: r.created_at }))
+export async function loadBackfillCandidates(db: Db, connectionId: string, status: BackfillStatus, after: { emailDate: string; id: string }, emailAfter: string, limit: number): Promise<BackfillCandidate[]> {
+  const { results } = await db.prepare(BACKFILL_CANDIDATES_SQL).bind(connectionId, status, after.emailDate, after.id, emailAfter, limit).all<{ id: string; gmail_msg_id: string; email_date: string }>()
+  return results.map((r) => ({ id: r.id, gmailMsgId: r.gmail_msg_id, emailDate: r.email_date, keepFrom: r.email_date }))
 }
 
 /** One primary-key read: is the connection still active (a disconnect pauses or revokes it first)? */

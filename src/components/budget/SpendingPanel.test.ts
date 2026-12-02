@@ -107,6 +107,7 @@ describe('SpendingPanel: drilling', () => {
   it('the chart itself does not drill on a click (the pie gesture does, by input); a hint says how to open a slice', () => {
     const w = mountPanel()
     expect(w.findComponent(DrillPie).props('deliberate')).toBe(true)
+    expect(w.findComponent(DrillPie).props('singleTap')).toBe(true) // one tap drills on a phone
     expect(w.get('[data-testid="pie-hint"]').text()).toMatch(/^(Click a slice|Press and hold a slice) to open it$/)
     w.findComponent(ChartStub).vm.$emit('point', { index: 0, datasetIndex: 0, x: 0, y: 0 })
     expect(w.emitted('drill')).toBeUndefined()
@@ -117,6 +118,7 @@ describe('SpendingPanel: drilling', () => {
     expect(merchants.findComponent(DrillPie).props('deliberate')).toBe(true)
     const w = mountPanel({ summary: PURCHASE_LEVEL, path: [FUEL, CHAIN] })
     expect(w.findComponent(DrillPie).props('deliberate')).toBe(false)
+    expect(w.findComponent(DrillPie).props('singleTap')).toBe(false)
     expect(w.find('[data-testid="pie-hint"]').exists()).toBe(false)
     w.findComponent(ChartStub).vm.$emit('point', { index: 0, datasetIndex: 0, x: 0, y: 0 })
     expect(w.emitted('select-purchase')).toEqual([['txn-1']])

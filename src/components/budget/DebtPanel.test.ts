@@ -31,6 +31,12 @@ describe('DebtPanel', () => {
     expect(w.get('[data-testid="debt-total"]').text()).toContain('$3,400.00')
   })
 
+  it('the debt pie takes a single tap, and its folded bucket still expands its list', () => {
+    const pie = mountPanel().findComponent(DrillPie)
+    expect(pie.props('singleTap')).toBe(true)
+    expect(pie.props('expandFold')).toBe(true)
+  })
+
   it('the pie view has the "All debts" root crumb above the total, as the spending panel has "All spending" (so side by side the totals line up)', () => {
     const w = mountPanel()
     const nav = w.get('nav[aria-label="Debts path"]')
@@ -41,11 +47,10 @@ describe('DebtPanel', () => {
     expect(w.get('.dp-top').element.children[1]).toBe(w.get('[data-testid="debt-total"]').element)
   })
 
-  it('a slice (or its list row) drills into that debt, in place', async () => {
+  it('a list row drills into that debt, in place', async () => {
     const w = mountPanel()
     await w.get('[data-testid="pie-row-a"]').trigger('click')
-    w.findComponent(ChartStub).vm.$emit('point', { index: 0, datasetIndex: 0, x: 0, y: 0 })
-    expect(w.emitted('drill')).toEqual([['a'], ['b']])
+    expect(w.emitted('drill')).toEqual([['a']]) // the chart itself picks through the pie gesture (DrillPie.test.ts), not the chart's own point event
     expect(w.emitted('open')).toBeUndefined()
   })
 

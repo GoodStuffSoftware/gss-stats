@@ -986,6 +986,7 @@ function origKv(): OrigKv {
 }
 const origEnv = (o: OrigKv, over: Partial<Env> = {}): Env => makeEnv({ RECEIPT_IMAGES_KV: o.kv, RECEIPTS_ORIGINALS: '1', ...over })
 const DAY_MS = 86_400_000
+const MSG_DATE = '2026-12-01' // the day makeNet's first message is dated
 
 describe('a run keeps the email original', () => {
   it('keeps no copy for a connection on consent v1 (the receipt is still read and stored), and keeps one on v2', async () => {
@@ -998,14 +999,14 @@ describe('a run keeps the email original', () => {
     expect(o.puts).toHaveLength(0)
   })
 
-  it('stores the cleaned text of each new receipt under mail/<connection>/<receipt>, expiring 183 days after created_at', async () => {
+  it('stores the cleaned text of each new receipt under mail/<connection>/<receipt>, expiring 183 days after the email date (not the store date)', async () => {
     const o = origKv()
     const out = await run(origEnv(o), makeNet({ messages: 1 }))
     expect(out.errorCode).toBeNull()
     const id = db.get<{ id: string }>('SELECT id FROM receipts')!.id
     expect(o.puts).toHaveLength(1)
     expect(o.puts[0].key).toBe(`mail/${CONN}/${id}`)
-    expect(o.puts[0].opts).toEqual({ expiration: Math.floor(NOW.getTime() / 1000) + 183 * 86_400 })
+    expect(o.puts[0].opts).toEqual({ expiration: Math.floor(Date.parse(`${MSG_DATE}T00:00:00.000Z`) / 1000) + 183 * 86_400 })
     expect(JSON.parse(o.map.get(`mail/${CONN}/${id}`)!)).toMatchObject({ v: 1, kind: 'text', body: expect.stringContaining('Thanks for your order from Fake Mart'), at: NOW.toISOString() })
   })
 
@@ -1064,7 +1065,7 @@ describe('a run keeps the email original', () => {
     expect(logged).not.toContain('kv down')
   })
 
-  it('a retried row keeps its own created_at as the retention start, read from D1, not the retry time', async () => {
+  it('a retried row counts retention from the email date, not from when it was stored or retried', async () => {
     const o = origKv()
     const created = new Date(NOW.getTime() - 5 * DAY_MS)
     const r = await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: hexId(0), emailDate: '2026-12-01', extracted: null, failureCode: 'extract_invalid' }, created)
@@ -1072,14 +1073,271 @@ describe('a run keeps the email original', () => {
     expect(count('receipts')).toBe(1)
     expect(o.puts).toHaveLength(1)
     expect(o.puts[0].key).toBe(`mail/${CONN}/${r.id}`)
-    expect(o.puts[0].opts).toEqual({ expiration: Math.floor(created.getTime() / 1000) + 183 * 86_400 })
+    expect(o.puts[0].opts).toEqual({ expiration: Math.floor(Date.parse(`${MSG_DATE}T00:00:00.000Z`) / 1000) + 183 * 86_400 })
   })
 
-  it('a retried row already past retention stores nothing', async () => {
+  it('a retried row whose mail is dated past the retention stores nothing, even though it was stored just now', async () => {
     const o = origKv()
-    await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: hexId(0), emailDate: '2026-12-01', extracted: null, failureCode: 'extract_invalid' }, new Date(NOW.getTime() - 200 * DAY_MS))
-    await run(origEnv(o), makeNet({ messages: 1 }))
+    const oldMail = Date.parse('2026-05-01T09:00:00.000Z') // 218 days before NOW
+    await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: hexId(0), emailDate: '2026-05-01', extracted: null, failureCode: 'extract_invalid' }, NOW)
+    await run(origEnv(o), makeNet({ times: [oldMail] }))
     expect(o.puts).toEqual([])
+  })
+})
+
+// ---------- the history pass: older mail, newest first, below the live scan ----------
+describe('the history pass', () => {
+  const HOUR = 3_600_000
+  const DAYS = 86_400_000
+  const ago = (d: number): number => NOW.getTime() - d * DAYS
+  const floorSec = (day: string): number => Math.floor(Date.parse(`${day}T00:00:00.000Z`) / 1000)
+  const hEnv = (o: OrigKv, over: Partial<Env> = {}): Env => origEnv(o, { RECEIPTS_HISTORY: '1', RECEIPTS_HISTORY_FLOOR: '2026-01-01', RECEIPTS_HISTORY_PER_RUN: '40', RECEIPTS_HISTORY_DAILY_CAP: '800', ...over })
+  const histOf = (o: OrigKv) => JSON.parse(o.map.get(`hist/${CONN}`) ?? 'null') as { before: number; day: string; used: number; done: boolean } | null
+  const emailDates = (): string[] => db.all<{ email_date: string }>('SELECT email_date FROM receipts ORDER BY email_date').map((r) => r.email_date)
+
+  it("walks backward from the live scan's lower bound in date slices, newest first, with the same query as the live scan", async () => {
+    const o = origKv()
+    const net = makeNet({ times: [ago(50), ago(30), ago(20), NOW.getTime() - HOUR] })
+    const out = await run(hEnv(o), net)
+    expect(out.errorCode).toBeNull()
+    expect(count('receipts')).toBe(4)
+    // live scan first (after = now - 14d, no before), then slices of 7 days going back from it
+    const liveAfter = Number(/after:(\d+)/.exec(net.queries[0])![1])
+    const sliceQs = net.queries.filter((q) => Number(/after:(\d+)/.exec(q)![1]) < liveAfter)
+    expect(sliceQs[0]).toContain(`before:${liveAfter}`)
+    expect(sliceQs[0]).toContain(`after:${liveAfter - 7 * 86_400}`)
+    expect(sliceQs[1]).toContain(`before:${liveAfter - 7 * 86_400}`)
+    for (const q of sliceQs) expect(q).toContain('from:auto-confirm@amazon.com') // platform senders are in every slice
+    expect(net.queries[0]).toContain('from:service@paypal.com')
+    // handled newest first: the 20-day message, then the 30-day one, then the 50-day one
+    const order = db.all<{ email_date: string }>('SELECT email_date FROM receipts ORDER BY rowid').map((r) => r.email_date)
+    expect(order.slice(1)).toEqual(order.slice(1).slice().sort().reverse())
+    expect(histOf(o)).toMatchObject({ done: false, used: 3 })
+  })
+
+  it('a time budget that runs out mid-slice ends the pass cleanly, keeps the cursor on that slice, and the next run finishes it', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [20, 19, 18, 17, 16].map(ago) })
+    let t = NOW.getTime()
+    const out = await run(hEnv(o), net, CONN, { now: () => new Date((t += 200)), budgetMs: 3_400 })
+    expect(out.errorCode).toBeNull()
+    const first = count('receipts')
+    expect(first).toBeGreaterThan(0)
+    expect(first).toBeLessThan(5) // stopped between messages, not at the end of the slice
+    expect(histOf(o)?.done).toBe(false)
+    await run(hEnv(o), net)
+    expect(count('receipts')).toBe(5)
+  })
+
+  it('never changes watermark_at', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [ago(30), NOW.getTime() - HOUR] })
+    await run(hEnv(o, { RECEIPTS_HISTORY: '0' }), net)
+    const wm = conn().watermark_at
+    expect(wm).toBe(new Date(NOW.getTime() - 1000).toISOString())
+    await run(hEnv(o), net)
+    expect(emailDates()).toHaveLength(2) // the history mail was read on the second run
+    expect(conn().watermark_at).toBe(wm)
+  })
+
+  it('stops a run at RECEIPTS_HISTORY_PER_RUN, picks up on the next run, and stops for the day at the daily cap; a new day resumes', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [19, 18, 17, 16, 15].map(ago) })
+    const env = hEnv(o, { RECEIPTS_HISTORY_PER_RUN: '2', RECEIPTS_HISTORY_DAILY_CAP: '3' })
+    await run(env, net)
+    expect(count('receipts')).toBe(2)
+    await run(env, net) // allowance = min(2, 3 - 2) = 1
+    expect(count('receipts')).toBe(3)
+    expect(histOf(o)).toMatchObject({ used: 3, day: '2026-12-05' })
+    const gets = net.gets
+    const out = await run(env, net) // out of today's allowance: no history read at all
+    expect(out.errorCode).toBeNull()
+    expect(count('receipts')).toBe(3)
+    expect(net.gets).toBe(gets)
+    await run(env, net, CONN, { now: () => new Date(NOW.getTime() + DAYS) }) // next UTC day: the allowance is back
+    expect(count('receipts')).toBe(5)
+    expect(histOf(o)).toMatchObject({ day: '2026-12-06', used: 2 })
+  })
+
+  it('stops for good at the floor: nothing older is read, and later runs list nothing more', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [ago(60), ago(20)] }) // the floor (2026-11-01) is 34 days back
+    const env = hEnv(o, { RECEIPTS_HISTORY_FLOOR: '2026-11-01' })
+    await run(env, net)
+    expect(count('receipts')).toBe(1)
+    expect(emailDates()).toEqual(['2026-11-15'])
+    expect(histOf(o)).toMatchObject({ done: true })
+    expect(net.queries.some((q) => q.includes(`after:${floorSec('2026-11-01')} `))).toBe(true) // the last slice is cut at the floor
+    const listed = net.queries.length
+    await run(env, net)
+    expect(net.queries.length).toBe(listed + 1) // only the live scan lists again
+    expect(count('receipts')).toBe(1)
+  })
+
+  it('the kill switch: RECEIPTS_HISTORY other than "1", or no KV namespace, means no history pass and no cursor', async () => {
+    for (const over of [{ RECEIPTS_HISTORY: '0' }, { RECEIPTS_HISTORY: undefined }, { RECEIPTS_HISTORY: 'true' }] as Partial<Env>[]) {
+      const o = origKv()
+      const net = makeNet({ times: [ago(30)] })
+      await run(hEnv(o, over), net)
+      expect(count('receipts')).toBe(0)
+      expect(o.map.has(`hist/${CONN}`)).toBe(false)
+      const liveAfter = Number(/after:(\d+)/.exec(net.queries[0])![1])
+      expect(net.queries.every((q) => Number(/after:(\d+)/.exec(q)![1]) >= liveAfter)).toBe(true) // nothing below the live scan was listed
+    }
+    const net = makeNet({ times: [ago(30)] })
+    await run({ ...hEnv(origKv()), RECEIPT_IMAGES_KV: undefined }, net)
+    expect(count('receipts')).toBe(0)
+  })
+
+  it('a missing or malformed floor keeps the pass off', async () => {
+    for (const f of [undefined, 'last year', '2026-13']) {
+      const o = origKv()
+      await run(hEnv(o, { RECEIPTS_HISTORY_FLOOR: f }), makeNet({ times: [ago(30)] }))
+      expect(count('receipts')).toBe(0)
+    }
+  })
+
+  it('an inactive connection gets no history pass', async () => {
+    db.exec(`UPDATE email_connections SET status = 'paused' WHERE id = '${CONN}'`)
+    const o = origKv()
+    const net = makeNet({ times: [ago(30)] })
+    const out = await run(hEnv(o), net)
+    expect(out.errorCode).toBe('not_active')
+    expect(net.urls).toEqual([])
+    expect(count('receipts')).toBe(0)
+    expect(o.map.has(`hist/${CONN}`)).toBe(false)
+  })
+
+  it('a disconnect landing during the pass leaves no cursor behind', async () => {
+    const o = origKv()
+    db.exec(`CREATE TRIGGER pause_after_insert AFTER INSERT ON receipts BEGIN UPDATE email_connections SET status = 'paused' WHERE id = '${CONN}'; END`)
+    await run(hEnv(o), makeNet({ times: [ago(30)] }))
+    expect(o.map.has(`hist/${CONN}`)).toBe(false)
+  })
+
+  it('history mail is read with the same gates: mail dated past 183 days gets a receipt but no copy, a recent one expires 183 days after its email date, and consent v1 keeps no copy', async () => {
+    const o = origKv()
+    await run(hEnv(o), makeNet({ times: [ago(300), ago(30)] }), CONN, { maxLists: 100 })
+    expect(count('receipts')).toBe(2)
+    const recent = db.get<{ id: string }>('SELECT id FROM receipts ORDER BY email_date DESC LIMIT 1')!.id
+    expect(o.puts.map((p) => p.key).filter((k) => k.startsWith('mail/'))).toEqual([`mail/${CONN}/${recent}`])
+    expect(o.puts.find((p) => p.key === `mail/${CONN}/${recent}`)!.opts).toEqual({ expiration: Math.floor(Date.parse(`${new Date(ago(30)).toISOString().slice(0, 10)}T00:00:00.000Z`) / 1000) + 183 * 86_400 })
+    const o2 = origKv()
+    db.exec(`UPDATE email_connections SET consent_version = 1 WHERE id = '${CONN}'`)
+    db.exec('DELETE FROM receipts')
+    await run(hEnv(o2), makeNet({ times: [ago(30)] }), CONN, { maxLists: 100 })
+    expect(count('receipts')).toBe(1)
+    expect(o2.puts.filter((p) => p.key.startsWith('mail/'))).toEqual([])
+  })
+
+  /** Make Gmail answer 500 on `messages.get` for message i, `times` times (Infinity = always). */
+  const failGet = (net: Net, i: number, times = Infinity): { hits: () => number } => {
+    const inner = net.fetch
+    let hits = 0
+    net.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).includes(`/messages/${hexId(i)}?format=full`) && hits < times) { hits++; return new Response('{}', { status: 500 }) }
+      return inner(url, init)
+    }) as unknown as typeof fetch
+    return { hits: () => hits }
+  }
+
+  it('a message that keeps failing (Gmail 500) strikes out after 3 runs, the pass moves on, and no run is marked failed', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [ago(20), ago(30), ago(40)] }) // ids 0, 1, 2; handled newest first: 0, 1, 2
+    const poison = failGet(net, 1)
+    for (let n = 1; n <= 2; n++) {
+      const out = await run(hEnv(o), net)
+      expect(out.errorCode).toBeNull() // history trouble is not the run's error
+      expect(lastRun().error_code).toBeNull()
+      expect(count('receipts')).toBe(1) // only the newest; the poison message holds the cursor for now
+      expect((histOf(o) as unknown as { strikes: Record<string, number> }).strikes[hexId(1)]).toBe(n)
+    }
+    const out = await run(hEnv(o), net) // third strike: skipped, the slice continues with the older message
+    expect(out.errorCode).toBeNull()
+    expect(count('receipts')).toBe(2)
+    expect(emailDates()).toEqual([new Date(ago(20)).toISOString().slice(0, 10), new Date(ago(40)).toISOString().slice(0, 10)].sort())
+    expect(poison.hits()).toBe(3)
+    await run(hEnv(o), net) // never fetched again
+    expect(poison.hits()).toBe(3)
+    expect(count('receipts')).toBe(2)
+  })
+
+  it('a model 400 on a history message is a strike, not a failed run', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [ago(20)], anthropicStatus: 400 })
+    const out = await run(hEnv(o), net)
+    expect(out.errorCode).toBeNull()
+    expect(count('receipts')).toBe(0)
+    expect((histOf(o) as unknown as { strikes: Record<string, number> }).strikes[hexId(0)]).toBe(1)
+  })
+
+  it('an error mid-slice keeps the cursor where it was, and the next run resumes without re-reading stored messages', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [ago(20), ago(30), ago(40)] })
+    failGet(net, 1, 1) // one 500, then Gmail recovers
+    await run(hEnv(o), net)
+    const before = histOf(o)!.before
+    expect(count('receipts')).toBe(1)
+    const liveAfter = Number(/after:(\d+)/.exec(net.queries[0])![1])
+    expect(before).toBe(liveAfter - 14 * 86_400) // moved past the first slice (message 0, stored) and stopped at the slice holding the failed message
+    const getsBefore = net.gets
+    await run(hEnv(o), net)
+    expect(count('receipts')).toBe(3)
+    expect(net.gets - getsBefore).toBe(2) // messages 1 and 2 only; message 0 was stored and is skipped by dedupe
+    expect(histOf(o)!.before).toBeLessThan(liveAfter)
+  })
+
+  it('a slice with more than two pages of mail is halved until it fits, and the cursor does not move past unhandled mail', async () => {
+    const o = origKv()
+    // 210 messages, one every 47 minutes below the live scan's lower bound: one 7-day slice overflows (200 listed), a 3.5-day one fits.
+    const liveBound = NOW.getTime() - 14 * DAYS
+    const times = Array.from({ length: 210 }, (_, i) => liveBound - (i + 1) * 47 * 60_000)
+    const net = makeNet({ times })
+    const out = await run(hEnv(o, { RECEIPTS_HISTORY_PER_RUN: '2' }), net)
+    expect(out.errorCode).toBeNull()
+    const liveAfter = Number(/after:(\d+)/.exec(net.queries[0])![1])
+    const slices = [...new Set(net.queries.filter((q) => Number(/after:(\d+)/.exec(q)![1]) < liveAfter))] // page 2 of a list repeats its query
+    const span = (q: string): number => Number(/before:(\d+)/.exec(q)![1]) - Number(/after:(\d+)/.exec(q)![1])
+    expect(span(slices[0])).toBe(7 * 86_400)
+    expect(span(slices[1])).toBe(3.5 * 86_400) // halved once, and that fit
+    expect(count('receipts')).toBe(2) // the per-run allowance, not the slice, ended the run
+    expect(histOf(o)!.before).toBe(liveAfter) // slice incomplete: the cursor stays
+  })
+
+  it('the live cap subtracts the history messages already read today', async () => {
+    const o = origKv()
+    const times = [ago(30), ago(31), ago(32), NOW.getTime() + HOUR, NOW.getTime() + 90 * 60_000]
+    const net = makeNet({ times })
+    // history reads 3 old messages (3 model calls today); a live cap of 2 must still read the two new live messages
+    await run(hEnv(o, { RECEIPTS_HISTORY_PER_RUN: '3', RECEIPTS_DAILY_CAP: '2' }), makeNet({ times: times.slice(0, 3) }))
+    expect(count('receipts')).toBe(3)
+    expect(histOf(o)).toMatchObject({ used: 3 })
+    const out = await run(hEnv(o, { RECEIPTS_HISTORY_PER_RUN: '3', RECEIPTS_DAILY_CAP: '2' }), net, CONN, { now: () => new Date(NOW.getTime() + 2 * HOUR) })
+    expect(out.errorCode).toBeNull()
+    expect(count('receipts')).toBe(5) // both live messages read although today's total of model calls (3) is over the cap of 2
+  })
+
+  it('a KV read failure restarts the pass from the top without failing the run, and stored messages are not read again', async () => {
+    const o = origKv()
+    const net = makeNet({ times: [ago(20), ago(30), ago(40)] })
+    await run(hEnv(o, { RECEIPTS_HISTORY_PER_RUN: '1' }), net)
+    expect(count('receipts')).toBe(1)
+    const realGet = o.kv.get.bind(o.kv) as (k: string, t?: string) => Promise<string | null>
+    ;(o.kv as unknown as { get: unknown }).get = async (k: string, t?: string) => { if (k === `hist/${CONN}`) throw new Error('kv down'); return realGet(k, t) }
+    const getsBefore = net.gets
+    const out = await run(hEnv(o, { RECEIPTS_HISTORY_PER_RUN: '1' }), net)
+    expect(out.errorCode).toBeNull()
+    expect(count('receipts')).toBe(2) // restarted at the top: message 0 is deduped, message 1 is read
+    expect(net.gets - getsBefore).toBe(1)
+    expect(histOf(o)).toMatchObject({ used: 1, done: false }) // used restarts at 0: the allowance is per run again
+  })
+
+  it('an old-dated stored receipt is open for matching during the ingest grace and dismissed as stale after it', async () => {
+    const o = origKv()
+    await run(hEnv(o), makeNet({ times: [ago(100)] }), CONN, { maxLists: 100 })
+    expect(db.get<{ status: string }>('SELECT status FROM receipts')!.status).not.toBe('dismissed') // 100 days old, stored just now
+    await run(hEnv(o, { RECEIPTS_HISTORY: '0' }), makeNet({ times: [ago(100)] }), CONN, { now: () => new Date(NOW.getTime() + 2 * HOUR) })
+    expect(db.get<{ status: string }>('SELECT status FROM receipts')!.status).toBe('dismissed')
   })
 })
 

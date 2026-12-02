@@ -187,6 +187,8 @@ export function releaseSelectionLock(): void {
 //   transition: PieTransition              where the next set of slices comes from (see above)
 //   deliberate: boolean (false)            picking a slice on the chart follows the input: click (mouse), or
 //                                          double-tap / hold (touch, pen)
+//   singleTap: boolean (false)             a touch or pen tap picks at once, like a click (no hold or
+//                                          double-tap); the hint on a touch screen says "Tap a slice to open it"
 //   expandFold: boolean (false)           a pick of the folded bucket opens its member list (like its arrow) instead of
 //                                          reporting it: for a pie with no level to drill into for the bucket
 //   format:  (value: number) => string     text for a value (default: String)
@@ -224,6 +226,7 @@ const props = withDefaults(
     animate?: boolean
     transition?: PieTransition
     deliberate?: boolean
+    singleTap?: boolean
     expandFold?: boolean
     format?: (value: number) => string
     label?: string
@@ -236,6 +239,7 @@ const props = withDefaults(
   {
     animate: true,
     deliberate: false,
+    singleTap: false,
     expandFold: false,
     format: (v: number) => String(v),
     label: 'Pie chart',
@@ -428,8 +432,10 @@ function pick(s: PieSlice) {
   if (!s.inert) emit('select', s.key)
 }
 
+// The gesture below handles the chart when the pie is deliberate or takes single taps.
+const gestureOn = () => props.deliberate || props.singleTap
 function onPoint(p: { index: number }) {
-  if (props.deliberate) return // the chart's own click and long-press are not enough: see the gesture below
+  if (gestureOn()) return // the chart's own click and long-press are not enough: see the gesture below
   const s = drawn.value[p.index]
   if (s) pick(s)
 }
@@ -458,10 +464,11 @@ onMounted(() => {
   const g = createPieGesture({
     hit: sliceAt,
     blocked,
+    singleTap: () => props.singleTap,
     open: (i) => {
       const s = drawn.value[i]
       if (!s) return
-      if (!s.inert) startWaiting() // a new level is on its way: see blocked
+      if (!s.inert && !(props.expandFold && s.members?.length)) startWaiting() // a new level is on its way: see blocked
       pick(s)
     },
   })
@@ -476,7 +483,7 @@ onMounted(() => {
   const on = (type: string, fn: (e: never) => void) => {
     const handler = (e: Event) => {
       if ((e.target as Element | null)?.closest?.('.dp-resize')) return // the resize handle is not a slice
-      if (props.deliberate) fn(e as never)
+      if (gestureOn()) fn(e as never)
     }
     box.addEventListener(type, handler, true)
     return () => box.removeEventListener(type, handler, true)
@@ -503,7 +510,7 @@ onMounted(() => {
   onFineChange()
 })
 watch(
-  () => props.deliberate,
+  gestureOn,
   (on) => {
     if (!on && canvasBox.value) canvasBox.value.style.cursor = ''
   },
@@ -741,7 +748,7 @@ onBeforeUnmount(() => {
         @keydown="onHandleKey"
       />
     </div>
-    <p v-if="deliberate" class="dp-hint" data-testid="pie-hint">{{ finePointer ? 'Click a slice to open it' : 'Press and hold a slice to open it' }}</p>
+    <p v-if="deliberate" class="dp-hint" data-testid="pie-hint">{{ finePointer ? 'Click a slice to open it' : singleTap ? 'Tap a slice to open it' : 'Press and hold a slice to open it' }}</p>
     <ul class="dp-list" :aria-label="`${label}: slices`">
       <li v-if="showPicker" class="dp-legend-bar" data-testid="legend-picker">
         <span class="dp-legend-name">Legend</span>

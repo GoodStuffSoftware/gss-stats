@@ -50,3 +50,4 @@ months. Until now the receipts Worker discarded the email text once the fields w
   when mail is deleted or Gmail is disconnected, and keeps nothing.
 - **Parsed card only.** Not "see the receipt"; it remains the fallback.
 - **Show the copy to both people by default.** Rejected: the consent text promised fields only.
+- **Retention counts from the email's date (2026-12).** A copy expires 183 days after the email's own date, not after the receipt was stored, so history-scan mail older than that gets no copy.

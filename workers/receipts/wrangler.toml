@@ -76,7 +76,11 @@ secret_name = "RECEIPTS_ALLOWED_EMAILS"
 RECEIPTS_MODEL = "claude-haiku-5-5"
 RECEIPTS_MAX_PER_RUN = "60" # messages per connection per run
 RECEIPTS_DAILY_CAP = "150" # model calls per connection per day
-RECEIPTS_BACKFILL_DAYS = "14" # the dry run; raise to 90 after Mike checks the suggestions
+RECEIPTS_BACKFILL_DAYS = "14" # the live scan's first-run lookback (the history pass covers older mail)
+RECEIPTS_HISTORY = "1" # kill switch for the history pass: "1" reads older mail (newest first) after each live scan, anything else = off
+RECEIPTS_HISTORY_FLOOR = "2024-12-01" # the history pass reads back to this day and then stops for good
+RECEIPTS_HISTORY_PER_RUN = "40" # history messages per connection per run
+RECEIPTS_HISTORY_DAILY_CAP = "800" # history messages per connection per UTC day (about 3 000 messages = 4 days)
 RECEIPTS_AUTO_APPLY = "0" # "1" only after the precision check (plan section 12 step 8)
 RECEIPTS_AUTO_MIN_SCORE = "90"
 RECEIPTS_UPLOAD_DAILY_CAP = "20" # receipt photos per person per UTC day

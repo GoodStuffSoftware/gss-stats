@@ -32,6 +32,8 @@ regexes = [
   '''(?i)^[a-z]@[a-z]\.test$''',                        # a@b.test fixtures (RFC 2606 reserved test domain)
   '''(?i)^(?:stranger|x)@gmail\.com$''',                # the auth tests' outsiders
   '''(?i)\.iam\.gserviceaccount\.com$''',               # service-account identifiers, not people
+  '''(?i)^(?:auto-confirm|digital-no-reply|order-update|shipment-tracking)@amazon\.com$''',  # public Amazon sender addresses the receipts reader searches for
+  '''(?i)^(?:service|paypal)@(?:mail\.)?paypal\.com$''',                              # public PayPal sender addresses, same
   '''^noreply@anthropic\.com$''',                       # the commit trailer in CLAUDE.md
   '''^git@github\.com$''',
   '''^you@gmail\.com$''',                               # the README placeholder

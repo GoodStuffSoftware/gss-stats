@@ -173,8 +173,9 @@ describe('stale', () => {
     const past = new Date(Date.parse(`${today}T00:00:00Z`) - (STALE_AFTER_DAYS + 1) * 86_400_000).toISOString().slice(0, 10) // 76: stale
     expect(isStale({ emailDate: edge, receiptDate: null }, today)).toBe(false)
     expect(isStale({ emailDate: past, receiptDate: null }, today)).toBe(true)
-    const keep = await put({ emailDate: edge, extracted: extracted({ receiptDate: null }) })
-    const old = await put({ emailDate: past, extracted: extracted({ receiptDate: null }) })
+    const stored = new Date(NOW.getTime() - 3 * 3_600_000) // stored 3 hours ago: past the ingest grace
+    const keep = await put({ emailDate: edge, extracted: extracted({ receiptDate: null }) }, stored)
+    const old = await put({ emailDate: past, extracted: extracted({ receiptDate: null }) }, stored)
     const t = mk({ posted_date: past, amount_cents: -1234 })
     db.exec(`INSERT INTO receipt_matches (receipt_id, txn_id, group_key, rule, share_cents, score, status, txn_updated_at, created_at)
       VALUES ('${old.id}', '${t}', 'g', 'exact', 1234, 80, 'suggested', '2026-12-05T10:00:00.000Z', '2026-12-05T10:00:00.000Z')`)
@@ -183,6 +184,72 @@ describe('stale', () => {
     expect(rcptStatus(keep.id)).toBe('unmatched')
     expect(db.get<{ status: string }>('SELECT status FROM receipt_matches WHERE receipt_id = ?', old.id)?.status).toBe('superseded')
     expect(db.get<{ updated_by: string }>('SELECT updated_by FROM receipts WHERE id = ?', old.id)?.updated_by).toBe('script:receipts')
+  })
+})
+
+describe('stale ingest grace (history scan)', () => {
+  const today = '2026-12-05'
+  const oldDay = new Date(Date.parse(`${today}T00:00:00Z`) - 400 * 86_400_000).toISOString().slice(0, 10)
+  const at = (minAfterStore: number) => new Date(NOW.getTime() + minAfterStore * 60_000)
+
+  it('an old-dated receipt stays open for matching during the grace, then is dismissed as stale', async () => {
+    const r = await put({ emailDate: oldDay, extracted: extracted({ receiptDate: null }) }, NOW)
+    // inside the grace (stored now, looked at 30 minutes later): listed for matching, not dismissed
+    expect((await S.loadOpenReceipts(d1(), CONN, at(30))).map((x) => x.id)).toEqual([r.id])
+    expect(await S.markStale(d1(), CONN, at(30))).toBe(0)
+    expect(rcptStatus(r.id)).toBe('unmatched')
+    // after the grace: no longer listed, and dismissed
+    expect(S.INGEST_GRACE_MS).toBe(90 * 60_000)
+    expect(await S.loadOpenReceipts(d1(), CONN, at(95))).toEqual([])
+    expect(await S.markStale(d1(), CONN, at(95))).toBe(1)
+    expect(rcptStatus(r.id)).toBe('dismissed')
+  })
+
+  it('a receipt inside the 75-day window is open regardless of grace, and its stale date is unchanged', async () => {
+    const r = await put({ emailDate: '2026-12-01', extracted: extracted({ receiptDate: null }) }, NOW)
+    expect((await S.loadOpenReceipts(d1(), CONN, at(600))).map((x) => x.id)).toEqual([r.id])
+    expect(await S.markStale(d1(), CONN, at(600))).toBe(0)
+  })
+
+  it('a suggestion on an old-dated receipt survives the grace and the stale sweep until 75 days after it was stored', async () => {
+    const r = await put({ emailDate: oldDay, extracted: extracted({ receiptDate: null }) }, NOW)
+    const t = mk({ posted_date: oldDay, amount_cents: -1234 })
+    db.exec(`INSERT INTO receipt_matches (receipt_id, txn_id, group_key, rule, share_cents, score, status, txn_updated_at, created_at)
+      VALUES ('${r.id}', '${t}', 'g', 'exact', 1234, 80, 'suggested', '2026-12-05T10:00:00.000Z', '2026-12-05T10:00:00.000Z')`)
+    db.exec(`UPDATE receipts SET status = 'suggested' WHERE id = '${r.id}'`)
+    const matchStatus = () => db.get<{ status: string }>('SELECT status FROM receipt_matches WHERE receipt_id = ?', r.id)?.status
+    expect(await S.markStale(d1(), CONN, at(10))).toBe(0)
+    // past the grace: not reloaded for matching (not read), not dismissed, suggestion intact
+    expect(await S.loadOpenReceipts(d1(), CONN, at(100))).toEqual([])
+    expect(await S.markStale(d1(), CONN, at(100))).toBe(0)
+    expect(rcptStatus(r.id)).toBe('suggested')
+    expect(matchStatus()).toBe('suggested')
+    const days = (n: number) => new Date(NOW.getTime() + n * 86_400_000)
+    expect(await S.markStale(d1(), CONN, days(74))).toBe(0)
+    expect(rcptStatus(r.id)).toBe('suggested')
+    // 75 days after it was stored it goes stale like any other
+    expect(await S.markStale(d1(), CONN, new Date(days(75).getTime() + 60_000))).toBe(1)
+    expect(rcptStatus(r.id)).toBe('dismissed')
+    expect(matchStatus()).toBe('superseded')
+  })
+
+  it('an unmatched old receipt is dismissed after the grace while a suggested one beside it is kept', async () => {
+    const a = await put({ emailDate: oldDay, extracted: extracted({ receiptDate: null }) }, NOW)
+    const b = await put({ emailDate: oldDay, extracted: extracted({ receiptDate: null }) }, NOW)
+    db.exec(`UPDATE receipts SET status = 'suggested' WHERE id = '${b.id}'`)
+    expect(await S.markStale(d1(), CONN, at(100))).toBe(1)
+    expect(rcptStatus(a.id)).toBe('dismissed')
+    expect(rcptStatus(b.id)).toBe('suggested')
+  })
+
+  it('the open-receipts limit keeps graced receipts first', async () => {
+    const g = await put({ emailDate: oldDay, extracted: extracted({ receiptDate: null }) }, NOW)
+    // fill the open set with newer-dated receipts stored long ago, so the limit has to choose
+    const stored = new Date(NOW.getTime() - 3 * 3_600_000)
+    for (let i = 0; i < S.MAX_OPEN_PER_RUN; i++) await put({ emailDate: '2026-12-04', extracted: extracted({ receiptDate: null }) }, stored)
+    const open = await S.loadOpenReceipts(d1(), CONN, at(10))
+    expect(open).toHaveLength(S.MAX_OPEN_PER_RUN)
+    expect(open[0].id).toBe(g.id)
   })
 })
 
@@ -302,6 +369,19 @@ describe('currency and repeat emails reach the matcher', () => {
     const written = await S.writeMatchResults(d1(), matchReceipts(open, rows, { autoApply: true }, { takenTxnIds }), NOW)
     expect(written.suggested).toBe(0)
     expect(rcptStatus(r.id)).toBe('unmatched')
+  })
+  it('loadOpenReceipts carries tax and shipping, and a near match uses tax plus shipping when that beats 15% of the total', async () => {
+    // total 100.00, tax 8.00 + shipping 12.00 = 20.00 bound (15% would be 15.00); the bank row is 18.00 under the total
+    const r = await put({ extracted: extracted({ totalCents: 10000, taxCents: 800, shippingCents: 1200 }) })
+    const bare = await put({ extracted: extracted({ orderRef: 'A-101', totalCents: 10000, taxCents: null, shippingCents: null }) })
+    const open = await S.loadOpenReceipts(d1(), CONN, NOW)
+    expect(open.find((o) => o.id === r.id)).toMatchObject({ taxCents: 800, shippingCents: 1200 })
+    expect(open.find((o) => o.id === bare.id)).toMatchObject({ taxCents: null, shippingCents: null })
+    mk({ posted_date: '2026-12-02', amount_cents: -8200, merchant_name: 'Test Shop' })
+    const { rows, takenTxnIds } = await S.loadCandidateRows(d1(), open)
+    const proposals = matchReceipts(open, rows, { autoApply: true }, { takenTxnIds }).flatMap((res) => res.proposals)
+    const near = proposals.filter((p) => p.rule === 'near')
+    expect(near.map((p) => p.parts[0].receiptId)).toEqual([r.id])
   })
   const sib = (orderRef: string | null, senderDomain: string | null = null) => ({ orderRef, senderDomain, emailDate: '2026-12-01', receiptDate: null })
   it('loadAppliedSiblings returns (order_ref, kind, charged amount) of applied receipts of this connection only', async () => {
@@ -454,15 +534,24 @@ describe('query plans use an index (D1 read budget)', () => {
     expect(p).toMatch(/SEARCH receipts USING (COVERING )?INDEX sqlite_autoindex_receipts_\d/)
     scan(p)
   })
-  it('retry list uses idx_rcpt_retry; open list and stale updates use idx_rcpt_open', () => {
+  it('retry list uses idx_rcpt_retry; the open list and stale updates seek only open rows, never waiting suggestions or the whole history', () => {
     expect(plan(S.RETRY_SQL, [CONN, 5])).toMatch(/idx_rcpt_retry/)
-    const open = plan(S.OPEN_RECEIPTS_SQL, [CONN, '2026-10-01'])
-    expect(open).toMatch(/idx_rcpt_open/)
-    expect(open).not.toMatch(/TEMP B-TREE/)
-    expect(plan(S.STALE_DISMISS_SQL, [CONN, '2026-09-01', 'x'])).toMatch(/idx_rcpt_open/)
-    const sup = plan(S.STALE_SUPERSEDE_SQL, [CONN, '2026-09-01', 'x'])
-    expect(sup).toMatch(/idx_rcpt_open/)
-    scan(sup)
+    // Branch 1 (stored inside the grace) seeks idx_rcpt_open_age on created_at; branch 2 (base date in the 75-day window) ranges
+    // idx_rcpt_open. Neither can read a suggested history receipt past its grace. No branch may seek the connection alone (whole history).
+    const open = plan(S.OPEN_RECEIPTS_SQL, [CONN, '2026-10-01', '2026-12-05T08:00:00.000Z'])
+    expect(open).toMatch(/idx_rcpt_open_age \(connection_id=\? AND status=\? AND created_at>\?\)/)
+    expect(open).toMatch(/idx_rcpt_open \(connection_id=\? AND <expr>>\?\)/)
+    expect(open).not.toMatch(/SCAN receipts/)
+    expect(open).not.toMatch(/idx_rcpt_review/)
+    const args = [CONN, '2026-09-01', 'x', '2026-12-05T08:00:00.000Z', '2026-09-20T00:00:00.000Z']
+    for (const sql of [S.STALE_DISMISS_SQL, S.STALE_SUPERSEDE_SQL]) {
+      const p = plan(sql, args)
+      // each statement seeks (status, created_at < cutoff) on the age index, once per status; idx_rcpt_open (base <= ?) would read every waiting suggestion
+      expect(p.match(/idx_rcpt_open_age \(connection_id=\? AND status=\? AND created_at<\?\)/g)?.length).toBe(2) // both branches (unmatched, suggested)
+      expect(p).not.toMatch(/idx_rcpt_open \(/)
+      expect(p).not.toMatch(/idx_rcpt_review \(connection_id=\?\)/)
+      scan(p)
+    }
   })
   it('the candidate read ranges idx_txn_date per window and looks edits up by idx_edits_txn and applied matches by idx_match_applied', () => {
     const p = plan(S.CANDIDATE_ROWS_SQL, ['[["2026-12-01","2026-12-10"]]'])
@@ -672,7 +761,7 @@ describe('upload query plans use the 0006 partial indexes', () => {
 
 describe('email SQL stays byte-identical', () => {
   const sha = async (s: string): Promise<string> => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, '0')).join('')
-  it('the email statements keep the text they had before uploads', async () => {
+  it('the email statements keep their pinned text (open/stale re-pinned for the ingest grace)', async () => {
     expect({
       STALE_SUPERSEDE_SQL: await sha(S.STALE_SUPERSEDE_SQL), STALE_DISMISS_SQL: await sha(S.STALE_DISMISS_SQL), OPEN_RECEIPTS_SQL: await sha(S.OPEN_RECEIPTS_SQL),
       APPLIED_SIBLINGS_SQL: await sha(S.APPLIED_SIBLINGS_SQL), RETRY_SQL: await sha(S.RETRY_SQL), KNOWN_IDS_SQL: await sha(S.KNOWN_IDS_SQL),
@@ -702,12 +791,12 @@ describe('uploads are never auto-applied', () => {
   })
 })
 
-// sha256 of each statement as it was before photo uploads (a989a83)
+// sha256 of each statement as it was before photo uploads (a989a83); the open and stale statements were re-pinned for the ingest grace (history scan); the open statement again for tax and shipping (near match)
 const EMAIL_SQL_HASHES: Record<string, string> = {
   APPLIED_SIBLINGS_SQL: '8e77e20354db9dfce76ad4b549dc965e4f3405dc9748f998beb4122e0571442e',
   KNOWN_IDS_SQL: '27e087b7c3af844e81f2a28ea875702708553261c94e678a183682a840058aad',
-  OPEN_RECEIPTS_SQL: '47021f41ec73dfc8f19da7ba159cc16d5a460da6a01e6f447fd21907194a1b11',
+  OPEN_RECEIPTS_SQL: '6aa7ddb7cc9b167fb4184fdbb7002ec930ef6cdf40439b5eba435bb02ada02d7',
   RETRY_SQL: '39ada5646fbb66cc52f7db0d9c9890e5557639d2d6cade505fe9ec074090c782',
-  STALE_DISMISS_SQL: 'e487c9925446d6a3ed3f31f53e73d2f244c1a6bb52c39bc3448a52b81848deda',
-  STALE_SUPERSEDE_SQL: '938669d0ffb5be968d3da22c5b78a2c18fb864f0cc7d9a8ced10765e022faa5a',
+  STALE_DISMISS_SQL: '439e93e79af9e228b73a22b7fcdb3f6d4bdfcfdb041df645d34eebc9fd95a4b4',
+  STALE_SUPERSEDE_SQL: 'f0171c5a84560fd05285bd93defd6f982367a7735d3e775e4db6e3599d92ab85',
 }

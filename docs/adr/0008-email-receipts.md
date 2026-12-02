@@ -57,6 +57,12 @@ who sees whose receipt needs an explicit answer.
    open receipts (suggestions only, whatever `RECEIPTS_AUTO_APPLY` says, and skipping a connection with a
    run open), so new bank rows need not wait for the hour. A connection awaiting reconnect is not read
    but is still re-matched each hour; a disconnected one is not.
+   **Near matches are suggestion-only (migration 0008).** A receipt with no exact and no split candidate may be offered a
+   same-family (or same-merchant) bank row in its window whose amount is off by at most the larger of its parsed tax plus
+   shipping and 15% of its total. The rule is `near`; its score is held below the auto-apply line, so it is never
+   auto-applied and never shown as "Strong", it never takes a row another receipt matches exactly, and it never changes a
+   category a person set. `receipt_matches.rule` had a CHECK listing the rules, so migration 0008 rebuilds the table with
+   `near` added (rows, indexes and trigger unchanged).
 9. **Spend limits stop the run.** A model call that answers 400 (a spend limit on the workspace) or
    429/529 (rate or organisation cap) stops that run, uses up no attempt, and is retried by the next
    hourly run. They are never recorded as a bad receipt. The run records a distinct code (a rejected
@@ -95,3 +101,4 @@ who sees whose receipt needs an explicit answer.
 - **Applying matches automatically from day one.** Rejected until suggestion precision is measured.
 - **Workers AI for extraction.** Rejected for accuracy on messy receipts; a small Claude model does
   the extraction.
+- **History pass and platform senders (2026-12).** A flag-gated pass reads older mail newest first back to a floor day, with its own caps and a KV cursor that never moves the live watermark; the query also names Amazon and PayPal transactional senders; receipts dated past the 75-day rule stay open for a 90-minute ingest grace; after it an unmatched one is dismissed, a suggested one waits for review until 75 days after it was stored (never reloaded for matching; `idx_rcpt_open_age` on (connection_id, status, created_at), appended to 0008, lets the open read and stale sweep skip waiting suggestions, so their reads do not grow with them). A failing history message is skipped after 3 strikes, and a cron run stops after 10 minutes. The ingest grace is keyed on created_at, so a history row first stored as pending and completed by a later retry gets no match (retries draw on the live budget).

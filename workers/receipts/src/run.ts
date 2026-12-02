@@ -8,7 +8,7 @@ import { extractReceipt, extractReceiptImage, type ExtractedReceipt } from './ex
 import { GmailError, RETRY_NEXT_RUN, afterBound, buildReceiptQuery, createGmailClient } from './gmail'
 import { keepDays, selectImageStore, type ImageStoreEnv } from './imageStore'
 import { log } from './log'
-import { COPY_CONSENT_VERSION, ingestOriginal, loadOriginalRow, type OriginalsEnv } from './originalStore'
+import { COPY_CONSENT_VERSION, historyKey, ingestOriginal, type OriginalsEnv } from './originalStore'
 import * as S from './store'
 import { TokenCryptoError, decryptToken, reencryptToken } from './tokenCrypto'
 
@@ -18,6 +18,14 @@ export interface Env extends ReceiptsSecretsEnv, ImageStoreEnv, OriginalsEnv {
   RECEIPTS_MAX_PER_RUN?: string
   RECEIPTS_DAILY_CAP?: string
   RECEIPTS_BACKFILL_DAYS?: string
+  /** History pass kill switch: "1" reads older mail after each live scan; anything else = off. */
+  RECEIPTS_HISTORY?: string
+  /** Oldest day (YYYY-MM-DD) the history pass reads back to; it stops for good there. */
+  RECEIPTS_HISTORY_FLOOR?: string
+  /** History messages handled per connection per run (default 40). */
+  RECEIPTS_HISTORY_PER_RUN?: string
+  /** History messages handled per connection per UTC day (default 800). */
+  RECEIPTS_HISTORY_DAILY_CAP?: string
   RECEIPTS_AUTO_APPLY?: string
   RECEIPTS_AUTO_MIN_SCORE?: string
   /** Photo uploads one person may make per UTC day (the upload route checks it). */
@@ -35,6 +43,9 @@ export interface RunDeps {
 
 /** Budget of a manual (/sync) run: Workers keep waitUntil work alive about 30 s after the response. */
 export const MANUAL_BUDGET_MS = 25_000
+/** Wall-clock budget of the whole hourly cron (all connections): well inside the Worker's 15-minute limit, so a run ends between messages,
+ *  saves its cursor and counts, and the next run continues, instead of being killed with the run lock held. */
+export const CRON_BUDGET_MS = 10 * 60_000
 
 export function jsonResponse(status: number, body: Record<string, unknown>): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } })
@@ -67,6 +78,52 @@ function senderDomain(payload: { headers?: Array<{ name?: string; value?: string
 const SLICE_S = 7 * 86_400
 const MIN_SLICE_S = 3_600
 const MAX_LISTS_PER_RUN = 8
+
+// ---------- history pass ----------
+
+/** The history pass's cursor, one KV value per connection (`hist/<connection>`, no D1 schema). `before` = epoch seconds: mail older than
+ *  it is still to be read (newest first, going back); `day`/`used` = the UTC day's history messages so far; `done` = it reached the floor. */
+export interface HistoryState {
+  v: 1; before: number; day: string; used: number; done: boolean
+  /** Failed-run strikes per message id for the slice in hand (cleared when the cursor moves past it); at HISTORY_MAX_STRIKES it is skipped. */
+  strikes?: Record<string, number>
+}
+const HISTORY_SLICE_S = 7 * 86_400
+/** Runs a history message may end (a Gmail 5xx, a model 400 and the like) before it is skipped and the pass moves on. */
+export const HISTORY_MAX_STRIKES = 3
+const HISTORY_MAX_STRIKE_ENTRIES = 50
+/** Codes that mean this message (or a passing outage), not the whole connection: they strike the message; anything else ends the run as before. */
+const HISTORY_STRIKE_CODES: ReadonlySet<string> = new Set(['api_rejected', 'api_unavailable', 'api_limited', 'max_tokens', 'rate_limited', 'server_error', 'network_error', 'run_failed'])
+
+async function readHistoryState(kv: KVNamespace, connectionId: string): Promise<HistoryState | null> {
+  try {
+    const raw = await kv.get(historyKey(connectionId), 'text')
+    if (!raw) return null
+    const o = JSON.parse(raw) as Partial<HistoryState> | null
+    if (!o || typeof o !== 'object' || typeof o.before !== 'number' || !Number.isFinite(o.before) || typeof o.day !== 'string') return null
+    const strikes: Record<string, number> = {}
+    if (o.strikes && typeof o.strikes === 'object') {
+      for (const [k, n] of Object.entries(o.strikes).slice(0, HISTORY_MAX_STRIKE_ENTRIES)) if (typeof n === 'number' && n > 0) strikes[k] = n
+    }
+    return { v: 1, before: o.before, day: o.day, used: typeof o.used === 'number' && o.used >= 0 ? o.used : 0, done: o.done === true, ...(Object.keys(strikes).length ? { strikes } : {}) }
+  } catch {
+    return null
+  }
+}
+
+/** The floor as epoch seconds, or null when the var is not a YYYY-MM-DD date (the pass then stays off). */
+function historyFloorSec(v: string | undefined): number | null {
+  if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v.trim())) return null
+  const t = Date.parse(`${v.trim()}T00:00:00.000Z`)
+  return Number.isFinite(t) ? Math.floor(t / 1000) : null
+}
+
+/** Messages the history pass may handle this run: 0 when it is off, finished, or out of today's allowance. */
+function historyAllowance(env: Env, kv: KVNamespace | undefined, state: HistoryState | null, now: Date): number {
+  if (env.RECEIPTS_HISTORY !== '1' || !kv || historyFloorSec(env.RECEIPTS_HISTORY_FLOOR) === null || state?.done) return 0
+  const used = state && state.day === now.toISOString().slice(0, 10) ? state.used : 0
+  return Math.max(0, Math.min(Math.floor(intVar(env.RECEIPTS_HISTORY_PER_RUN, 40)), Math.floor(intVar(env.RECEIPTS_HISTORY_DAILY_CAP, 800)) - used))
+}
 
 export const CATEGORIES_SQL = `SELECT id FROM categories WHERE archived = 0 ORDER BY id`
 /** The run is still open and its connection still active (a disconnect pauses or revokes the connection first). */
@@ -156,10 +213,16 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
     return { code: 'key_invalid', watermarkAt: null }
   }
 
+  const histKv = env.RECEIPT_IMAGES_KV
+  const nowDate = clock()
+  let histState = env.RECEIPTS_HISTORY === '1' && histKv ? await readHistoryState(histKv, connectionId) : null
+  let histAllowance = historyAllowance(env, histKv, histState, nowDate)
   const maxPerRun = Math.max(0, Math.floor(intVar(env.RECEIPTS_MAX_PER_RUN, 60)))
-  const remaining = S.capRemaining(intVar(env.RECEIPTS_DAILY_CAP, 150), await S.modelCallsToday(db, connectionId, clock()))
+  // The history pass has its own daily cap, so its calls are not charged against the live cap.
+  const histToday = histState && histState.day === nowDate.toISOString().slice(0, 10) ? histState.used : 0
+  const remaining = S.capRemaining(intVar(env.RECEIPTS_DAILY_CAP, 150), Math.max(0, (await S.modelCallsToday(db, connectionId, nowDate)) - histToday))
   let budget = Math.min(maxPerRun, remaining)
-  if (budget === 0) return { code: 'daily_cap', watermarkAt: null }
+  if (budget === 0 && histAllowance === 0) return { code: 'daily_cap', watermarkAt: null }
 
   const gmail = createGmailClient({ clientId, clientSecret, refreshToken, fetch: doFetch })
   const model = env.RECEIPTS_MODEL?.trim() || 'claude-haiku-5-5'
@@ -169,13 +232,12 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
   let handledMs = 0 // internalDate of the message the last handle() stored (0 when it stored none)
   let wmMs = 0 // the watermark this run may move to (see the slice loop)
 
-  /** Keep the sanitized original of a just-stored receipt (lightbox plan section 2). Retention counts from the receipt's own created_at:
-   *  `createdAt` for a fresh insert, one primary-key read for a retried row. Never throws and never changes the receipt. */
-  const keepOriginal = async (receiptId: string, gmailMsgId: string, payload: GmailPart, createdAt: Date | null): Promise<void> => {
+  /** Keep the sanitized original of a just-stored receipt (lightbox plan section 2). Retention counts from the email's own date
+   *  (`emailDate`, the message's internalDate), so mail already past the retention gets no copy and history mail expires on its own
+   *  schedule. Never throws and never changes the receipt. */
+  const keepOriginal = async (receiptId: string, gmailMsgId: string, payload: GmailPart, emailDate: string): Promise<void> => {
     try {
-      let createdAtIso = createdAt?.toISOString() ?? null
-      if (createdAtIso === null) createdAtIso = (await loadOriginalRow(db, receiptId))?.createdAt ?? null
-      if (createdAtIso === null) return
+      const createdAtIso = `${emailDate}T00:00:00.000Z` // the retention start (the argument keeps its old name)
       const outcome = await ingestOriginal(env, gmail, { connectionId, receiptId, gmailMsgId, createdAtIso, payload, canWrite: () => S.connectionIsActive(db, connectionId) }, clock().getTime())
       // One fixed event per stored copy (no ids), so a systematic "nothing readable" shows up in the logs instead of hiding behind the marker.
       if (outcome === 'stored' || outcome === 'marker' || outcome === 'nothing') log(`original_${outcome === 'nothing' ? 'none' : outcome}`)
@@ -229,13 +291,96 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       receiptId = ins.id
     }
     if (stored) {
-      if (receipt.status !== 'skipped' && conn.consentVersion >= COPY_CONSENT_VERSION) await keepOriginal(receiptId, gmailId, msg.payload, retry ? null : insertedAt)
+      if (receipt.status !== 'skipped' && conn.consentVersion >= COPY_CONSENT_VERSION) await keepOriginal(receiptId, gmailId, msg.payload, emailDate)
       if (receipt.status === 'skipped') counts.skipped++
       else counts.extracted++
       // Only a stored message counts as handled: one the insert guard dropped (a disconnect landed) must not move the watermark.
       handledMs = msg.internalDateMs
     }
     return null
+  }
+
+  /** The live scan's lower bound (watermark minus 2 days, or now minus the backfill on the first run): the history pass starts just below it. */
+  const liveFloorSec = afterBound(S.watermarkMs(conn), clock().getTime(), intVar(env.RECEIPTS_BACKFILL_DAYS, 14))
+  let queriesCache: Awaited<ReturnType<typeof S.loadReceiptQueries>> | null = null
+  const getQueries = async () => (queriesCache ??= await S.loadReceiptQueries(db))
+
+  /** The history pass: after the live scan, older mail newest first in date slices, from the cursor down to the floor. Same query, dedupe,
+   *  parsing and consent gates as the live scan (it calls the same `handle`); its own per-run and daily caps; the live watermark is untouched.
+   *  The cursor moves past a slice only when the slice was listed and handled completely. Logs counts only. Returns a run-ending code or null. */
+  const historyPass = async (): Promise<string | null> => {
+    const floor = historyFloorSec(env.RECEIPTS_HISTORY_FLOOR)
+    if (!histKv || floor === null || histAllowance <= 0) return null
+    const now = clock()
+    const today = now.toISOString().slice(0, 10)
+    const state: HistoryState = histState && !histState.done
+      ? { ...histState, ...(histState.day === today ? {} : { day: today, used: 0 }) }
+      : { v: 1, before: liveFloorSec, day: today, used: 0, done: false }
+    const maxLists = deps.maxLists ?? MAX_LISTS_PER_RUN
+    let len = HISTORY_SLICE_S
+    let lists = 0
+    let handled = 0
+    let struck = 0
+    let skipped = 0
+    let hcode: string | null = null
+    try {
+      while (lists < maxLists && histAllowance > 0 && !timeUp()) {
+        if (state.before <= floor) { state.done = true; break }
+        const start = Math.max(floor, state.before - len)
+        const listed = await gmail.listMessageIds(buildReceiptQuery(await getQueries(), start, state.before), { pageSize: 100, maxPages: 2 })
+        lists++
+        if (listed.more && len > MIN_SLICE_S) {
+          len = Math.max(MIN_SLICE_S, Math.floor(len / 2))
+          continue
+        }
+        counts.listed += listed.ids.length
+        const { fresh } = await S.filterNewMessageIds(db, connectionId, listed.ids)
+        let complete = true
+        for (const gid of fresh) { // newest first, as Gmail lists
+          if ((state.strikes?.[gid] ?? 0) >= HISTORY_MAX_STRIKES) continue // a poison message: skipped, the slice goes on without it
+          if (histAllowance <= 0 || timeUp()) { complete = false; break }
+          histAllowance--
+          state.used++
+          handled++
+          let c: string | null
+          try {
+            c = await handle(gid, null)
+          } catch (e) {
+            if (e instanceof GmailError && e.code === 'needs_reconnect') throw e
+            c = e instanceof GmailError ? e.code : 'run_failed'
+          }
+          if (!c) continue
+          if (!HISTORY_STRIKE_CODES.has(c)) { hcode = c; complete = false; break } // not_active, auth_failed: the whole run ends
+          // A per-message or passing failure: it is not the run's error (live scanning is fine). Strike the message and stop the pass for
+          // this run with the cursor in place; at HISTORY_MAX_STRIKES the message is skipped on later runs.
+          const strikes = (state.strikes ??= {})
+          if (!(gid in strikes) && Object.keys(strikes).length >= HISTORY_MAX_STRIKE_ENTRIES) strikes[gid] = HISTORY_MAX_STRIKES
+          else strikes[gid] = (strikes[gid] ?? 0) + 1
+          struck++
+          log('history_message_failed', { strikes: strikes[gid] }, c)
+          if (strikes[gid] >= HISTORY_MAX_STRIKES) { skipped++; continue } // the last strike skips it now rather than a run later
+          complete = false
+          break
+        }
+        if (!complete) break
+        delete state.strikes
+        // A slice at the shortest length that still has more pages lost its oldest messages (listing is newest first, cut at 2 pages); one
+        // hour with over 200 matching messages does not happen in a mailbox, so the cursor moves on rather than re-list the same 200.
+        state.before = start
+        if (state.before <= floor) { state.done = true; break }
+        len = Math.min(HISTORY_SLICE_S, len * 2)
+      }
+    } finally {
+      // Never leave a cursor behind for a connection that was disconnected meanwhile.
+      try {
+        if (await S.connectionIsActive(db, connectionId)) await histKv.put(historyKey(connectionId), JSON.stringify(state))
+      } catch {
+        // The next run re-lists from the old cursor; stored ids are skipped.
+      }
+      histState = state
+      log('history_pass', { slices: lists, handled, struck, skipped, done: state.done ? 1 : 0 }, hcode)
+    }
+    return hcode
   }
 
   try {
@@ -254,10 +399,10 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       // New messages in oldest-first time slices. Gmail lists newest first and a list is capped (2 pages), so a slice that
       // still has more pages is halved until it fits; the watermark moves to a slice's end only when that slice was listed
       // completely and every fresh message in it was handled, otherwise only to the newest message handled (a prefix).
-      const queries = await S.loadReceiptQueries(db)
+      const queries = await getQueries()
       const nowMs = clock().getTime()
       const nowSec = Math.floor(nowMs / 1000)
-      let cursor = afterBound(S.watermarkMs(conn), nowMs, intVar(env.RECEIPTS_BACKFILL_DAYS, 14))
+      let cursor = liveFloorSec
       let len = SLICE_S
       const maxLists = deps.maxLists ?? MAX_LISTS_PER_RUN
       for (let lists = 0; lists < maxLists && cursor <= nowSec && budget > 0 && !timeUp();) {
@@ -299,6 +444,7 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
         len = Math.min(SLICE_S, len * 2) // a slice that fit says the mail is thinner here: grow back toward a week
       }
     }
+    if (!code && histAllowance > 0 && !timeUp()) code = await historyPass()
   } catch (e) {
     if (e instanceof GmailError) {
       code = e.code
