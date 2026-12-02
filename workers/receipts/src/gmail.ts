@@ -1,15 +1,17 @@
 // Gmail REST client for the receipts Worker: fetch only, no SDK, scope gmail.readonly only (plan: sections 2, 5, 9).
-// Read-only by construction: the only Gmail calls are GET users/me/messages (list) and GET users/me/messages/{id},
-// and the only other call is the OAuth token refresh. There is no modify, send, label or trash method.
+// Read-only by construction: the only Gmail calls are GET users/me/messages (list), GET users/me/messages/{id} and
+// GET users/me/messages/{id}/attachments/{attachmentId} (inline images of a stored original), and the only other
+// call is the OAuth token refresh. There is no modify, send, label or trash method.
 // Errors are fixed codes: never a token, address, subject or message content (the response body is never copied
 // into an error). Logging is the caller's job and takes the code only.
-import type { GmailPart } from './bodyText'
+import { b64urlToBytes, type GmailPart } from './bodyText'
 
 export type GmailErrorCode =
   | 'needs_reconnect' // invalid_grant, or a 401 that survived one refresh, or a missing scope
   | 'rate_limited' // 429 or a Gmail rate-limit 403: stop this run, retry next run
   | 'server_error' // 5xx: stop this run, retry next run
   | 'network_error' // fetch threw: stop this run, retry next run
+  | 'not_found' // 404/410 on an attachment fetch only (the message or part is gone); getMessage keeps client_error
   | 'client_error' // any other 4xx (bad request, invalid_client): a config problem, not a retry
   | 'bad_response' // 2xx with a body that is not what the API documents
 
@@ -29,6 +31,7 @@ export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly'
 const TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const MESSAGES_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages'
 const HEX_ID = /^[0-9a-f]{8,32}$/
+const ATTACHMENT_ID = /^[A-Za-z0-9_-]{1,2048}$/
 
 export interface GmailMessage {
   /** Gmail's opaque hex message id (re-checked here). */
@@ -62,6 +65,8 @@ export interface GmailClient {
   listMessageIds(query: string, opts?: { pageSize?: number; maxPages?: number }): Promise<ListResult>
   /** messages.get with format=full. */
   getMessage(id: string): Promise<GmailMessage>
+  /** messages.attachments.get: the decoded bytes of one attachment part. A deleted message or part is GmailError('not_found'). */
+  getAttachment(messageId: string, attachmentId: string): Promise<Uint8Array>
 }
 
 function classify(status: number): GmailErrorCode {
@@ -116,8 +121,8 @@ export function createGmailClient(opts: GmailClientOptions): GmailClient {
     accessToken = token
   }
 
-  /** GET a Gmail URL as JSON. 401: one refresh and one retry, then needs_reconnect. */
-  async function getJson(url: string): Promise<unknown> {
+  /** GET a Gmail URL as JSON. 401: one refresh and one retry, then needs_reconnect. `notFound`: a 404 or 410 is 'not_found'. */
+  async function getJson(url: string, notFound = false): Promise<unknown> {
     if (!accessToken) await refreshAccessToken()
     for (let attempt = 0; ; attempt++) {
       const res = await send(url, { method: 'GET', headers: { authorization: `Bearer ${accessToken}` } })
@@ -143,6 +148,7 @@ export function createGmailClient(opts: GmailClientOptions): GmailClient {
           }
           throw new GmailError('needs_reconnect')
         }
+        if (notFound && (res.status === 404 || res.status === 410)) throw new GmailError('not_found')
         throw new GmailError(classify(res.status))
       }
       try {
@@ -193,7 +199,16 @@ export function createGmailClient(opts: GmailClientOptions): GmailClient {
     return { id, internalDateMs: ms, payload: j.payload as GmailPart }
   }
 
-  return { refreshAccessToken, listMessageIds, getMessage }
+  async function getAttachment(messageId: string, attachmentId: string): Promise<Uint8Array> {
+    if (!HEX_ID.test(messageId) || !ATTACHMENT_ID.test(attachmentId)) throw new GmailError('client_error')
+    const j = (await getJson(`${MESSAGES_URL}/${messageId}/attachments/${encodeURIComponent(attachmentId)}`, true)) as { data?: unknown } | null
+    if (!j || typeof j !== 'object' || typeof j.data !== 'string') throw new GmailError('bad_response')
+    const bytes = b64urlToBytes(j.data)
+    if (bytes.length === 0) throw new GmailError('bad_response')
+    return bytes
+  }
+
+  return { refreshAccessToken, listMessageIds, getMessage, getAttachment }
 }
 
 // ---------- query builder ----------

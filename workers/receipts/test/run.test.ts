@@ -492,8 +492,8 @@ describe('router', () => {
     }
   })
 
-  it('has exactly the sync, exchange, disconnect, upload, upload-delete and image routes; every other path is a 404 with a fixed body', async () => {
-    expect(Object.keys(ROUTES)).toEqual(['/sync', '/exchange', '/disconnect', '/upload', '/upload-delete', '/image'])
+  it('has exactly the sync, exchange, disconnect, upload, upload-delete, image and original routes; every other path is a 404 with a fixed body', async () => {
+    expect(Object.keys(ROUTES)).toEqual(['/sync', '/exchange', '/disconnect', '/upload', '/upload-delete', '/image', '/original'])
     const ctx = { waitUntil() {} } as unknown as ExecutionContext
     for (const p of ['/', '/sync/', '/SYNC', '/exchange-x', '/__proto__', '/constructor', '/toString', '/sync/../x', '/%73ync']) {
       const res = await handleFetch(new Request(`https://receipts.internal${p}`, { method: 'POST', body: '{}' }), makeEnv(), ctx)

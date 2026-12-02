@@ -20,7 +20,7 @@ const fail = (status: number, code: string): Response => jsonResponse(status, { 
 const empty = (status: number): Response => new Response(null, { status, headers: { 'cache-control': 'no-store' } })
 
 /** The header address if it is on the allowlist; otherwise a ready 403 (503 when the list is missing). */
-async function caller(request: Request, env: Env): Promise<{ email: string } | { res: Response }> {
+export async function caller(request: Request, env: Env): Promise<{ email: string } | { res: Response }> {
   const email = (request.headers.get(EMAIL_HEADER) ?? '').trim().toLowerCase()
   if (email.length < 3 || email.length > 254) return { res: fail(403, 'not_allowed') }
   const allowed = await allowedEmails(env)
