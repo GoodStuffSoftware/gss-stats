@@ -326,9 +326,10 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
  * Auto-apply only ever runs for an email connection and only when RECEIPTS_AUTO_APPLY is "1": an upload is
  * never auto-applied (the SQL also holds source = 'email'). Fills `counts` as it goes when given.
  */
-export async function rematch(env: Env, scope: S.ReceiptScope, now: Date, counts?: S.RunCounts): Promise<{ suggested: number; autoApplied: number }> {
+export async function rematch(env: Env, scope: S.ReceiptScope, now: Date, counts?: S.RunCounts, opts: { suggestOnly?: boolean } = {}): Promise<{ suggested: number; autoApplied: number }> {
   const db = env.BUDGET_DB
-  const enabled = scope.kind === 'connection' && S.autoApplyEnabled(env.RECEIPTS_AUTO_APPLY)
+  // suggestOnly (the bare re-match paths: /rematch, a needs_reconnect connection) turns auto-apply off whatever RECEIPTS_AUTO_APPLY says.
+  const enabled = scope.kind === 'connection' && !opts.suggestOnly && S.autoApplyEnabled(env.RECEIPTS_AUTO_APPLY)
   const minScore = intVar(env.RECEIPTS_AUTO_MIN_SCORE, 90)
   const open = await S.loadOpenReceipts(db, scope, now)
   const { rows, takenTxnIds } = await S.loadCandidateRows(db, open)
@@ -340,6 +341,35 @@ export async function rematch(env: Env, scope: S.ReceiptScope, now: Date, counts
   const autoApplied = await S.autoApplyMatches(db, written.proposals, now, { enabled, minScore })
   if (counts) counts.autoApplied = autoApplied
   return { suggested: written.suggested, autoApplied }
+}
+
+export interface RematchAllResult { suggested: number; scopes: number; failed: number }
+
+/**
+ * Re-match without a Gmail read, suggestions only (never auto-applied). Connections in `statuses` whose owner is on the allowlist, and
+ * with no open run (the running job re-matches its own connection at its end, so this scope is skipped, never raced); with
+ * `uploads`, every allowlisted uploader's open uploads too. One query lists the connections, one lists the uploaders; each scope then
+ * costs what `rematch` costs. Returns null when the allowlist is unavailable. A scope that fails is counted and the rest go on.
+ * Overlap with a run that starts a moment after the listing is harmless: the writes are idempotent upserts guarded by status, and
+ * this path writes no category and applies nothing.
+ */
+export async function rematchScopes(env: Env, statuses: readonly string[], uploads: boolean, now: Date): Promise<RematchAllResult | null> {
+  const db = env.BUDGET_DB
+  const allowed = await allowedEmails(env)
+  if (allowed === null) return null
+  const out: RematchAllResult = { suggested: 0, scopes: 0, failed: 0 }
+  const scopes: S.ReceiptScope[] = (await S.loadRematchConnections(db, statuses, now))
+    .filter((c) => allowed.has(c.ownerEmail.trim().toLowerCase())).map((c) => ({ kind: 'connection', connectionId: c.id }))
+  if (uploads) for (const email of await S.loadOpenUploaders(db)) if (allowed.has(email)) scopes.push({ kind: 'upload', email })
+  for (const scope of scopes) {
+    try {
+      out.suggested += (await rematch(env, scope, now, undefined, { suggestOnly: true })).suggested
+      out.scopes++
+    } catch {
+      out.failed++
+    }
+  }
+  return out
 }
 
 // ---------- photo uploads ----------

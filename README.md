@@ -2865,6 +2865,12 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   - **Cleaned copies.** A sanitized copy of each receipt email is kept in private KV for 183 days, owner-only by
     default, and older receipts are backfilled hourly. See [ADR 0011](docs/adr/0011-receipt-originals.md). Vars: Worker
     `RECEIPTS_ORIGINALS` (`"1"` = on, the kill switch), `RECEIPTS_ORIGINALS_PER_RUN` (backfill messages per hourly run, default 20); Pages `RECEIPTS_ORIGINAL_SHARE` (`owner` default, or `both`).
+  - **When matching runs.** After each connection's hourly mail read, after each person's upload retries, and on
+    request: the receipts Worker's internal `POST /rematch` (service binding only) re-matches every allowed person's
+    open receipts and answers `{ok, suggested, scopes}`. It only suggests (never auto-applies, whatever
+    `RECEIPTS_AUTO_APPLY` is) and skips a connection with a run open. A connection in `needs_reconnect` is not read
+    but its saved receipts are re-matched each hour; a disconnected one is not. See
+    [ADR 0008](docs/adr/0008-email-receipts.md).
   - **Consent and viewer.** The consent wording is versioned (`CONSENT_VERSION`); a connection made under older wording sees the card once more and agrees with one click (`POST /api/budget/email/consent`), and copies start only after that. A transaction with a matched receipt shows a button that opens the shared receipt lightbox (photo or saved email, Previous and Next); the copy is served by `GET /api/budget/email/receipts/:id/original`. See [ADR 0011](docs/adr/0011-receipt-originals.md).
   - **Names (values never in the repo).** Secrets Store, read by the Worker `gss-budget-receipts` only:
     `RECEIPTS_GMAIL_CLIENT_ID`, `RECEIPTS_GMAIL_CLIENT_SECRET`, `RECEIPTS_TOKEN_KEY`, `RECEIPTS_TOKEN_KEY_OLD`,

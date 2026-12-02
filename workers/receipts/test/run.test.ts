@@ -492,8 +492,8 @@ describe('router', () => {
     }
   })
 
-  it('has exactly the sync, exchange, disconnect, upload, upload-delete, image and original routes; every other path is a 404 with a fixed body', async () => {
-    expect(Object.keys(ROUTES)).toEqual(['/sync', '/exchange', '/disconnect', '/upload', '/upload-delete', '/image', '/original'])
+  it('has exactly the sync, rematch, exchange, disconnect, upload, upload-delete, image and original routes; every other path is a 404 with a fixed body', async () => {
+    expect(Object.keys(ROUTES)).toEqual(['/sync', '/rematch', '/exchange', '/disconnect', '/upload', '/upload-delete', '/image', '/original'])
     const ctx = { waitUntil() {} } as unknown as ExecutionContext
     for (const p of ['/', '/sync/', '/SYNC', '/exchange-x', '/__proto__', '/constructor', '/toString', '/sync/../x', '/%73ync']) {
       const res = await handleFetch(new Request(`https://receipts.internal${p}`, { method: 'POST', body: '{}' }), makeEnv(), ctx)
@@ -1080,5 +1080,120 @@ describe('a run keeps the email original', () => {
     await S.insertReceipt(db.d1, { connectionId: CONN, gmailMsgId: hexId(0), emailDate: '2026-12-01', extracted: null, failureCode: 'extract_invalid' }, new Date(NOW.getTime() - 200 * DAY_MS))
     await run(origEnv(o), makeNet({ messages: 1 }))
     expect(o.puts).toEqual([])
+  })
+})
+
+// ---------- the bare re-match: POST /rematch and the needs_reconnect cron step ----------
+describe('re-match without a Gmail read', () => {
+  const ctx = { waitUntil() {} } as unknown as ExecutionContext
+  const post = (env = makeEnv(), method = 'POST') => handleFetch(new Request('https://receipts.internal/rematch', { method }), env, ctx)
+  let n = 0
+  /** An open email receipt of exactly 12.34 on 2026-12-01 for `connId` (inserted while that connection is active). */
+  async function seed(connId = CONN): Promise<string> {
+    const r = await S.insertReceipt(db.d1, {
+      connectionId: connId, gmailMsgId: hexId(100 + n++), emailDate: '2026-12-01', senderDomain: 'shop.example.com', model: 'test-model',
+      extracted: { status: 'ok', kind: 'purchase', merchant: 'Fake Mart', paymentVia: 'card', cardLast4: null, orderRef: `FM-${n}`, receiptDate: '2026-12-01', relatedDate: null,
+        currency: 'USD', totalCents: 1234, taxCents: null, shippingCents: null, charges: [], chargesJson: '[]', items: [] },
+    }, NOW)
+    return r.id
+  }
+  const setStatus = (id: string, status: string) => db.exec(`UPDATE email_connections SET status = '${status}'${status === 'needs_reconnect' || status === 'revoked' ? ', token_ct = NULL, token_iv = NULL, key_id = NULL' : ''} WHERE id = '${id}'`)
+  const matches = () => db.all<{ receipt_id: string; status: string }>('SELECT receipt_id, status FROM receipt_matches')
+  const bank = () => insertTxn(db, { posted_date: '2026-12-02', amount_cents: -1234, merchant_name: 'Fake Mart' })
+
+  it('suggests for an active and a needs_reconnect connection and for an uploader, and answers counts only', async () => {
+    await addConn(CONN_B, OTHER)
+    const a = await seed(CONN)
+    const b = await seed(CONN_B)
+    setStatus(CONN_B, 'needs_reconnect')
+    const mem = memKv()
+    const up = await addUpload(mem, { email: OWNER })
+    await upRun(upEnv(mem), makeNet()) // read it: an open upload
+    expect(rcpt(up).status).toBe('unmatched')
+    bank()
+    const res = await post()
+    const body = await res.json()
+    expect(res.status).toBe(200)
+    expect(Object.keys(body as object).sort()).toEqual(['ok', 'scopes', 'suggested'])
+    expect(body).toMatchObject({ ok: true, scopes: 3 })
+    expect(new Set(matches().map((m) => m.receipt_id)).size).toBe((body as { suggested: number }).suggested)
+    expect(rcpt(a).status).not.toBe('unmatched')
+    void b; void up
+  })
+
+  it('skips a not_active (paused) connection, and a person off the allowlist', async () => {
+    await addConn(CONN_B, OTHER)
+    await seed(CONN)
+    await seed(CONN_B)
+    bank()
+    setStatus(CONN, 'paused')
+    expect(await (await post()).json()).toMatchObject({ ok: true, scopes: 1 })
+    setStatus(CONN, 'active')
+    expect(await (await post(makeEnv({ RECEIPTS_ALLOWED_EMAILS: sec(OTHER) }))).json()).toMatchObject({ ok: true, scopes: 1 })
+    expect((await post(makeEnv({ RECEIPTS_ALLOWED_EMAILS: sec('') }))).status).toBe(503)
+  })
+
+  it('skips a connection with an open run, takes it again once the run is closed or stale, and writes nothing for it meanwhile', async () => {
+    const id = await seed()
+    bank()
+    const runId = await S.createRun(db.d1, CONN, 'manual', new Date())
+    expect(await (await post()).json()).toMatchObject({ ok: true, scopes: 0, suggested: 0 })
+    expect(count('receipt_matches')).toBe(0)
+    await S.finishRun(db.d1, runId, { ...S.ZERO_COUNTS }, null, new Date())
+    expect(await (await post()).json()).toMatchObject({ ok: true, scopes: 1, suggested: 1 })
+    expect(rcpt(id).status).toBe('suggested')
+    // a crashed run row (open but older than the lock window) does not block forever
+    db.exec(`UPDATE receipt_sync_runs SET finished_at = NULL, started_at = '2020-01-01T00:00:00.000Z' WHERE id = ${runId}`)
+    expect(await (await post()).json()).toMatchObject({ scopes: 1 })
+  })
+
+  it('never auto-applies, even with RECEIPTS_AUTO_APPLY=1 and an exact unique match; the bank row is untouched', async () => {
+    const id = await seed()
+    const t = bank()
+    db.exec(`UPDATE transactions SET updated_by = 'script:load' WHERE id = '${t}'`)
+    const before = snapshotTxns()
+    const body = await (await post(makeEnv({ RECEIPTS_AUTO_APPLY: '1' }))).json()
+    expect(body).toMatchObject({ ok: true, suggested: 1 })
+    expect(matches()).toEqual([{ receipt_id: id, status: 'suggested' }])
+    expect(rcpt(id).status).toBe('suggested')
+    expect(snapshotTxns()).toBe(before)
+    expect((await rematch(makeEnv({ RECEIPTS_AUTO_APPLY: '1' }), { kind: 'connection', connectionId: CONN }, NOW, undefined, { suggestOnly: true })).autoApplied).toBe(0)
+  })
+
+  it('leaves a manual category alone and never re-suggests a rejected pair', async () => {
+    const id = await seed()
+    const t = bank()
+    db.exec(`UPDATE transactions SET category_id = 'dining', category_source = 'manual', updated_by = 'user-a@example.com' WHERE id = '${t}'`)
+    const before = snapshotTxns()
+    await post(makeEnv({ RECEIPTS_AUTO_APPLY: '1' }))
+    expect(snapshotTxns()).toBe(before)
+    db.exec(`UPDATE receipt_matches SET status = 'rejected' WHERE receipt_id = '${id}'`)
+    expect(await (await post()).json()).toMatchObject({ ok: true, suggested: 0 })
+    expect(matches()).toEqual([{ receipt_id: id, status: 'rejected' }])
+  })
+
+  it('only POST is accepted', async () => {
+    expect((await post(makeEnv(), 'GET')).status).toBe(405)
+  })
+
+  it('the cron re-matches a needs_reconnect connection (no Gmail call, no auto-apply) and does nothing for a not_active one', async () => {
+    await addConn(CONN_B, OTHER)
+    const a = await seed(CONN)
+    const b = await seed(CONN_B)
+    setStatus(CONN, 'needs_reconnect')
+    setStatus(CONN_B, 'paused')
+    bank()
+    const net = makeNet({ messages: 0 })
+    vi.stubGlobal('fetch', net.fetch)
+    try {
+      await handleScheduled(makeEnv({ RECEIPTS_AUTO_APPLY: '1' }))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(net.urls).toEqual([])
+    expect(count('receipt_sync_runs')).toBe(0)
+    expect(matches()).toEqual([{ receipt_id: a, status: 'suggested' }])
+    expect(rcpt(a).status).toBe('suggested')
+    expect(rcpt(b).status).toBe('unmatched')
   })
 })
