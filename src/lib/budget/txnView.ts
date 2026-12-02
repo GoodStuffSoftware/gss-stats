@@ -185,9 +185,11 @@ export function matchesSearch(t: Txn, search: string): boolean {
 
 export function filterTxns(rows: readonly Txn[], p: TxnViewPrefs, ctx: TxnViewContext): Txn[] {
   const personOf = new Map(ctx.accounts.map((a) => [a.id, a.personId ?? null]))
+  // A pick is a shown name; a merchant key saved by an earlier version becomes the name its loaded row shows, so it
+  // keeps every row of that name, as its chip says.
+  const picked = new Set(p.merchants.length ? canonMerchantPicks(p.merchants, rows) : [])
   return rows.filter((t) => {
-    // A pick is a shown name; a merchant key saved by an earlier version of the list still matches its rows.
-    if (p.merchants.length && !p.merchants.includes(merchantValue(t)) && !p.merchants.includes(t.merchantKey)) return false
+    if (p.merchants.length && !picked.has(merchantValue(t))) return false
     if (p.categories.length && !p.categories.includes(categoryValue(t))) return false
     if (p.accounts.length && !p.accounts.includes(t.accountId)) return false
     if (p.people.length) {

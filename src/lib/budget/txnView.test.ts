@@ -124,10 +124,20 @@ describe('merchant and category options', () => {
     expect(merchantOptions(trio, { merchants: [{ key: 'dune cafe', label: 'Dune Cafe' }], categories: [] }, noPicks)).toHaveLength(1)
   })
   it('a merchant key saved by an earlier version still filters, and shows as its name', () => {
-    expect(ids(filterTxns(trio, prefs({ merchants: ['dune-cafe-b'] }), ctx))).toEqual(['v2'])
+    expect(ids(filterTxns(trio, prefs({ merchants: ['dune-cafe-b'] }), ctx))).toEqual(['v1', 'v2', 'v3']) // every row of the shown name, as the chip says
     expect(canonMerchantPicks(['dune-cafe-b', 'dune-cafe-a'], trio)).toEqual(['dune cafe'])
     const opts = merchantOptions(trio, null, { ...noPicks, merchants: ['dune-cafe-b'] })
     expect(opts).toHaveLength(1)
+  })
+  it('a 200-character shown name is pickable, filters its rows, and the picks still save under the strict prefs schema', () => {
+    const long = 'Long Shop ' + 'x'.repeat(190)
+    const lr = [txn({ id: 'l1', merchantKey: 'long-1', merchantName: '', description: long }), txn({ id: 'l2', merchantKey: 'long-2', merchantName: long }), rows[0]]
+    const opt = merchantOptions(lr, null, noPicks).find((c) => c.label === long)!
+    expect(opt.value.length).toBeLessThanOrEqual(120)
+    expect(ids(filterTxns(lr, prefs({ merchants: [opt.value] }), ctx))).toEqual(['l1', 'l2'])
+    const saved = prefs({ merchants: [opt.value] })
+    expect(parseTxnViewPrefs(JSON.parse(JSON.stringify(saved)), true)).not.toBeNull()
+    expect(fitPrefs(saved)).not.toBeNull()
   })
   it('Needs review never narrows the choices: the facets carry the whole range, the loaded review rows add nothing missing', () => {
     const reviewRows = [txn({ id: 'n1', merchantKey: 'acme', merchantName: 'Acme Market', categoryId: null, needsReview: true })]

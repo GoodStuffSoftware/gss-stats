@@ -171,5 +171,7 @@ export function merchantKey(clean: string): MerchantKey {
  * (one per wording on the statement) can show the same name, and the person sees names, so a filter choice is a name.
  */
 export function storeNameKey(label: string): string {
-  return label.replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+  return label.replace(/\s+/g, ' ').trim().toLocaleLowerCase().slice(0, STORE_NAME_KEY_MAX)
 }
+/** The longest merchant pick key: the saved filter state's per-item limit (`ITEM_MAX` in txnView.ts), so a long raw description still saves. */
+export const STORE_NAME_KEY_MAX = 120

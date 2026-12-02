@@ -929,7 +929,12 @@ describe('BudgetSection: remembers where you left off (saved view per login)', (
     // turning it on this visit is never written to the saved view
     w.findComponent(SpendingPanel).vm.$emit('review-only', true)
     await flushPromises()
+    // another change makes the view save, so the check below cannot pass on an empty list
+    await w.get('[data-testid="budget-person-p2"]').trigger('click')
+    await flushPromises()
     await vi.advanceTimersByTimeAsync(5000)
+    expect(puts.length).toBeGreaterThan(0)
+    expect(puts.at(-1)!.view).toMatchObject({ person: 'p2' })
     expect(puts.every((x) => x.view.review === false)).toBe(true)
   })
 

@@ -202,6 +202,17 @@ describe('GET /api/budget/transactions', () => {
       expect(keys(await facets({ scope: 'all' }))).toContain('a transfer')
     })
 
+    it('the client request (scope=all&review=1): spending kinds plus flagged rows of any kind, not every row', async () => {
+      insertTxn(db, { kind: 'transfer', merchant_key: 'plain-move', merchant_name: 'Plain Move', category_id: 'travel', needs_review: 0 })
+      insertTxn(db, { kind: 'transfer', merchant_key: 'flagged-move', merchant_name: 'Flagged Move', category_id: 'gifts', needs_review: 1, review_reason: 'low_confidence' })
+      const on = await facets({ scope: 'all', review: '1' })
+      expect(keys(on)).toContain('flagged move')
+      expect(keys(on)).not.toContain('plain move')
+      expect(on.categories).toContain('gifts')
+      expect(on.categories).not.toContain('travel')
+      expect(keys(await facets({ scope: 'all' }))).toContain('plain move')
+    })
+
     it('uncategorized rows list as __none__', async () => {
       insertTxn(db, { merchant_key: 'no-cat-shop', merchant_name: 'No Cat Shop', category_id: null })
       expect((await facets()).categories).toContain('__none__')

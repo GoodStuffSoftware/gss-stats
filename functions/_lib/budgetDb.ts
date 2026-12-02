@@ -427,7 +427,7 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): 
 /**
  * The choices of the table's Merchant and Category filters: every store NAME and category with a row in the range, person
  * and scope, whatever page the list has loaded, and inside the drill path (category, merchant, account), so a drilled
- * level lists what can actually produce rows there. Left out: the cursor, the Needs review narrowing (flagged rows of every kind are included while it is on), and the toolbar's own
+ * level lists what can actually produce rows there. Left out: the cursor, the Needs review narrowing (flagged rows of any kind are added to the spending kinds while it is on, whatever scope the client sends), and the toolbar's own
  * picks and search (the toggle and the picks are applied client-side and never narrow the choices: with review on, the
  * list still offers every category and store of the range, small ones included). Stores are grouped by the name the table
  * shows (case and spacing ignored), not by merchant key: one name can sit on several keys. One grouped read over the date
@@ -438,7 +438,8 @@ export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   const params: Array<string | number> = [q.from, q.to, idsJson]
   // The kinds the list can show in this view: spending kinds, plus every flagged row when Needs review is on (buildTxnList lists
   // flagged rows of any kind then), so a flagged transfer's category is offered in the review view.
-  if (q.scope === 'spending') where.push(q.review ? `(kind IN (${SPENDING_SQL}) OR needs_review = 1)` : `kind IN (${SPENDING_SQL})`)
+  if (q.review) where.push(`(kind IN (${SPENDING_SQL}) OR needs_review = 1)`)
+  else if (q.scope === 'spending') where.push(`kind IN (${SPENDING_SQL})`)
   if (q.category !== undefined) {
     const c = categoryFragment(q.category)
     where.push(c.sql)
@@ -448,7 +449,7 @@ export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   if (q.account !== undefined) { where.push('account_id = ?'); params.push(q.account) }
   const shown = `COALESCE(NULLIF(merchant_name, ''), description)`
   return {
-    sql: `SELECT lower(trim(${shown})) AS name_key, MIN(${shown}) AS label, category_id FROM transactions WHERE ${where.join(' AND ')} GROUP BY name_key, category_id LIMIT ?`,
+    sql: `SELECT lower(trim(${shown})) AS name_key, MIN(${shown}) AS label, category_id FROM transactions INDEXED BY idx_txn_date WHERE ${where.join(' AND ')} GROUP BY name_key, category_id LIMIT ?`,
     params: [...params, MAX_FACET_ROWS],
   }
 }

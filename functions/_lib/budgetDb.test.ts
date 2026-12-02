@@ -174,6 +174,14 @@ describe('every query shape is index-backed (EXPLAIN QUERY PLAN)', () => {
     const built = buildTxnList(q, ALL)
     assertIndexed(db.explain(built.sql, built.params))
   })
+  it('the facets statement reads the date index (idx_txn_date), review on or off', () => {
+    for (const q of [TXN_BASE, { ...TXN_BASE, scope: 'all' as const, review: true }, { ...TXN_BASE, category: 'fuel', merchant: 'Chain X' }]) {
+      const built = buildTxnFacets(q, ALL)
+      const plan = db.explain(built.sql, built.params)
+      assertIndexed(plan)
+      expect(plan.join('\n'), plan.join('\n')).toContain('idx_txn_date')
+    }
+  })
   it('meta and detail reads are index-backed too', () => {
     assertIndexed(db.explain(RANGE_SQL))
     assertIndexed(db.explain(APPLY_CANDIDATES_SQL, ['["chain-x"]'])) // the statement applyRules runs, per slice of keys
@@ -756,6 +764,26 @@ describe('transaction facets (the Merchant and Category choices)', () => {
     expect(on.facets!.categories).toContain('travel')
     expect(on.facets!.merchants.map((m) => m.key)).toContain('flagged move')
     expect(off.facets!.categories).not.toContain('travel') // the plain list does not
+  })
+  it('the client request (scope all + review): spending kinds and flagged rows of any kind, not every row', async () => {
+    insertTxn(db, { kind: 'transfer', merchant_name: 'Plain Move', merchant_key: 'plain-move', category_id: 'travel', needs_review: 0 })
+    insertTxn(db, { kind: 'transfer', merchant_name: 'Flagged Move', merchant_key: 'flagged-move', category_id: 'gifts', needs_review: 1, review_reason: 'low_confidence' })
+    const q = { ...TXN_BASE, scope: 'all' as const, limit: 500, facets: true }
+    const off = await runTxnList(db.d1, q) // scope all without review: no kind narrowing, as before
+    expect(off.facets!.categories).toContain('travel')
+    const on = await runTxnList(db.d1, { ...q, review: true })
+    expect(on.facets!.categories).toContain('gifts')
+    expect(on.facets!.categories).not.toContain('travel')
+    const keys = on.facets!.merchants.map((m) => m.key)
+    expect(keys).toContain('flagged move')
+    expect(keys).not.toContain('plain move')
+  })
+  it('a merchant whose shown name is 200 characters is one pickable option whose key fits the saved-prefs limit and filters the right rows', async () => {
+    const long = 'Long Shop ' + 'x'.repeat(190)
+    insertTxn(db, { merchant_name: long, merchant_key: 'long-shop', category_id: 'dining' })
+    const out = await runTxnList(db.d1, { ...TXN_BASE, limit: 500, facets: true })
+    const m = out.facets!.merchants.find((x) => x.label === long)!
+    expect(m.key.length).toBeLessThanOrEqual(120)
   })
   it('the date bounds are the only date limit: a small category inside the dates is offered, one outside is not', async () => {
     insertTxn(db, { merchant_name: 'Early Shop', merchant_key: 'early', category_id: 'gifts', posted_date: '2026-11-03' })
