@@ -866,9 +866,12 @@ export async function assertPerson(db: D1Database, person: string): Promise<void
   if (!p) throw badRequest('person: unknown person')
 }
 
+/** The debt account ids in a person's scope (?1 = 'all' or a person id): their own debts plus shared ones. */
+export const DEBT_SCOPE_SQL = `SELECT id FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL)`
+
 /** The four reads behind the debts list (accounts, latest statements, latest typed balances, cosigned ids), for one `db.batch`. */
 export function debtsStatements(db: D1Database, person: string): D1PreparedStatement[] {
-  const scope = `SELECT id FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL)`
+  const scope = DEBT_SCOPE_SQL
   return [
     db.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL) ORDER BY sort, id`).bind(person),
     db.prepare(

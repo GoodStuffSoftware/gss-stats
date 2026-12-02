@@ -42,6 +42,8 @@ const PATHS = [
   '/api/budget/prefs',
   '/api/budget/assets', // Budget Assets summary: the same gate (real handler covered in assets/index.test.ts)
   '/api/budget/assets?person=alex',
+  '/api/budget/assets/trend', // Budget Assets trend: the same gate (real handler covered in assets/trend.test.ts)
+  '/api/budget/assets/trend?person=alex&from=2026-09-01&to=2026-12-01',
   '/api/Budget/meta',
   '/api//budget/meta',
   '/api/%62udget/meta',

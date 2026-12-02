@@ -3,9 +3,9 @@
 // The Assets summary read (GET /api/budget/assets): linked bank accounts that are assets, typed-in (manual) assets, and the
 // debts, in ONE db.batch. The model (defaults, person rule, totals) is src/lib/budget/assets.ts; the shapes are in types.ts.
 
-import { assetDefaults, computeTotals, filterByPerson, resolvePerson } from '../../src/lib/budget/assets'
-import type { AccountKind, AssetRow, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
-import { assertPerson, debtsStatements, mapDebts } from './budgetDb'
+import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, resolvePerson, shapeTrend, type TrendSeries } from '../../src/lib/budget/assets'
+import type { AccountKind, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
+import { DEBT_SCOPE_SQL, assertPerson, debtsStatements, mapDebts } from './budgetDb'
 
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
@@ -95,4 +95,92 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
     assets, debts,
     firstDay: strOrNull(first.results[0]?.d),
   }
+}
+
+// ---------- the trend (GET /api/budget/assets/trend) -------------------------------------------------
+
+/** Every live manual asset, shaped like MANUAL_LATEST_SQL's rows but with no value (the values come from MANUAL_VALUES_SQL). */
+export const MANUAL_LIST_SQL = `SELECT id, label, asset_type, property_kind, tax_type, person_id, NULL AS as_of, NULL AS value_cents
+FROM manual_assets WHERE archived = 0 ORDER BY sort, created_at, id`
+
+/** The day range over every account, answered from the covering index alone. ?1 = from, ?2 = to; reads LOOKBACK_DAYS before `from` to seed carry-forward. */
+export const TREND_DAYS_SQL = `SELECT bank_account_id, day, balance_cents FROM bank_balance_days WHERE day >= date(?1, '-${LOOKBACK_DAYS} days') AND day <= ?2`
+
+/** Typed values of the live manual assets up to ?1 (= to): a primary-key search per asset. */
+export const MANUAL_VALUES_SQL = `SELECT asset_id, as_of, value_cents FROM manual_asset_values
+WHERE asset_id IN (SELECT id FROM manual_assets WHERE archived = 0) AND as_of <= ?1`
+
+/** How far before `from` the debt range reads, so a monthly statement or typed balance can carry in. */
+const DEBT_LOOKBACK_DAYS = 92
+
+/** Statement closing balances in range for the person's debts. ?1 = person, ?2 = from, ?3 = to. Primary-key search on (account_id, period_end). */
+export const DEBT_STMT_RANGE_SQL = `SELECT account_id, period_end, closing_balance_cents FROM statements
+WHERE account_id IN (${DEBT_SCOPE_SQL}) AND closing_balance_cents IS NOT NULL
+  AND period_end BETWEEN date(?2, '-${DEBT_LOOKBACK_DAYS} days') AND ?3`
+
+/** Typed or bank-synced debt balances in range for the person's debts. ?1 = person, ?2 = from, ?3 = to. Primary-key search on (account_id, as_of). */
+export const DEBT_BAL_RANGE_SQL = `SELECT account_id, as_of, balance_cents FROM debt_balances
+WHERE account_id IN (${DEBT_SCOPE_SQL}) AND as_of BETWEEN date(?2, '-${DEBT_LOOKBACK_DAYS} days') AND ?3`
+
+type Point = { day: string; cents: number }
+const dayAdd = (d: string, n: number): string => new Date(Date.parse(`${d}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10)
+
+/**
+ * shapeTrend only carries a value dated within LOOKBACK_DAYS of `from`. A typed value or a monthly debt statement can be
+ * older, so the newest point before the lookback is re-dated to the lookback's first day: it still seeds the window.
+ */
+function carryIn(points: Point[], from: string): Point[] {
+  const lookFrom = dayAdd(from, -LOOKBACK_DAYS)
+  const old = points.filter((p) => p.day < lookFrom)
+  if (old.length === 0) return points
+  const newest = old.reduce((a, b) => (b.day >= a.day ? b : a))
+  return [{ day: lookFrom, cents: newest.cents }, ...points.filter((p) => p.day >= lookFrom)]
+}
+
+/** Net worth, assets and debts per day for from..to (inclusive ISO dates) for `person`. One batch; shaping is shapeTrend's. */
+export async function loadAssetTrend(db: D1Database, email: string, person: string, from: string, to: string, now: Date = new Date()): Promise<AssetTrendResponse> {
+  await assertPerson(db, person)
+  const results = await db.batch<Row>([
+    db.prepare(LINKED_SQL).bind(email.trim().toLowerCase()),
+    db.prepare(MANUAL_LIST_SQL),
+    db.prepare(TREND_DAYS_SQL).bind(from, to),
+    db.prepare(MANUAL_VALUES_SQL).bind(to),
+    db.prepare(FIRST_DAY_SQL),
+    db.prepare(DEBT_STMT_RANGE_SQL).bind(person, from, to),
+    db.prepare(DEBT_BAL_RANGE_SQL).bind(person, from, to),
+    ...debtsStatements(db, person),
+  ])
+  const [linked, manual, days, values, first, stmts, bals, ...debtResults] = results
+  const rows: AssetRow[] = []
+  for (const r of linked.results) { const a = mapLinked(r, now); if (a) rows.push(a) }
+  for (const r of manual.results) rows.push(mapManual(r))
+  // Only counted assets in the person's scope; counted = 0 stays out of every total, as in the summary.
+  const kept = new Map<string, AssetType>()
+  for (const a of filterByPerson(rows, person === 'all' ? null : person)) if (a.counted) kept.set(`${a.ref.kind}:${a.ref.id}`, a.assetType)
+
+  const pts = new Map<string, Point[]>()
+  const push = (key: string, day: string, cents: number) => { const l = pts.get(key); if (l) l.push({ day, cents }); else pts.set(key, [{ day, cents }]) }
+  for (const r of days.results) if (r.balance_cents != null) push(`bank:${str(r.bank_account_id)}`, str(r.day), Number(r.balance_cents))
+  for (const r of values.results) push(`manual:${str(r.asset_id)}`, str(r.as_of), Number(r.value_cents))
+
+  const series: TrendSeries[] = []
+  for (const [key, kind] of kept) series.push({ kind, points: carryIn(pts.get(key) ?? [], from) })
+
+  // Debts: typed balances, then statements (a statement wins a same-day tie, as in the list), then the newest known point of
+  // each debt (loadDebts' reads), which carries in when it is older than the range.
+  const debtPts = new Map<string, Point[]>()
+  const pushDebt = (id: string, day: string, cents: number) => { const l = debtPts.get(id); if (l) l.push({ day, cents }); else debtPts.set(id, [{ day, cents }]) }
+  for (const r of bals.results) pushDebt(str(r.account_id), str(r.as_of), Number(r.balance_cents))
+  for (const r of stmts.results) pushDebt(str(r.account_id), str(r.period_end), Number(r.closing_balance_cents))
+  let debtFirst: string | null = null
+  for (const d of mapDebts(debtResults)) {
+    const own = debtPts.get(d.accountId) ?? []
+    if (d.balanceCents != null && d.asOf != null && d.asOf <= to && !own.some((p) => p.day === d.asOf)) own.push({ day: d.asOf, cents: d.balanceCents })
+    for (const p of own) if (debtFirst == null || p.day < debtFirst) debtFirst = p.day
+    if (!d.cosigned) series.push({ kind: 'debt', points: carryIn(own, from) })
+  }
+
+  const shaped = shapeTrend(series, from, to)
+  const known = [strOrNull(first.results[0]?.d), debtFirst].filter((x): x is string => x != null).sort()
+  return { ...shaped, firstDay: known[0] ?? null }
 }
