@@ -10,6 +10,8 @@ import { classifyRow } from '../../../src/lib/budget/classifyRow'
 import { daysBetween } from '../../../src/lib/budget/dates'
 import { dedupeKey } from '../../../src/lib/budget/dedupe'
 import { pairTransfers } from '../../../src/lib/budget/pairing'
+import { SPENDING_KINDS } from '../../../src/lib/budget/types'
+import { buildHistory, emptyHistory, historyKeysFor, type History } from '../../../src/lib/budget/history'
 import { sameDayKey } from '../../../src/lib/budget/review'
 import { pairUpdateSql } from '../../../src/lib/budget/sqlFile'
 import { log } from './log'
@@ -43,6 +45,8 @@ export interface State {
   candidates: Map<string, Candidate[]> // by bank account id (boundary candidates)
   /** Rows Plaid removed: txn id -> whether a person touched it, and its pair partner. */
   removedFacts: Map<string, { touched: boolean; pairId: string | null }>
+  /** What a person or a rule filed this update's merchants under before (history.ts); empty when the update inserts nothing. */
+  history: History
   /** D1 queries loadState issued (for the per-invocation budget). */
   queries: number
 }
@@ -121,6 +125,13 @@ export const SQL = {
   pairCandidates: `SELECT id, account_id, posted_date, amount_cents, kind, counterparty_last4 FROM transactions
     WHERE posted_date BETWEEN ?1 AND ?2 AND pair_id IS NULL AND pending = 0 AND kind_source NOT IN ('manual','rule')
     AND category_source <> 'manual' AND instr(updated_by,'@') = 0`,
+  // The history evidence (history.ts): the person- and rule-categorized spending rows of the merchant keys given as one JSON array
+  // in ?1 (idx_txn_merchant), grouped, so the read returns a few rows per merchant, not every purchase. Used by the sync's decide
+  // and by the re-categorize pass. 'auto' rows are never evidence; the kinds are the spending kinds (SPENDING_KINDS).
+  history: `SELECT merchant_key, merchant_name, category_id, category_source, COUNT(*) AS n FROM transactions
+    WHERE merchant_key IN (SELECT value FROM json_each(?1)) AND category_source IN ('manual','rule') AND category_id IS NOT NULL
+    AND kind IN (${SPENDING_KINDS.map((k) => `'${k}'`).join(',')})
+    GROUP BY merchant_key, merchant_name, category_id, category_source`,
   // The pending rows that post in this update: still pending in D1 when the read above runs, so they get their own read. Same guards.
   postedFacts: (n: number) => `SELECT id, account_id, kind, counterparty_last4 FROM transactions WHERE id IN (${marks(n)})
     AND pair_id IS NULL AND kind_source NOT IN ('manual','rule') AND category_source <> 'manual' AND instr(updated_by,'@') = 0`,
@@ -130,6 +141,35 @@ type Row = Record<string, unknown>
 const s = (v: unknown): string => String(v)
 const sn = (v: unknown): string | null => (v === null || v === undefined ? null : String(v))
 const nn = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v))
+
+/** The rows of SQL.accounts and SQL.rules as the classifier's types (shared with the re-categorize pass). */
+export const accountsOf = (rows: Row[]): Account[] => rows.map((r) => ({
+  id: s(r.id), label: s(r.label), kind: s(r.kind) as Account['kind'], personId: sn(r.person_id), last4: sn(r.last4),
+  isDebt: Number(r.is_debt) === 1, inSpending: Number(r.in_spending) === 1, creditLimitCents: nn(r.credit_limit_cents), aprBp: nn(r.apr_bp),
+}))
+export const rulesOf = (rows: Row[]): MerchantRule[] => rows.map((r) => ({
+  id: s(r.id), merchantKey: s(r.merchant_key), storeNo: sn(r.store_no), accountId: sn(r.account_id), amountMinCents: nn(r.amount_min_cents),
+  amountMaxCents: nn(r.amount_max_cents), setCategoryId: sn(r.set_category_id), setKind: sn(r.set_kind) as TxnKind | null,
+  debtAccountId: sn(r.debt_account_id), displayName: sn(r.display_name), confidence: Number(r.confidence), review: Number(r.review) === 1,
+  reviewReason: sn(r.review_reason) as ReviewReason | null, source: s(r.source) as MerchantRule['source'], active: Number(r.active) === 1,
+}))
+
+/**
+ * The history evidence for these texts (descriptions and Plaid merchant names): ONE indexed read by merchant_key (see SQL.history),
+ * and none at all when there is no text. The name tier of the lookup is fed from the rows that read returns; a name whose key
+ * is not among them is not reached until a name index exists (stage 2, migration 0007).
+ */
+export async function loadHistory(db: D1Database, texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): Promise<{ history: History; queries: number }> {
+  const keys = historyKeysFor(texts, rules)
+  if (keys.length === 0) return { history: emptyHistory(), queries: 0 }
+  const r = await db.prepare(SQL.history).bind(JSON.stringify(keys)).all<Row>()
+  return {
+    history: buildHistory((r.results ?? []).map((x) => ({
+      merchantKey: s(x.merchant_key), merchantName: s(x.merchant_name), categoryId: s(x.category_id), source: s(x.category_source), count: Number(x.n),
+    }))),
+    queries: 1,
+  }
+}
 
 export async function loadState(db: D1Database, itemId: string, norm: Normalized, now: Date): Promise<State> {
   let queries = 3
@@ -142,16 +182,8 @@ export async function loadState(db: D1Database, itemId: string, norm: Normalized
   for (const r of ba.results ?? []) {
     accounts.set(s(r.plaid_account_id), { id: s(r.id), plaidAccountId: s(r.plaid_account_id), accountId: sn(r.account_id), sync: s(r.sync), syncFrom: sn(r.sync_from) })
   }
-  const budgetAccounts: Account[] = (ac.results ?? []).map((r) => ({
-    id: s(r.id), label: s(r.label), kind: s(r.kind) as Account['kind'], personId: sn(r.person_id), last4: sn(r.last4),
-    isDebt: Number(r.is_debt) === 1, inSpending: Number(r.in_spending) === 1, creditLimitCents: nn(r.credit_limit_cents), aprBp: nn(r.apr_bp),
-  }))
-  const rules: MerchantRule[] = (ru.results ?? []).map((r) => ({
-    id: s(r.id), merchantKey: s(r.merchant_key), storeNo: sn(r.store_no), accountId: sn(r.account_id), amountMinCents: nn(r.amount_min_cents),
-    amountMaxCents: nn(r.amount_max_cents), setCategoryId: sn(r.set_category_id), setKind: sn(r.set_kind) as TxnKind | null,
-    debtAccountId: sn(r.debt_account_id), displayName: sn(r.display_name), confidence: Number(r.confidence), review: Number(r.review) === 1,
-    reviewReason: sn(r.review_reason) as ReviewReason | null, source: s(r.source) as MerchantRule['source'], active: Number(r.active) === 1,
-  }))
+  const budgetAccounts = accountsOf(ac.results ?? [])
+  const rules = rulesOf(ru.results ?? [])
 
   const ids = new Set<string>()
   for (const t of [...norm.added, ...norm.modified]) {
@@ -191,7 +223,12 @@ export async function loadState(db: D1Database, itemId: string, norm: Normalized
     queries++
     for (const x of r.results ?? []) removedFacts.set(s(x.id), { touched: Number(x.touched) === 1, pairId: sn(x.pair_id) })
   }
-  return { now, accounts, budgetAccounts, rules, mapped, candidates, removedFacts, queries }
+
+  // History for the rows this update will insert (a mapped id is a modify, a mapped pending id posts in place: neither is classified).
+  const fresh = [...norm.added, ...norm.modified].filter((t) => !mapped.has(t.plaidTxnId) && !(t.pendingTransactionId && mapped.has(t.pendingTransactionId)))
+  const h = await loadHistory(db, fresh.flatMap((t) => [t.description, t.merchantName]), rules)
+  queries += h.queries
+  return { now, accounts, budgetAccounts, rules, mapped, candidates, removedFacts, history: h.history, queries }
 }
 
 // ---- decide (no D1 access) ------------------------------------------------------------------------------------------
@@ -259,7 +296,8 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
     // 5. insert, classified by the statement load's own classifier.
     const id = await dedupeKey({ accountId: acct.accountId, postedDate: t.postedDate, amountCents: t.amountCents, clean: '', occurrence: 0, bankRef: t.bankRef })
     const { n, mk, cat, confidence, flags } = classifyRow(
-      { description: t.description, amountCents: t.amountCents, postedDate: t.postedDate }, budget, st.budgetAccounts, st.rules, seenSameDay)
+      { description: t.description, amountCents: t.amountCents, postedDate: t.postedDate, merchantHint: t.merchantName },
+      budget, st.budgetAccounts, st.rules, seenSameDay, { history: st.history })
     seenSameDay.add(sameDayKey(acct.accountId, t.postedDate, t.amountCents))
     const row: NewRow = {
       id, accountId: acct.accountId, bankAccountId: acct.id, plaidTxnId: t.plaidTxnId, bankRef: t.bankRef, ...fieldsOf(t),
@@ -453,7 +491,11 @@ const zeroCounts = (): Counts => ({ added: 0, modified: 0, removed: 0, inserted:
 const addCounts = (to: Counts, c: Counts): void => { for (const k of Object.keys(to) as Array<keyof Counts>) to[k] += c[k] }
 
 /** D1 queries used so far in this Worker invocation (an estimate from the calls we make; a db.batch counts as one). */
-export interface QueryBudget { used: number }
+export interface QueryBudget {
+  used: number
+  /** Rows the tick's syncs inserted (set by syncItem): the gate for the re-categorize pass and the receipts re-match. */
+  inserted?: number
+}
 
 /**
  * One Item: claim, run row, token, then the update in chunks of CHUNK_PAGES pages: fetch, decide, pair, apply, and the cursor
@@ -519,6 +561,7 @@ export async function syncItem(db: D1Database, env: Env, client: PlaidClient, ke
       pairs += plan.pairs.length
       const batches = await applyPlan(db, plan, { itemId, runId, now, runStart, pages, nextCursor: res.nextCursor, more: res.more, chunk, counts: { ...totals }, base, historical: res.historical || historicalBefore, initial: res.initial })
       budget.used += st.queries + 1 + batches + Math.ceil(plan.inPlace.filter((p) => p.pending === 0).length / CHUNK)
+      budget.inserted = (budget.inserted ?? 0) + plan.counts.inserted
       cursor = res.nextCursor
       if (!res.more) break
       // Another chunk only if its worst case still fits (see TICK_QUERY_BUDGET: the rest of the invocation is reserved on top of it).

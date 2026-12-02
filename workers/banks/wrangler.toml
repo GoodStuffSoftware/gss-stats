@@ -27,6 +27,12 @@ binding = "BUDGET_DB"
 database_name = "gss-budget"
 database_id = "1194bb36-100d-480e-baed-61d545e7873c"
 
+# Service Binding to the receipts Worker: after a sync that inserted rows, the banks Worker asks it to re-match open receipts
+# (POST /rematch, no body, fire and forget). Not a public route; a missing binding or a failed call only skips the re-match.
+[[services]]
+binding = "RECEIPTS"
+service = "gss-budget-receipts"
+
 # Account-level Secrets Store (the same store workers/receipts uses); secret name = binding name.
 [[secrets_store_secrets]]
 binding = "PLAID_CLIENT_ID"

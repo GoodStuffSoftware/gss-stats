@@ -6,7 +6,8 @@ import { log } from './log'
 import { handleLinkToken } from './linkToken'
 import { handleExchange } from './exchange'
 import { handleWebhook } from './webhook'
-import { syncTick } from './apply'
+import { syncTick, type QueryBudget } from './apply'
+import { recategorize } from './recategorize'
 import { reconnectCheck } from './reconnectCheck'
 import { handleUnlink } from './unlink'
 import { handleAccountsRefresh } from './accounts'
@@ -112,7 +113,7 @@ export async function handleFetch(request: Request, env: Env, ctx: ExecutionCont
 }
 
 /** The cron (every ten minutes): sync the due Items, then the daily reconnect check, then liabilities and balances (plan 4.5). Plaid is reached only through `deps.fetch`. */
-export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}): Promise<void> {
+export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}, ctx?: Pick<ExecutionContext, 'waitUntil'>): Promise<void> {
   const d = planDeps(deps)
   log('scheduled_start')
   const keys = await readKeys(env)
@@ -120,10 +121,31 @@ export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}): P
     log('scheduled_skip', {}, 'keys_missing')
     return
   }
+  const budget: QueryBudget = { used: 0 }
   try {
-    await syncTick(env, d.fetch, keys, d.now)
+    await syncTick(env, d.fetch, keys, d.now, budget)
   } catch {
     log('scheduled_failed', {}, 'sync_tick')
+  }
+  const inserted = budget.inserted ?? 0
+  // The re-categorize pass: after a sync that inserted rows, and otherwise once an hour (the first tick of the hour, 1 read when idle).
+  if (inserted > 0 || d.now().getUTCMinutes() < 10) {
+    try {
+      await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', d.now(), budget)
+    } catch {
+      log('scheduled_failed', {}, 'recategorize')
+    }
+  }
+  // New rows may match an open receipt: ask the receipts Worker to re-match (fire and forget; a missing binding, a 404 from a
+  // receipts Worker without the route, or a rejection only skips it).
+  if (inserted > 0 && env.RECEIPTS && typeof env.RECEIPTS.fetch === 'function') {
+    try {
+      const call = Promise.resolve(env.RECEIPTS.fetch('https://receipts/rematch', { method: 'POST' })).then(() => undefined, () => undefined)
+      if (ctx?.waitUntil) ctx.waitUntil(call)
+      else await call
+    } catch {
+      log('scheduled_failed', {}, 'rematch')
+    }
   }
   try {
     await reconnectCheck(env.BUDGET_DB, env, createPlaidClient({ env, fetch: d.fetch, now: d.now }), keys, d.now())
@@ -140,6 +162,6 @@ export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}): P
 export default {
   fetch: (request: Request, env: Env, ctx: ExecutionContext): Promise<Response> => handleFetch(request, env, ctx),
   scheduled: (_event: ScheduledController, env: Env, ctx: ExecutionContext): void => {
-    ctx.waitUntil(handleScheduled(env))
+    ctx.waitUntil(handleScheduled(env, {}, ctx))
   },
 }

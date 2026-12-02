@@ -16,8 +16,15 @@ export async function readSecret(b: SecretBinding | undefined): Promise<string> 
   }
 }
 
+/** A Service Binding to another Worker (only fetch is used). */
+export interface ServiceBinding {
+  fetch(input: string | Request, init?: RequestInit): Promise<Response>
+}
+
 export interface Env {
   BUDGET_DB: D1Database
+  /** The receipts Worker (gss-budget-receipts); optional so a missing binding is a no-op. */
+  RECEIPTS?: ServiceBinding
   PLAID_CLIENT_ID?: SecretBinding
   PLAID_SECRET?: SecretBinding
   BANKS_TOKEN_KEY?: SecretBinding

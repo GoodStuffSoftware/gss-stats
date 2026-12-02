@@ -33,10 +33,11 @@ export const TICK_QUERY_BUDGET = 600
  * whole units of at most 2. The costliest update is an added posted row whose pending id is mapped (posts in place) and pairs with
  * an existing row: 2 ids to look up, 1 posted-facts id, 4 statements (in-place unit 2 + pair unit 2). Removals (1 id, 1 touched
  * id, 2 statements) and plain inserts (1-2 ids, 4 statements) cost less. So, per chunk:
- *   loadState  3 config + ceil(6,000/90) = 67 mapped + 1 boundary read per synced account (50 at link, exchange.ts MAX_ACCOUNTS) = 120
+ *   loadState  3 config + ceil(6,000/90) = 67 mapped + 1 boundary read per synced account (50 at link, exchange.ts MAX_ACCOUNTS)
+ *              + 1 merchant history read (categorized rows for the update's merchant keys, one indexed read)               = 121
  *   planPairs  ceil(3,000/90) = 34 posted-facts + 1 range read                                                                  =  35
  *   applyPlan  12,000 statements, 50 two-statement units per batch = 120 (+1 for an import row) + 1 tail batch                 = 122
- * 277 in all, rounded up to 280. An Item that gains accounts past 50 later adds one read per account; the 250 margin below covers it.
+ * 278 in all, rounded up to 280. An Item that gains accounts past 50 later adds one read per account; the 250 margin below covers it.
  */
 export const WORST_CHUNK_QUERIES = 280
 /** Reserved for the reconnect check and the liabilities tick that run after the sync half in the same invocation. */
@@ -277,6 +278,11 @@ export interface BankTxn {
   bankRef: string
   /** Digits masked, whitespace collapsed, at most 300. The classifier input; Plaid's own category is not stored. */
   description: string
+  /**
+   * Plaid's cleaned merchant name when it differs from the description (masked like it), else null. Only a second wording for the
+   * classifier's rule and history lookups (classifyRow merchantHint); never stored, so the description stays what it was.
+   */
+  merchantName: string | null
 }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -300,6 +306,8 @@ export function normalize(t: PlaidTxn): BankTxn | null {
   const txnDate = validDate(t.authorized_date) ? t.authorized_date : null
   const pendingId = typeof t.pending_transaction_id === 'string' && ID.test(t.pending_transaction_id) ? t.pending_transaction_id : null
   const text = typeof t.name === 'string' && t.name.trim() !== '' ? t.name : typeof t.merchant_name === 'string' ? t.merchant_name : ''
+  const description = maskDigits(text.replace(/\s+/g, ' ').trim()).slice(0, 300)
+  const mn = typeof t.merchant_name === 'string' ? maskDigits(t.merchant_name.replace(/\s+/g, ' ').trim()).slice(0, 300) : ''
   return {
     plaidTxnId: id,
     plaidAccountId: acct,
@@ -309,6 +317,7 @@ export function normalize(t: PlaidTxn): BankTxn | null {
     pending: t.pending === true ? 1 : 0,
     pendingTransactionId: pendingId,
     bankRef: `plaid:${id}`,
-    description: maskDigits(text.replace(/\s+/g, ' ').trim()).slice(0, 300),
+    description,
+    merchantName: mn !== '' && mn !== description ? mn : null,
   }
 }
