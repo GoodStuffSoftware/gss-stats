@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.92.0] — 2026-12-02
+
 ### Added
 - **Receipt button and viewer** — a transaction with a matched receipt now has a button that opens the receipt, the photo or the saved email, with Previous and Next to step through the other receipts in the list.
 - **Saved copies of email receipts** — each matched email receipt is kept as a cleaned copy for 183 days, visible only to you, so the viewer can show the original; existing receipts are filled in automatically, and disconnecting Gmail removes every copy.
