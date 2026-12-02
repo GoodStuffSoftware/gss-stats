@@ -13,6 +13,7 @@ import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount, formatDate } from '../../lib/budget/tableModel'
 import type { AssetRow, AssetsResponse, AssetType, Person } from '../../lib/budget/types'
 import DrillPie, { type PieSlice } from '../charts/DrillPie.vue'
+import AssetTrendCard from './AssetTrendCard.vue'
 import Crumbs from '../nav/Crumbs.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
 
@@ -256,6 +257,8 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       </section>
 
       <div class="ap-compare" data-testid="compare-slot"><slot name="compare" /></div>
+
+      <AssetTrendCard :person="person ?? 'all'" :dark="dark" />
 
       <p class="ap-foot" data-testid="assets-footnote">Facts only. This page does not give financial advice.</p>
     </template>
