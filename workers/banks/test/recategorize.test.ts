@@ -12,7 +12,7 @@ import { HISTORY_SQL } from '../../../src/lib/budget/historyRead'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import {
   CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL, STMT_CURSOR_WRITE,
-  STMT_LOOKUPS_MAX, STMT_MAX_QUERIES, STMT_MERCHANT_ROWS_MAX, STMT_RULES_MAX, STMT_RULES_SQL, STMT_ROW_LOOKUPS_MAX, STMT_ROWS_READ_MAX, STMT_SIZE_SQL, STMT_START, STMT_WINDOW,
+  EVIDENCE, STMT_EVIDENCE_ENDS, STMT_EVIDENCE_SQL, STMT_KEY_LOOKUPS_MAX, STMT_MAX_QUERIES, STMT_NAME_LOOKUPS_MAX, STMT_RULES_MAX, STMT_RULES_SQL, STMT_ROWS_READ_MAX, STMT_START, STMT_WINDOW,
   STMT_WINDOW_SQL, recategorize, recategorizeStatements, statementsDue, stmtRowsReadMax,
 } from '../src/recategorize'
 
@@ -637,22 +637,22 @@ describe('statement rows', () => {
     stmtRow(ZEBRA); stmtRow(QUOKKA)
     await recS()
     const line = lines.find((l) => l.includes('"recategorize_statements"'))!
-    expect(JSON.parse(line)).toMatchObject({ event: 'recategorize_statements', window: 2, taken: 2, stopped: 0, big_rows: 0, big_lookups: 0, planned: 1, written: 1, wrapped: 1 })
+    expect(JSON.parse(line)).toMatchObject({ event: 'recategorize_statements', window: 2, taken: 2, stopped: 0, key_lookups: 2, name_lookups: 2, planned: 1, written: 1, wrapped: 1 })
     expect(Number.isInteger(JSON.parse(line).rows_read)).toBe(true)
     expect(JSON.parse(line).rows_read).toBeGreaterThan(3)
     expect(line).not.toMatch(/ZEBRA|QUOKKA/i)
   })
 
-  it('a run with work: cursor, window, accounts, rules, size check, one history read, one batch; the budget never undercounts', async () => {
+  it('a run with work: cursor, window, accounts, rules, one evidence read, one batch; the budget never undercounts', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
     for (let i = 0; i < 3; i++) stmtRow(ZEBRA)
     const before = db.statements.length
     const budget = { used: 0 }
     expect(await recS(PROD, budget)).toBe(3)
     const q = queriesSince(before, [3])
-    expect(q).toBe(7) // the window is short: the cursor stays at the start and is not written
+    expect(q).toBe(6) // the window is short: the cursor stays at the start and is not written
     expect(budget.used).toBeGreaterThanOrEqual(q)
-    expect(db.statements.slice(before, before + 6)).toEqual([STMT_CURSOR_SQL, STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_SIZE_SQL, HISTORY_SQL])
+    expect(db.statements.slice(before, before + 5)).toEqual([STMT_CURSOR_SQL, STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_EVIDENCE_SQL])
   })
 
   it('idle: the cursor and the (empty) window only, and no write', async () => {
@@ -728,12 +728,12 @@ describe('statement rows', () => {
     expect(cursorRow()).toBeUndefined()
   })
 
-  it('big merchants get the rules only: no history, no keywords; counts only in the log; small merchants in the same window are still filed', async () => {
+  it('big merchants get the full order too: a rule first, then their history (even over a keyword), no rules-only path; counts only in the log', async () => {
     const BIG = shop(900)
-    const BIG_KEYWORD = 'BIG GROCERY STORE' // history (dining) would beat the keyword (groceries): a big merchant gets neither
+    const BIG_KEYWORD = 'BIG GROCERY STORE' // history (dining) beats the keyword (groceries), as for any other merchant
     const BIG_RULED = shop(901)
     run('BEGIN')
-    for (const d of [BIG, BIG_KEYWORD, BIG_RULED]) evidence(d, 'dining', 'manual', STMT_MERCHANT_ROWS_MAX + 1)
+    for (const d of [BIG, BIG_KEYWORD, BIG_RULED]) evidence(d, 'dining', 'manual', 200)
     run('COMMIT')
     evidence(ZEBRA, 'shopping', 'manual', 2)
     addRule('rule-big-00000001', keyOf(BIG_RULED).key, { category: 'fuel' })
@@ -741,19 +741,19 @@ describe('statement rows', () => {
     const bigKeyword = stmtRow(BIG_KEYWORD)
     const bigRuled = stmtRow(BIG_RULED)
     const small = stmtRow(ZEBRA)
-    const bigBefore = snap([big, bigKeyword])
-    const queries = db.statements.length
-    expect(await recS()).toBe(2)
-    expect(snap([big, bigKeyword])).toEqual(bigBefore)
+    const before = db.statements.length
+    expect(await recS()).toBe(4)
+    expect(row(big)).toMatchObject({ category_id: 'dining', category_source: 'auto', needs_review: 0 })
+    expect(row(bigKeyword)).toMatchObject({ category_id: 'dining', category_source: 'auto' })
     expect(row(bigRuled)).toMatchObject({ category_id: 'fuel', category_source: 'rule', needs_review: 0 })
     expect(row(small)).toMatchObject({ category_id: 'shopping', category_source: 'auto' })
     const log = stmtLogs().pop()!
-    expect(log).toMatchObject({ window: 4, taken: 4, big_rows: 3, planned: 2, written: 2 })
-    expect(Number(log.big_lookups)).toBeGreaterThanOrEqual(3)
+    expect(log).toMatchObject({ window: 4, taken: 4, stopped: 0, planned: 4, written: 4 })
+    expect(log).not.toHaveProperty('big_rows')
     expect(lines.join('\n')).not.toMatch(/HOWLER|GROCERY|ZEBRA/i)
-    // the history read was for the small merchant only: it names no big merchant
-    const hist = (db.statements.slice(queries).filter((s) => s === HISTORY_SQL)).length
-    expect(hist).toBe(1)
+    // one evidence read for all four, never HISTORY_SQL
+    expect(db.statements.slice(before).filter((s) => s === STMT_EVIDENCE_SQL)).toHaveLength(1)
+    expect(db.statements.slice(before)).not.toContain(HISTORY_SQL)
   })
 
   it('statementsDue is the hourly slot: UTC minute under 10', () => {
@@ -775,7 +775,7 @@ describe('statement backlog across runs', () => {
     run('COMMIT')
     const stuckBefore = snap(stuck)
     const unsettled = fillable.length + stuck.length
-    const q = Math.floor(STMT_LOOKUPS_MAX / STMT_ROW_LOOKUPS_MAX)
+    const q = Math.min(STMT_KEY_LOOKUPS_MAX, STMT_NAME_LOOKUPS_MAX) // each row adds at most one key and one name
     const bound = 2 * (Math.ceil(unsettled / q) + 1) // ADR 0009: any row is attempted within this many runs
     let runs = 0
     const filed = () => fillable.every((id) => row(id).category_id === 'shopping')
@@ -802,7 +802,7 @@ describe('statement backlog across runs', () => {
     const heldBefore = snap(held)
     const before = db.statements.length
     expect(await recS()).toBe(0)
-    expect(db.statements.slice(before)).toEqual([STMT_CURSOR_SQL, STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_CURSOR_WRITE]) // no size check, no history, no batch
+    expect(db.statements.slice(before)).toEqual([STMT_CURSOR_SQL, STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_CURSOR_WRITE]) // no evidence read, no batch
     expect(cursorRow()?.posted_date).toBe('2026-11-20')
     expect(await recS()).toBe(3)
     expect(old.every((id) => row(id).category_id === 'shopping')).toBe(true)
@@ -814,24 +814,24 @@ describe('statement backlog across runs', () => {
 // ---- the bound: caps, indexes, LIMITs ---------------------------------------------------------------------------------------------------
 describe('the statement pass bound', () => {
   it('every cap constant is pinned', () => {
-    expect({ STMT_WINDOW, STMT_ACCOUNTS_MAX, STMT_RULES_MAX, STMT_LOOKUPS_MAX, STMT_ROW_LOOKUPS_MAX, STMT_MERCHANT_ROWS_MAX, STMT_MAX_QUERIES, STMT_ROWS_READ_MAX })
-      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_LOOKUPS_MAX: 12, STMT_ROW_LOOKUPS_MAX: 4, STMT_MERCHANT_ROWS_MAX: 50, STMT_MAX_QUERIES: 8, STMT_ROWS_READ_MAX: 3888 })
+    expect({ STMT_WINDOW, STMT_ACCOUNTS_MAX, STMT_RULES_MAX, STMT_KEY_LOOKUPS_MAX, STMT_NAME_LOOKUPS_MAX, STMT_EVIDENCE_ENDS, STMT_MAX_QUERIES, STMT_ROWS_READ_MAX })
+      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_KEY_LOOKUPS_MAX: 12, STMT_NAME_LOOKUPS_MAX: 12, STMT_EVIDENCE_ENDS: 30, STMT_MAX_QUERIES: 7, STMT_ROWS_READ_MAX: 3684 })
     expect(STMT_START).toEqual(['9999-99-99', 0])
     expect(stmtRowsReadMax()).toBe(STMT_ROWS_READ_MAX) // the worst case is computed from the caps
-    expect(STMT_ROWS_READ_MAX * 24).toBe(93312) // rows a day at the hourly slot
-    expect(STMT_ROWS_READ_MAX * 24 / 5_000_000).toBeLessThan(0.02) // 1.87% of the 5M daily read budget
+    expect(STMT_ROWS_READ_MAX * 24).toBe(88416) // rows a day at the hourly slot
+    expect(STMT_ROWS_READ_MAX * 24 / 5_000_000).toBeLessThan(0.02) // 1.77% of the 5M daily read budget
     expect([RECAT_READ_LIMIT, RECAT_BATCH, RECAT_MAX_WRITES, RECAT_MAX_QUERIES]).toEqual([2000, 100, 500, 10])
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + STMT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThanOrEqual(1000)
   })
 
-  it('the statement SQL names its limits: three on the window, one on accounts, one on rules, two on the size check', () => {
+  it('the statement SQL names its limits: three on the window, one on accounts, one on rules, four on the evidence read (two ends of two lookups)', () => {
     const count = (sql: string, n: number) => (sql.match(new RegExp(`LIMIT ${n}\\b`, 'g')) ?? []).length
     expect(count(STMT_WINDOW_SQL, STMT_WINDOW)).toBe(3) // each branch, then the merged window
     expect(count(STMT_ACCOUNTS_SQL, STMT_ACCOUNTS_MAX + 1)).toBe(1)
     expect(count(STMT_RULES_SQL, STMT_RULES_MAX + 1)).toBe(1)
-    expect(count(STMT_SIZE_SQL, STMT_MERCHANT_ROWS_MAX + 1)).toBe(2)
+    expect(count(STMT_EVIDENCE_SQL, STMT_EVIDENCE_ENDS)).toBe(4)
     expect(count(CANDIDATES, RECAT_READ_LIMIT)).toBe(1)
-    for (const sql of [STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_SIZE_SQL, CANDIDATES]) expect(sql.match(/LIMIT \d+/g)!.length).toBeGreaterThan(0)
+    for (const sql of [STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_EVIDENCE_SQL, CANDIDATES]) expect(sql.match(/LIMIT \d+/g)!.length).toBeGreaterThan(0)
   })
 
   it('removing a LIMIT lets the read run past its cap (this test goes red when one is removed): each read stops at its cap, and the same read without it does not', () => {
