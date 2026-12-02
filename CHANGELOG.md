@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.93.1] — 2026-12-02
+
 ### Fixed
 - **Small categories can be drilled from the donut** — clicking the "smaller categories" slice (or its row) now opens a donut of just those categories, each of which drills on, with the fold kept as a step in the crumbs and Back; only the arrow opens or closes the key, and a slice too thin for its label gets an outside callout.
 
