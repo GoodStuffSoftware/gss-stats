@@ -188,7 +188,24 @@ read and 500 writes.
 **Receipt re-match.** After a sync inserts rows, the banks Worker asks the receipts Worker to re-match receipts
 (`RECEIPTS` service binding, `POST /rematch`, fire-and-forget; a missing binding or failed call only skips it).
 
-**Stage 2 (same release).** Plaid's category will be added as a fallback after history and before the keyword map. This
-reverses the "Plaid's own category" not-stored choice (the stored-data list and Alternatives considered); stage 2 amends
-that separately.
+**Stage 2 (same release).** Plaid's category is added as a fallback after history and before the keyword map; see
+Amendment 2026-12-02 (b) below.
+
+## Amendment 2026-12-02 (b): store Plaid's category
+
+**Decision.** Plaid's category for each synced transaction (primary, detailed, confidence, taxonomy version) is now stored,
+in four `bank_txns.pfc_*` columns (migration 0007). The classifier uses it after the person's rules and history and before
+the keyword map, only at HIGH or VERY_HIGH confidence and only when it maps to an active Budget category; never for income,
+transfers or loans. Such a row is saved `auto` at confidence 50 (above the 40 `low_confidence` line, below history and
+keyword), so it never counts as history evidence. The full order is in the README, "Categories for synced rows". Rows synced before this release get Plaid's category
+once per bank link by a read-only fetch, so the hourly pass can re-categorize them.
+
+**Why.** It lifts categorization for merchants the person has no history with. This reverses two earlier lines: decision 11's
+list of data never kept (it named Plaid's own category) and the Alternatives entry "Plaid's own category. Not stored".
+
+**Consequences.** Four more columns per synced row and a once-per-link fetch to fill older rows. The privacy page's Bank links
+section says the label is stored and used only to suggest a category. A wrong Plaid label can file a row silently, but only
+at high confidence, and a person's edit or rule always wins.
+
+**Undo.** Stop reading it (the classifier slot) and drop the four `bank_txns.pfc_*` columns with 0007's rollback block.
 

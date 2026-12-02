@@ -2901,14 +2901,19 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     completes); a row Plaid removes after a person edited it waits under "Removed by the bank" for Delete or Keep. A Budget account that a
     synced bank account feeds cannot be deleted (no delete route exists; a future one must answer 409 `account_synced`,
     ADR 0009 decision 12).
-  - **Categories for synced rows.** A synced row is categorized in this order: your merchant rules, then what you (or a rule)
-    filed the same merchant under before (needs at least 2 such rows that agree on 80% or more, or a single manual pick), then
-    the keyword map, else it waits in Needs review. Plaid's `merchant_name` is tried as a second wording of the merchant;
-    the stored description is unchanged. Statement imports use the same history. Rows still uncategorized or in review for low
-    confidence or a hidden merchant are re-checked after a sync that inserted rows and in the first 10 minutes of each UTC
-    hour (cap 2000 rows read, 500 written; never a row a person touched, a possible duplicate or a transfer to an unknown
-    account). After a sync that inserted rows the Worker also asks the receipts Worker to re-match receipts
-    (`RECEIPTS` service binding, `POST /rematch`). Why and the guards: ADR 0009, Amendment 2026-12-02.
+  - **Categories for synced rows.** Synced and imported rows are categorized in this order (the one place it is written):
+    your merchant rules; then past manual or rule-categorized purchases of the same merchant (matched by merchant key, then by
+    the shown merchant name across statement and synced rows), only when that history is unambiguous (at least 2 such rows that
+    agree on 80% or more, or a single manual pick); then Plaid's own category for the transaction, only when Plaid reports HIGH
+    or VERY_HIGH confidence and the category maps to a Budget category (never for income, transfers or loans); then the keyword
+    map; otherwise it waits in Needs review. Plaid's `merchant_name` is tried as a second wording of the merchant; the stored
+    description is unchanged. Plaid's category (primary, detailed, confidence, taxonomy version) is stored with each synced
+    transaction (`bank_txns.pfc_*`). An hourly pass (also after a sync that inserted rows) re-categorizes synced rows still
+    uncategorized or in Needs review for low confidence or a hidden merchant (cap 2000 rows read, 500 written); it never
+    touches a manual edit, a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account).
+    Rows synced before 0.93.0 get Plaid's category once per bank link by a read-only fetch, so the pass can re-categorize them.
+    After a sync that inserted rows the Worker also asks the receipts Worker to re-match receipts (`RECEIPTS` service binding,
+    `POST /rematch`; suggestions only). Why and the guards: ADR 0009, Amendments 2026-12-02 and 2026-12-02 (b).
   - **Names (values never in the repo).** Secrets Store, read by the Worker `gss-budget-banks` only: `PLAID_CLIENT_ID`,
     `PLAID_SECRET`, `BANKS_TOKEN_KEY`, `BANKS_TOKEN_KEY_OLD`, and the existing `RECEIPTS_ALLOWED_EMAILS` (bound, not
     copied). Worker vars in `workers/banks/wrangler.toml`: `PLAID_ENV` (`production`), `PLAID_WEBHOOK_URL`
