@@ -670,10 +670,13 @@ const emptyText = computed(() =>
   flex-wrap: wrap;
   gap: 6px;
 }
-/* In a table row the groups vanish and the buttons wrap as one run; in a phone card each group is its own full-width row
-   (Apply / Reject, then View photo / Dismiss / Delete), so no button wraps alone. */
+/* Each group wraps as a whole (never mid-group), so Delete never sits alone on a line: in a table row the groups wrap as
+   units; in a phone card each group is its own full-width row (Apply / Reject, then View photo / Dismiss / Delete). */
 .rr-act-group {
-  display: contents;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  white-space: nowrap;
 }
 .rr :deep(.et-cards) .rr-actions {
   flex-direction: column;
