@@ -200,6 +200,7 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
         }
         // A server error that struck out, or a message Gmail will not give (bad request, unreadable answer): bounded by a marker.
         if (!(await marker('none', row))) { result.code = 'not_active'; return 'stop' }
+        clearStrike(row.id)
         return 'go'
       }
       const report: { deferredCode?: string } = {}
@@ -210,6 +211,7 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
         if (code !== 'server_error') return stopOn(row.id, code)
         if (!strike(row.id)) { result.code = code; return 'stop' }
         if (!(await marker('none', row))) { result.code = 'not_active'; return 'stop' }
+        clearStrike(row.id)
         return 'go'
       }
       if (outcome === 'stored') result.stored++

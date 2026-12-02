@@ -267,19 +267,19 @@ describe('GET /original', () => {
     }
   })
 
-  it('the kill switch: RECEIPTS_ORIGINALS other than "1" answers 404 pending even with a stored copy', async () => {
+  it('the kill switch: RECEIPTS_ORIGINALS other than "1" answers 404 not_found even with a stored copy', async () => {
     const mem = memKv()
     const a = await addReceipt(NOW)
     put(mem, a, { kind: 'html', body: '<p>kept</p>' })
-    for (const v of ['0', '', undefined, 'true']) expect(await answer(await get(routeEnv(mem, { RECEIPTS_ORIGINALS: v }), a))).toEqual([404, { code: 'pending' }])
+    for (const v of ['0', '', undefined, 'true']) expect(await answer(await get(routeEnv(mem, { RECEIPTS_ORIGINALS: v }), a))).toEqual([404, { code: 'not_found' }])
     expect((await get(routeEnv(mem), a)).status).toBe(200)
   })
 
-  it('with the switch off or no store bound the route answers pending before any read, even for an old receipt or an unknown id', async () => {
+  it('with the switch off or no store bound the route answers not_found before any read, even for an old receipt or an unknown id', async () => {
     const mem = memKv()
     const old = await addReceipt(new Date(NOW.getTime() - 300 * DAY))
     for (const over of [{ RECEIPTS_ORIGINALS: '0' }, { RECEIPT_IMAGES_KV: undefined }]) {
-      for (const id of [old, 'r0000000000000000']) expect(await answer(await get(routeEnv(mem, over), id))).toEqual([404, { code: 'pending' }])
+      for (const id of [old, 'r0000000000000000']) expect(await answer(await get(routeEnv(mem, over), id))).toEqual([404, { code: 'not_found' }])
     }
   })
 

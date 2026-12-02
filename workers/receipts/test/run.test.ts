@@ -1008,6 +1008,16 @@ describe('a run keeps the email original', () => {
     expect(lines.filter((l) => l.includes('original_'))).toEqual([JSON.stringify({ event: 'original_stored' })])
   })
 
+  it('a connection that goes inactive between the parse and the write gets no copy', async () => {
+    const o = origKv()
+    // The disconnect lands right after the receipt row is stored, before the copy is written.
+    db.exec(`CREATE TRIGGER pause_after_insert AFTER INSERT ON receipts BEGIN UPDATE email_connections SET status = 'paused' WHERE id = '${CONN}'; END`)
+    await run(origEnv(o), makeNet({ messages: 1 }))
+    expect(count('receipts')).toBe(1)
+    expect(o.puts).toEqual([])
+    expect([...o.map.keys()]).toEqual([])
+  })
+
   it('stores nothing with the kill switch off, and the receipt is still stored', async () => {
     const o = origKv()
     await run(origEnv(o, { RECEIPTS_ORIGINALS: '0' }), makeNet({ messages: 1 }))

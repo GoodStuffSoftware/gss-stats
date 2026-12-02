@@ -62,7 +62,7 @@ export const handleOriginal: Handler = async (request, env) => {
   if ('res' in who) return who.res
   const id = new URL(request.url).searchParams.get('id') ?? ''
   if (!RECEIPT_ID.test(id)) return missing('not_found')
-  if (!originalsOn(env) || !env.RECEIPT_IMAGES_KV) return missing('pending') // kill switch or no store: 404 pending before any read
+  if (!originalsOn(env) || !env.RECEIPT_IMAGES_KV) return missing('not_found') // kill switch or no store: 404 not_found (the button hides) before any read; never `pending` forever
   const row = await loadOriginalRow(env.BUDGET_DB, id)
   if (!row || row.source !== 'email' || !row.connectionId) return missing('not_found')
   // A disconnected (revoked or removed) connection keeps no copies and gets none: not_found before any KV read, never `pending`.

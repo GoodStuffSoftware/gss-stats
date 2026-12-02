@@ -25,9 +25,9 @@ let db: FakeBudgetDb
 let KEY = ''
 
 // ---------- fakes ----------
-interface MemKv { kv: KVNamespace; map: Map<string, string>; puts: Array<{ key: string; opts: unknown }>; deletes: string[]; ops: number; failDelete: boolean }
+interface MemKv { kv: KVNamespace; map: Map<string, string>; puts: Array<{ key: string; opts: unknown }>; deletes: string[]; ops: number; failDelete: boolean; lagDeletes: boolean; lagged: Set<string> }
 function memKv(): MemKv {
-  const m: MemKv = { map: new Map(), puts: [], deletes: [], ops: 0, failDelete: false, kv: undefined as never }
+  const m: MemKv = { map: new Map(), puts: [], deletes: [], ops: 0, failDelete: false, lagDeletes: false, lagged: new Set(), kv: undefined as never }
   m.kv = {
     put: async (k: string, v: string, opts?: unknown) => { m.ops++; m.puts.push({ key: k, opts }); m.map.set(k, v) },
     get: async (k: string, type?: string) => {
@@ -36,12 +36,15 @@ function memKv(): MemKv {
       if (type === 'stream') return new ReadableStream({ start: (c) => { c.enqueue(new TextEncoder().encode(v)); c.close() } })
       return v
     },
-    delete: async (k: string) => { m.ops++; if (m.failDelete) throw new Error('kv down'); m.deletes.push(k); m.map.delete(k) },
-    list: async (o: { prefix?: string; limit?: number } = {}) => {
+    delete: async (k: string) => { m.ops++; if (m.failDelete) throw new Error('kv down'); m.deletes.push(k); m.map.delete(k); if (m.lagDeletes) m.lagged.add(k) },
+    // Cursor = the last key returned; with `lagDeletes` a deleted key still shows in later lists (KV list is eventually consistent).
+    list: async (o: { prefix?: string; limit?: number; cursor?: string } = {}) => {
       m.ops++
-      const all = [...m.map.keys()].filter((k) => k.startsWith(o.prefix ?? '')).sort()
-      const keys = all.slice(0, o.limit ?? 1000).map((name) => ({ name }))
-      return { keys, list_complete: all.length <= (o.limit ?? 1000) }
+      const all = [...new Set([...m.map.keys(), ...m.lagged])].filter((k) => k.startsWith(o.prefix ?? '') && (o.cursor === undefined || k > o.cursor)).sort()
+      const limit = o.limit ?? 1000
+      const keys = all.slice(0, limit).map((name) => ({ name }))
+      const complete = all.length <= limit
+      return complete ? { keys, list_complete: true } : { keys, list_complete: false, cursor: keys[keys.length - 1].name }
     },
   } as unknown as KVNamespace
   return m
@@ -516,6 +519,23 @@ describe('purgeOriginals', () => {
     expect(m.map.has(fillKey(CONN_B))).toBe(true)
     expect(m.map.has(`img/${rid(1)}.jpg`)).toBe(true)
     expect(m.ops).toBeLessThanOrEqual(PURGE_MAX_OPS)
+  })
+
+  it('pages with the list cursor, so a list that lags behind deletes still purges more than 100 copies in one call', async () => {
+    const m = memKv()
+    m.lagDeletes = true
+    seedCopies(m, 250)
+    m.map.set(fillKey(CONN), '{}')
+    const out = await purgeOriginals(m.kv, CONN)
+    expect(out).toEqual({ deleted: 250, complete: true })
+    expect([...m.map.keys()]).toEqual([])
+  })
+
+  it('does not delete a cursor key that is not there', async () => {
+    const m = memKv()
+    seedCopies(m, 2)
+    await purgeOriginals(m.kv, CONN)
+    expect(m.deletes).not.toContain(fillKey(CONN))
   })
 
   it('is complete and cheap on a connection with nothing stored', async () => {

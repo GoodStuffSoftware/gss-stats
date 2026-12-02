@@ -159,11 +159,13 @@ const PURGE_CHUNK = 10
 export async function purgeOriginals(kv: KVNamespace, connectionId: string, maxOps: number = PURGE_MAX_OPS): Promise<{ deleted: number; complete: boolean }> {
   let ops = 0
   let deleted = 0
+  let cursor: string | undefined
   try {
     for (;;) {
       if (ops >= maxOps) return { deleted, complete: false }
       ops++
-      const page = await kv.list({ prefix: copyPrefix(connectionId), limit: PURGE_PAGE })
+      // Page with the list cursor: KV list lags behind deletes, so re-listing from the start can return keys just deleted.
+      const page = await kv.list({ prefix: copyPrefix(connectionId), limit: PURGE_PAGE, ...(cursor ? { cursor } : {}) })
       const keys = page.keys.map((k) => k.name)
       for (let idx = 0; idx < keys.length;) {
         const room = maxOps - ops
@@ -174,10 +176,12 @@ export async function purgeOriginals(kv: KVNamespace, connectionId: string, maxO
         ops += chunk.length
         deleted += chunk.length
       }
-      if (keys.length === 0 || page.list_complete) break
+      if (page.list_complete || !page.cursor) break
+      cursor = page.cursor
     }
     // A key a run put after the last list is caught by the next cron pass (every disconnected connection is purged hourly).
-    await kv.delete(fillKey(connectionId))
+    // The cursor key is only deleted when it exists, so the hourly sweep does not delete a missing key for every revoked connection.
+    if ((await kv.get(fillKey(connectionId))) !== null) await kv.delete(fillKey(connectionId))
     return { deleted, complete: true }
   } catch {
     return { deleted, complete: false }
