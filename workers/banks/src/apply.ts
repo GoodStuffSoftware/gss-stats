@@ -257,8 +257,13 @@ export async function loadState(db: D1Database, itemId: string, norm: Normalized
     for (const x of r.results ?? []) removedFacts.set(s(x.id), { touched: Number(x.touched) === 1, pairId: sn(x.pair_id) })
   }
 
-  // History for the rows this update will insert (a mapped id is a modify, a mapped pending id posts in place: neither is classified).
-  const fresh = [...norm.added, ...norm.modified].filter((t) => !mapped.has(t.plaidTxnId) && !(t.pendingTransactionId && mapped.has(t.pendingTransactionId)))
+  // History for the rows this update will insert (a mapped id is a modify, a mapped pending id posts in place: neither is classified;
+  // a row addOne skips - sync off, no Budget account, posted before sync_from - is never inserted, so it is not read for either).
+  const insertable = (t: BankTxn): boolean => {
+    const a = accounts.get(t.plaidAccountId)
+    return !!a && a.sync === 'on' && !!a.accountId && !(a.syncFrom && t.postedDate < a.syncFrom) && budgetAccounts.some((b) => b.id === a.accountId)
+  }
+  const fresh = [...norm.added, ...norm.modified].filter((t) => !mapped.has(t.plaidTxnId) && !(t.pendingTransactionId && mapped.has(t.pendingTransactionId)) && insertable(t))
   const h = await loadHistory(db, fresh.flatMap((t) => [t.description, t.merchantName]), rules)
   queries += h.queries
   // The categories Plaid's category resolves against: one read, and only when a new row has a category worth resolving.

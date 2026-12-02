@@ -76,9 +76,9 @@ function evidence(desc: string, categoryId: string, source: 'manual' | 'rule' | 
   }
 }
 
-function addRule(id: string, key: string, set: { category?: string; kind?: string }): void {
+function addRule(id: string, key: string, set: { category?: string; kind?: string; confidence?: number }): void {
   run(`INSERT INTO merchant_rules (id, merchant_key, set_category_id, set_kind, confidence, review, source, active, created_at, created_by)
-       VALUES (?, ?, ?, ?, 90, 0, 'edit', 1, ?, 'owner@example.com')`, id, key, set.category ?? null, set.kind ?? null, OLD)
+       VALUES (?, ?, ?, ?, ?, 0, 'edit', 1, ?, 'owner@example.com')`, id, key, set.category ?? null, set.kind ?? null, set.confidence ?? 90, OLD)
 }
 
 const rec = (budget = { used: 0 }) => recategorize(db.d1, ENV, NOW, budget)
@@ -102,7 +102,7 @@ describe('what the pass writes', () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
     const id = bankRow(ZEBRA)
     expect(await rec()).toBe(1)
-    expect(row(id)).toMatchObject({ category_id: 'shopping', category_source: 'auto', confidence: 55, needs_review: 0, review_reason: null, updated_by: 'sync:plaid' })
+    expect(row(id)).toMatchObject({ category_id: 'shopping', category_source: 'auto', confidence: 55, needs_review: 0, review_reason: null, updated_by: 'sync:recategorize' })
     expect(row(id).updated_at > OLD).toBe(true)
     // nothing else moved
     expect(row(id)).toMatchObject({ kind: 'spend', kind_source: 'auto', included: 1, note: null, posted_date: '2026-11-20', description: ZEBRA })
@@ -167,15 +167,48 @@ describe('what the pass writes', () => {
     expect(row(id).category_id).toBeNull()
   })
 
-  it('keeps the review when something other than the missing category flags the row (a same-day twin)', async () => {
+  it('never invents possible_duplicate: two identical same-day purchases synced apart are both filed and both leave review', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
-    // Same account, date and amount: the second is a possible duplicate of the first, whatever its category.
+    // Same account, date and amount, different syncs: neither was flagged at insert. The candidates are only a slice of the day's
+    // rows, so the pass must not call the later one a duplicate of the earlier (it would be an artifact of the read order).
     const a = bankRow(ZEBRA, { amount_cents: -4242 })
     const b = bankRow(ZEBRA, { amount_cents: -4242 })
     expect(await rec()).toBe(2)
-    const [first, second] = [row(a), row(b)].sort((x, y) => (x.id < y.id ? -1 : 1))
-    expect(first).toMatchObject({ category_id: 'shopping', needs_review: 0 })
-    expect(second).toMatchObject({ category_id: 'shopping', needs_review: 1, review_reason: 'possible_duplicate' })
+    for (const id of [a, b]) expect(row(id)).toMatchObject({ category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null })
+  })
+
+  it('a stored possible_duplicate row is untouched, and its same-day twin is filed without being flagged', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const flagged = bankRow(ZEBRA, { amount_cents: -4242, review_reason: 'possible_duplicate' })
+    const twin = bankRow(ZEBRA, { amount_cents: -4242 })
+    const before = row(flagged)
+    expect(await rec()).toBe(1)
+    expect(row(flagged)).toEqual(before)
+    expect(row(twin)).toMatchObject({ category_id: 'shopping', needs_review: 0, review_reason: null })
+  })
+
+  it('keeps the review, with its reason, when the fresh classification still raises one: a rule at low confidence', async () => {
+    addRule('rule-lowconf-0001', keyOf(ZEBRA).key, { category: 'fuel', confidence: 30 })
+    const id = bankRow(ZEBRA)
+    expect(await rec()).toBe(1)
+    // the category lands, the flag the classifier itself raises (confidence 30 < 40) stays
+    expect(row(id)).toMatchObject({ category_id: 'fuel', category_source: 'rule', confidence: 30, needs_review: 1, review_reason: 'low_confidence' })
+    expect(await rec()).toBe(0) // and it is stable: a re-read sees the same classification
+  })
+
+  it('keeps the review, with its reason, when the fresh classification still raises one: a hidden merchant Plaid now categorizes', async () => {
+    const id = bankRow('SQ *', { review_reason: 'hidden_merchant' })
+    run(`UPDATE bank_txns SET pfc_primary = 'FOOD_AND_DRINK', pfc_detailed = 'FOOD_AND_DRINK_GROCERIES', pfc_confidence = 'HIGH', pfc_version = 'v2' WHERE txn_id = ?`, id)
+    expect(await rec()).toBe(1)
+    expect(row(id)).toMatchObject({ category_id: 'groceries', category_source: 'auto', needs_review: 1, review_reason: 'hidden_merchant' })
+    expect(await rec()).toBe(0)
+  })
+
+  it('clears the review only when the fresh classification raises none (a rule at full confidence)', async () => {
+    addRule('rule-fullconf-001', keyOf(ZEBRA).key, { category: 'fuel', confidence: 90 })
+    const id = bankRow(ZEBRA)
+    expect(await rec()).toBe(1)
+    expect(row(id)).toMatchObject({ category_id: 'fuel', category_source: 'rule', needs_review: 0, review_reason: null })
   })
 
   it('leaves a row whose kind the classifier now sees differently alone (that is not this pass\'s call)', async () => {

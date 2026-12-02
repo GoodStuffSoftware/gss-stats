@@ -124,6 +124,20 @@ describe('a sync that inserts a row uses history', () => {
     expect(txn(txnOf('plaid-z2')!).category_id).toBe('groceries')
   })
 
+  it('skips the history read when every row of the update is one the sync will not insert (posted before sync_from, or sync off)', async () => {
+    evidence('Zebra Widgets', 'groceries', 'manual')
+    expect(await sync(page([ptxn('plaid-old', { date: '2026-11-01' })]))).toBe(true) // sync_from is 2026-11-10
+    expect(historyReads()).toBe(0)
+    expect(txnOf('plaid-old')).toBeUndefined()
+    run(`UPDATE bank_accounts SET sync = 'off' WHERE id = ?`, BA_CHK)
+    await sync(page([ptxn('plaid-off')]))
+    expect(historyReads()).toBe(0)
+    run(`UPDATE bank_accounts SET sync = 'on', sync_from = '2026-11-10' WHERE id = ?`, BA_CHK)
+    await sync(page([ptxn('plaid-ok')])) // the control: the same account on again does read history, once
+    expect(historyReads()).toBe(1)
+    expect(txnOf('plaid-ok')).toBeTruthy()
+  })
+
   it('skips the history read when the update inserts nothing', async () => {
     evidence('Zebra Widgets', 'groceries', 'manual')
     expect(await sync(page([]))).toBe(true)
@@ -199,11 +213,38 @@ describe('the cron: re-categorize gate and receipts rematch', () => {
     expect(txnOf('plaid-z')).toBeTruthy()
   })
 
-  it('a non-2xx answer (a receipts Worker without the route) is ignored', async () => {
-    const receipts = { fetch: vi.fn(async () => new Response('nope', { status: 404 })) }
+  it('a non-2xx answer (a receipts Worker without the route) is logged by status only, and its body is released', async () => {
+    const res = new Response('nope', { status: 404 })
+    const cancel = vi.spyOn(res.body!, 'cancel')
+    const receipts = { fetch: vi.fn(async () => res) }
     queue.push(() => page([ptxn('plaid-z')]))
     await expect(handleScheduled(env({ RECEIPTS: receipts }), deps(), ctx)).resolves.toBeUndefined()
     await expect(ctx.waitUntil.mock.calls[0][0]).resolves.toBeUndefined()
+    expect(cancel).toHaveBeenCalled()
+    const logged = (console.log as Mock).mock.calls.map((c) => String(c[0]))
+    expect(logged).toContain(JSON.stringify({ event: 'rematch_status', status: 404 }))
+    expect(logged.join('\n')).not.toContain('nope')
+  })
+
+  it('a 2xx answer is not logged as a problem', async () => {
+    const receipts = { fetch: vi.fn(async () => new Response('{}')) }
+    queue.push(() => page([ptxn('plaid-z')]))
+    await handleScheduled(env({ RECEIPTS: receipts }), deps(), ctx)
+    await ctx.waitUntil.mock.calls[0][0]
+    expect((console.log as Mock).mock.calls.map((c) => String(c[0])).join('\n')).not.toContain('rematch_status')
+  })
+
+  it('the re-categorize pass failing (migration 0007 not applied: no idx_txn_recat) is logged without data and breaks nothing', async () => {
+    run('DROP INDEX idx_txn_recat')
+    const receipts = { fetch: vi.fn(async () => new Response('{}')) }
+    queue.push(() => page([ptxn('plaid-z', { name: 'Zebra Widgets' })]))
+    await expect(handleScheduled(env({ RECEIPTS: receipts }), deps(), ctx)).resolves.toBeUndefined()
+    expect(txnOf('plaid-z')).toBeTruthy() // the sync's insert stands
+    expect(receipts.fetch).toHaveBeenCalledTimes(1) // the later steps still run
+    const logged = (console.log as Mock).mock.calls.map((c) => String(c[0]))
+    expect(logged).toContain(JSON.stringify({ event: 'scheduled_failed', code: 'recategorize' }))
+    // no row text, no SQL, no error message in any line
+    expect(logged.join('\n')).not.toMatch(/Zebra|idx_txn_recat|no such index|SELECT/i)
   })
 
   it('the re-categorize gate: off at minute 30 with no insert, on in the first 10 minutes of the hour', async () => {

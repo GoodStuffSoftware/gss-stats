@@ -148,7 +148,11 @@ export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}, ct
   // receipts Worker without the route, or a rejection only skips it).
   if (inserted > 0 && env.RECEIPTS && typeof env.RECEIPTS.fetch === 'function') {
     try {
-      const call = Promise.resolve(env.RECEIPTS.fetch('https://receipts/rematch', { method: 'POST' })).then(() => undefined, () => undefined)
+      // The body is never read: cancel it so the connection frees; a non-2xx (secrets missing, a 500) is logged, with its status only.
+      const call = Promise.resolve(env.RECEIPTS.fetch('https://receipts/rematch', { method: 'POST' })).then((r) => {
+        try { void r.body?.cancel() } catch { /* nothing to free */ }
+        if (!r.ok) log('rematch_status', { status: r.status })
+      }, () => undefined)
       if (ctx?.waitUntil) ctx.waitUntil(call)
       else await call
     } catch {

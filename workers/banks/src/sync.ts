@@ -22,7 +22,9 @@ export const MAX_RESTARTS = 3
  * A chunk is CHUNK_PAGES pages (about 3,000 rows) and commits the cursor. The tick starts a chunk or an Item only while
  * used + WORST_CHUNK_QUERIES <= TICK_QUERY_BUDGET, so the sync half never goes past TICK_QUERY_BUDGET (the estimate does not
  * undercount, tested). The same invocation then runs the reconnect check (at most 3 Items, about 5 queries each) and the
- * liabilities tick (at most 3 Items, about 35 each with a few dozen accounts): OTHER_TICK_QUERIES reserves 150 for both.
+ * liabilities tick (at most 3 Items, about 35 each with a few dozen accounts), and, after a sync that inserted rows or at the top
+ * of the hour, the re-categorize pass (RECAT_MAX_QUERIES = 10, recategorize.ts): OTHER_TICK_QUERIES reserves 150 for all three
+ * (the reconnect check and liabilities about 120, the pass 10, the rest slack).
  * Worst case 600 + 150 = 750 of the 1,000, a margin of 250. A longer first sync resumes at the cursor on the next tick.
  * On Workers Free (50 queries) all of these numbers would have to drop first.
  */

@@ -10,6 +10,7 @@ import { keyFingerprint } from '../../receipts/src/tokenCrypto'
 import { SQL, KEEP_RUNS, ITEM_FIXED_QUERIES, applyPlan, syncItem, syncTick } from '../src/apply'
 import { handleScheduled } from '../src/index'
 import { createPlaidClient } from '../src/plaid'
+import { RECAT_UPDATE, RECAT_WRITER } from '../src/recategorize'
 import { openToken, sealToken, type Keys } from '../src/store'
 import { markRepaired } from '../src/webhook'
 import { CHUNK_PAGES, OTHER_TICK_QUERIES, TICK_QUERY_BUDGET, WORST_CHUNK_QUERIES, claim, pickDue, plaidErrorCode } from '../src/sync'
@@ -646,6 +647,16 @@ describe('the transaction updates carry no person-owned column', () => {
       }
     }
     expect(seen).toBeGreaterThanOrEqual(3)
+  })
+
+  it('the re-categorize UPDATE sets exactly the category, rule, confidence, review fields and the stamp, nothing a person owns', () => {
+    const set = /UPDATE transactions SET([\s\S]*?)WHERE/.exec(RECAT_UPDATE)![1]
+    const cols = set.split(/,(?![^(]*\))/).map((p) => p.split('=')[0].trim())
+    expect(cols).toEqual(['category_id', 'category_source', 'rule_id', 'confidence', 'needs_review', 'review_reason', 'updated_at', 'updated_by'])
+    // updated_by is the pass's own fixed stamp (no '@'), never a bound value a person could have supplied
+    expect(set).toContain(`updated_by = '${RECAT_WRITER}'`)
+    expect(RECAT_WRITER).not.toContain('@')
+    for (const c of ['kind', 'kind_source', 'included', 'note', 'debt_account_id', 'description', 'amount_cents', 'posted_date']) expect(cols).not.toContain(c)
   })
 
   it('the statements the sync actually ran against transactions are only the known ones', async () => {
