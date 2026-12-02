@@ -423,7 +423,11 @@ describe('0006 and the real 0005, in both orders', () => {
 
 describe('0006 file', () => {
   it('is the next number after the files before it and is applied in name order', () => {
-    expect(files.at(-1)).toBe(UP_FILE)
+    // Later migrations may follow it (0007 does); it must still sit right after 0005 and sort before anything newer.
+    const i = files.indexOf(UP_FILE)
+    expect(i).toBeGreaterThan(0)
+    expect(files[i - 1]).toBe('0005_bank_links.sql')
+    expect(files.slice(i + 1).every((f) => f > UP_FILE)).toBe(true)
   })
 
   it('names no private data: no addresses or merchant names in the code outside comments', () => {
