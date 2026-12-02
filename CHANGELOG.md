@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Budget transactions list on a drill** — the Transactions heading now names the view, Needs review no longer comes back on its own at the next visit, an empty review list explains itself with a one-tap way back, and a "Transactions ↓" link under the Total jumps to the list on a phone.
+
 ## [0.88.0] — 2026-12-02
 
 ### Added
