@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.89.0] — 2026-12-02
+
 ### Added
 - **Receipt photos** — take or choose a photo of a paper receipt on the Receipts page; it's read like an email receipt and suggested for a matching transaction. Photos are sent at higher resolution so small print stays readable.
 - **My photos tab** — every receipt photo you took, whatever its state, can be viewed and deleted from the Receipts list, and deleting asks first.
