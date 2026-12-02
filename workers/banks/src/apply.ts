@@ -10,8 +10,8 @@ import { classifyRow } from '../../../src/lib/budget/classifyRow'
 import { daysBetween } from '../../../src/lib/budget/dates'
 import { dedupeKey } from '../../../src/lib/budget/dedupe'
 import { pairTransfers } from '../../../src/lib/budget/pairing'
-import { SPENDING_KINDS } from '../../../src/lib/budget/types'
-import { buildHistory, emptyHistory, historyKeysFor, historyNamesFor, type History } from '../../../src/lib/budget/history'
+import { emptyHistory, type History } from '../../../src/lib/budget/history'
+import { HISTORY_SQL, RULES_SQL, historyArgs, historyFromRows, rulesOf } from '../../../src/lib/budget/historyRead'
 import { pfcCategoryName, resolvePfcCategory, type Pfc } from '../../../src/lib/budget/plaidCategory'
 import { sameDayKey } from '../../../src/lib/budget/review'
 import { pairUpdateSql } from '../../../src/lib/budget/sqlFile'
@@ -120,14 +120,10 @@ export function nextStamp(prev: string | null, now: number): string {
 
 // ---- reads (all indexed lookups, one set per run) -------------------------------------------------------------------
 
-// `+kind`: the unary plus keeps SQLite from choosing idx_txn_kind (a seven-value IN over most rows) instead of the merchant indexes.
-const HISTORY_GUARD = `category_source IN ('manual','rule') AND category_id IS NOT NULL AND +kind IN (${SPENDING_KINDS.map((k) => `'${k}'`).join(',')})`
-
 export const SQL = {
   bankAccounts: `SELECT id, plaid_account_id, account_id, sync, sync_from FROM bank_accounts WHERE item_id = ?1`,
   accounts: `SELECT id, label, kind, person_id, last4, is_debt, in_spending, credit_limit_cents, apr_bp FROM accounts`,
-  rules: `SELECT id, merchant_key, store_no, account_id, amount_min_cents, amount_max_cents, set_category_id, set_kind, debt_account_id,
-    display_name, confidence, review, review_reason, source, active FROM merchant_rules WHERE active = 1`,
+  rules: RULES_SQL,
   mapped: (n: number) => `SELECT b.plaid_txn_id, b.bank_account_id, b.txn_id, b.role, b.state, t.updated_at, t.posted_date, t.txn_date,
     t.amount_cents, t.description, t.pending, t.bank_ref, b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version FROM bank_txns b JOIN transactions t ON t.id = b.txn_id WHERE b.plaid_txn_id IN (${marks(n)})`,
   // The category names Plaid's category resolves against (plaidCategory.ts resolvePfcCategory); read only when a row needs it.
@@ -140,20 +136,9 @@ export const SQL = {
   pairCandidates: `SELECT id, account_id, posted_date, amount_cents, kind, counterparty_last4 FROM transactions
     WHERE posted_date BETWEEN ?1 AND ?2 AND pair_id IS NULL AND pending = 0 AND kind_source NOT IN ('manual','rule')
     AND category_source <> 'manual' AND instr(updated_by,'@') = 0`,
-  // The history evidence (history.ts): the person- and rule-categorized spending rows of the merchant keys given as one JSON array
-  // in ?1 (idx_txn_merchant) OR whose shown name, as lower(merchant_name), is one of the names in the JSON array ?2 (idx_txn_mname,
-  // migration 0007; the expression must be spelled exactly so for the index to apply), grouped, so the read returns a few rows per
-  // merchant, not every purchase. by_key = the row was reached by its key (else by name only: it feeds the name tier only).
-  // Used by the sync's decide and by the re-categorize pass. 'auto' rows are never evidence; the kinds are the spending kinds.
-  // Two disjoint branches (an OR of the two lookups makes SQLite fall back to the kind index, so each lookup is its own branch,
-  // the second excluding the keys the first already read, so no row counts twice).
-  history: `SELECT merchant_key, merchant_name, category_id, category_source, by_key, COUNT(*) AS n FROM (
-      SELECT merchant_key, merchant_name, category_id, category_source, 1 AS by_key FROM transactions
-        WHERE merchant_key IN (SELECT value FROM json_each(?1)) AND ${HISTORY_GUARD}
-      UNION ALL
-      SELECT merchant_key, merchant_name, category_id, category_source, 0 AS by_key FROM transactions
-        WHERE lower(merchant_name) IN (SELECT value FROM json_each(?2)) AND merchant_key NOT IN (SELECT value FROM json_each(?1)) AND ${HISTORY_GUARD}
-    ) GROUP BY merchant_key, merchant_name, category_id, category_source, by_key`,
+  // The history evidence (history.ts; the text and its notes are in historyRead.ts, shared with the statement load tool):
+  // used by the sync's decide and by the re-categorize pass.
+  history: HISTORY_SQL,
   // The pending rows that post in this update: still pending in D1 when the read above runs, so they get their own read. Same guards.
   postedFacts: (n: number) => `SELECT id, account_id, kind, counterparty_last4 FROM transactions WHERE id IN (${marks(n)})
     AND pair_id IS NULL AND kind_source NOT IN ('manual','rule') AND category_source <> 'manual' AND instr(updated_by,'@') = 0`,
@@ -178,12 +163,7 @@ export const accountsOf = (rows: Row[]): Account[] => rows.map((r) => ({
   id: s(r.id), label: s(r.label), kind: s(r.kind) as Account['kind'], personId: sn(r.person_id), last4: sn(r.last4),
   isDebt: Number(r.is_debt) === 1, inSpending: Number(r.in_spending) === 1, creditLimitCents: nn(r.credit_limit_cents), aprBp: nn(r.apr_bp),
 }))
-export const rulesOf = (rows: Row[]): MerchantRule[] => rows.map((r) => ({
-  id: s(r.id), merchantKey: s(r.merchant_key), storeNo: sn(r.store_no), accountId: sn(r.account_id), amountMinCents: nn(r.amount_min_cents),
-  amountMaxCents: nn(r.amount_max_cents), setCategoryId: sn(r.set_category_id), setKind: sn(r.set_kind) as TxnKind | null,
-  debtAccountId: sn(r.debt_account_id), displayName: sn(r.display_name), confidence: Number(r.confidence), review: Number(r.review) === 1,
-  reviewReason: sn(r.review_reason) as ReviewReason | null, source: s(r.source) as MerchantRule['source'], active: Number(r.active) === 1,
-}))
+export { rulesOf } // moved to historyRead.ts; re-exported for the re-categorize pass
 
 /**
  * The history evidence for these texts (descriptions and Plaid merchant names): ONE read, by merchant_key (idx_txn_merchant) and by
@@ -191,17 +171,10 @@ export const rulesOf = (rows: Row[]): MerchantRule[] => rows.map((r) => ({
  * feeds the name tier; the lookup still lets the key tier decide first (history.ts lookupHistory).
  */
 export async function loadHistory(db: D1Database, texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): Promise<{ history: History; queries: number }> {
-  const list = [...texts]
-  const keys = historyKeysFor(list, rules)
-  if (keys.length === 0) return { history: emptyHistory(), queries: 0 }
-  const r = await db.prepare(SQL.history).bind(JSON.stringify(keys), JSON.stringify(historyNamesFor(list))).all<Row>()
-  return {
-    history: buildHistory((r.results ?? []).map((x) => ({
-      merchantKey: s(x.merchant_key), merchantName: s(x.merchant_name), categoryId: s(x.category_id), source: s(x.category_source), count: Number(x.n),
-      viaKey: Number(x.by_key) === 1,
-    }))),
-    queries: 1,
-  }
+  const args = historyArgs(texts, rules)
+  if (args === null) return { history: emptyHistory(), queries: 0 }
+  const r = await db.prepare(SQL.history).bind(JSON.stringify(args.keys), JSON.stringify(args.names)).all<Row>()
+  return { history: historyFromRows(r.results ?? []), queries: 1 }
 }
 
 export async function loadState(db: D1Database, itemId: string, norm: Normalized, now: Date): Promise<State> {

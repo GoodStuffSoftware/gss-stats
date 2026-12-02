@@ -75,7 +75,9 @@ export async function planImportDetailed(req: ImportRequest, ctx: PlanContext, w
   const seedRules: MerchantRule[] = []
   for (const r of seed.rules ?? []) seedRules.push({ ...r, id: await ruleIdFor(r), source: 'seed', active: true })
   const planRules = mergeById([], seedRules)
-  const rules = mergeById(ctx.rules, planRules)
+  // A rule made in the app (source 'edit') is never replaced by a seed rule with the same id, as ruleSql only updates source = 'seed'.
+  const editIds = new Set(ctx.rules.filter((r) => r.source === 'edit').map((r) => r.id))
+  const rules = mergeById(ctx.rules, planRules.filter((r) => !editIds.has(r.id)))
 
   const known = new Set<string>(ctx.existingIds ?? [])
   const seenKeys = new Set<string>()
@@ -171,7 +173,8 @@ export function extendContext(ctx: PlanContext, plan: ImportPlan): PlanContext {
   for (const [a, b] of plan.pairs) { partner.set(a, b); partner.set(b, a) }
   return {
     accounts: mergeById(ctx.accounts, plan.accounts),
-    rules: mergeById(ctx.rules, plan.rules),
+    rules: mergeById(ctx.rules, plan.rules.filter((r) => !ctx.rules.some((x) => x.id === r.id && x.source === 'edit'))),
+    history: ctx.history,
     pairCandidates: [
       ...ctx.pairCandidates.map((c) => (c.pairId === null && partner.has(c.id) ? { ...c, pairId: partner.get(c.id)! } : c)),
       ...plan.txns.map(toCandidate),
