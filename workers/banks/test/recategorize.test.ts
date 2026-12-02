@@ -9,8 +9,9 @@ import { normalizeDescription } from '../../../src/lib/budget/normalize'
 import { OTHER_TICK_QUERIES, TICK_QUERY_BUDGET } from '../src/sync'
 import { SQL } from '../src/apply'
 import { HISTORY_SQL } from '../../../src/lib/budget/historyRead'
+import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import {
-  CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL,
+  CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL, STMT_CURSOR_WRITE,
   STMT_LOOKUPS_MAX, STMT_MAX_QUERIES, STMT_MERCHANT_ROWS_MAX, STMT_RULES_MAX, STMT_RULES_SQL, STMT_ROW_LOOKUPS_MAX, STMT_ROWS_READ_MAX, STMT_SIZE_SQL, STMT_START, STMT_WINDOW,
   STMT_WINDOW_SQL, recategorize, recategorizeStatements, statementsDue, stmtRowsReadMax,
 } from '../src/recategorize'
@@ -440,20 +441,29 @@ describe('compare-and-set: a person who edits between the read and the write win
   })
 })
 
-// ---- statement rows (statement-imports-use-past-purchases, stage B) ----------------------------------------------------------------
-// A statement row is a transaction with no bank_txns row, or one whose role is not 'inserted' (a 'matched' row). The pass includes them
-// only with opts.statements AND the 'production' environment, in the hourly slot; same order and same guards as for synced rows.
-describe('statement rows', () => {
-  const PROD = 'production'
-  const BA_PROD = 'b00000000000000a3'
-  const QUOKKA = 'QUOKKA SUPPLY CO'
-  const recS = (environment = PROD, statements = true, budget = { used: 0 }) => recategorize(db.d1, environment, NOW, budget, { statements })
-  /** A statement row as the load tool wrote it: no bank_txns row, updated_by without an '@'. */
-  const stmtRow = (desc: string, over: Over = {}) => bankRow(desc, { updated_by: 'tool:build-load-sql', ...over }, { role: 'none' })
-  const matchedRow = (desc: string, over: Over = {}) => bankRow(desc, { updated_by: 'tool:build-load-sql', ...over }, { role: 'matched', account: BA_PROD })
-  const setPfc = (id: string) => run(`UPDATE bank_txns SET pfc_primary = 'FOOD_AND_DRINK', pfc_detailed = 'FOOD_AND_DRINK_GROCERIES', pfc_confidence = 'HIGH', pfc_version = 'v2' WHERE txn_id = ?`, id)
-  const snap = (ids: string[]) => ids.map((id) => row(id))
+// ---- statement rows: the capped hourly pass (recategorizeStatements) -----------------------------------------------------------------
+// A statement row has statement_end set (what the statement import writes; the sync never does): no bank_txns row, or a 'matched' one.
+// The pass handles one window of them a run, from a cursor in recat_state, in the production Worker only; same order and same guards as for
+// synced rows. Statement fixtures below always set statement_end; synced fixtures (bankRow) keep it NULL.
+const PROD = 'production'
+const BA_PROD = 'b00000000000000a3'
+const QUOKKA = 'QUOKKA SUPPLY CO'
+const SE = '2026-11-30'
+const recS = (environment = PROD, budget = { used: 0 }, writesLeft = RECAT_MAX_WRITES) => recategorizeStatements(db.d1, environment, NOW, budget, writesLeft)
+/** A statement row as the load tool wrote it: statement_end set, no bank_txns row, updated_by without an '@'. */
+const stmtRow = (desc: string, over: Over = {}) => bankRow(desc, { updated_by: 'tool:build-load-sql', statement_end: SE, ...over }, { role: 'none' })
+const matchedRow = (desc: string, over: Over = {}) => bankRow(desc, { updated_by: 'tool:build-load-sql', statement_end: SE, ...over }, { role: 'matched', account: BA_PROD })
+const setPfc = (id: string) => run(`UPDATE bank_txns SET pfc_primary = 'FOOD_AND_DRINK', pfc_detailed = 'FOOD_AND_DRINK_GROCERIES', pfc_confidence = 'HIGH', pfc_version = 'v2' WHERE txn_id = ?`, id)
+const snap = (ids: string[]) => ids.map((id) => row(id))
+const cursorRow = () => db.get<{ posted_date: string | null; rid: number | null }>(`SELECT posted_date, rid FROM recat_state WHERE name = 'statements'`)
+/** A distinct made-up merchant per number (a leading code the merchant key keeps; trailing short words are dropped by the key). */
+const shop = (i: number) => `${String.fromCharCode(65 + (i % 26), 65 + (Math.floor(i / 26) % 26))}Q HOWLER STORE`
 
+let lines: string[] = []
+beforeEach(() => { lines = []; vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' '))) })
+const stmtLogs = (): Array<Record<string, unknown>> => lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.event === 'recategorize_statements')
+
+describe('statement rows', () => {
   /** The synced half of the world: a production synced row (with a high Plaid category) next to the evidence. */
   const syncedWorld = () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
@@ -480,88 +490,84 @@ describe('statement rows', () => {
   }
   const untouched = (w: ReturnType<typeof statementWorld>) => [w.manual, w.edited, w.noted, w.dup, w.unknownTransfer, w.touchedBy]
 
-  it('statements on, production: statement rows with unambiguous history are filed, as auto, stamped sync:recategorize, with the review cleared', async () => {
+  it('production: statement rows with unambiguous history are filed, as auto, stamped sync:recategorize, with the review cleared', async () => {
     const s = syncedWorld()
     const w = statementWorld()
     const guarded = snap(untouched(w))
+    const synced = snap([s.syncedZebra, s.syncedPfc])
     const pfcBefore = row(w.matchedPfc)
-    // synced zebra, synced quokka (Plaid), plain statement row, matched statement row with history
-    expect(await recS()).toBe(4)
-    for (const id of [w.plain, w.matchedHist, s.syncedZebra]) {
+    expect(await recS()).toBe(2) // the plain row and the matched row with history
+    for (const id of [w.plain, w.matchedHist]) {
       expect(row(id)).toMatchObject({ category_id: 'shopping', category_source: 'auto', confidence: 55, needs_review: 0, review_reason: null, updated_by: 'sync:recategorize' })
       expect(row(id).updated_at > OLD).toBe(true)
     }
-    // a synced row still takes Plaid's category (the stage 2 hint), and the categories were read for it
-    expect(row(s.syncedPfc)).toMatchObject({ category_id: 'groceries', category_source: 'auto', updated_by: 'sync:recategorize' })
     // a statement row never takes Plaid's category, not even a matched row's stored pfc_*
     expect(row(w.matchedPfc)).toEqual(pfcBefore)
     expect(row(w.matchedPfc).category_id).toBeNull()
     // every guarded statement row is byte-equal
     expect(snap(untouched(w))).toEqual(guarded)
+    // the synced rows are the synced pass's: this pass does not walk them
+    expect(snap([s.syncedZebra, s.syncedPfc])).toEqual(synced)
     // nothing else moved on a written row
     expect(row(w.plain)).toMatchObject({ kind: 'spend', kind_source: 'auto', included: 1, note: null, posted_date: '2026-11-20', description: ZEBRA })
   })
 
   it('is idempotent: the second run writes nothing', async () => {
     syncedWorld(); statementWorld()
-    expect(await recS()).toBe(4)
+    expect(await recS()).toBe(2)
     const all = db.all('SELECT * FROM transactions ORDER BY id')
     expect(await recS()).toBe(0)
     expect(db.all('SELECT * FROM transactions ORDER BY id')).toEqual(all)
   })
 
-  it('statements off: only synced rows are written, and their results equal the pass over a database with no statement rows (0.93.0 behaviour)', async () => {
+  it.each(GUARDED.filter(([, , , bank]) => !bank || Object.keys(bank).length === 0))('a statement row with %s is left alone, its untouched twin is filed', async (_name, setup, over = {}) => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const id = stmtRow(ZEBRA, over)
+    setup(id)
+    const control = stmtRow(ZEBRA)
+    const before = row(id)
+    expect(await recS()).toBe(1)
+    expect(row(id)).toEqual(before)
+    expect(row(control)).toMatchObject({ category_id: 'shopping', category_source: 'auto' })
+  })
+
+  it('the synced pass is unaffected by statement rows: its results equal the pass over a database with no statement rows (0.93.0 behaviour)', async () => {
     const s = syncedWorld()
     const w = statementWorld()
     const stmtBefore = snap(Object.values(w))
-    expect(await recS(PROD, false)).toBe(2)
+    expect(await recategorize(db.d1, PROD, NOW)).toBe(2)
     expect(snap(Object.values(w))).toEqual(stmtBefore)
     const withStatements = snap([s.syncedZebra, s.syncedPfc])
+    expect(row(s.syncedPfc)).toMatchObject({ category_id: 'groceries', category_source: 'auto' }) // a synced row still takes Plaid's category
 
     // The same world without statement rows (same order, so the same ids), run the same way.
     seq = 0; cents = 0
     db = await createBudgetDb({ seed: false })
     seedWorld()
     const s2 = syncedWorld()
-    expect(await recS(PROD, false)).toBe(2)
+    expect(await recategorize(db.d1, PROD, NOW)).toBe(2)
     expect([s2.syncedZebra, s2.syncedPfc]).toEqual([s.syncedZebra, s.syncedPfc])
     expect(snap([s2.syncedZebra, s2.syncedPfc])).toEqual(withStatements)
   })
 
-  it('opts omitted behaves as statements off', async () => {
-    syncedWorld()
+  it('a sandbox Worker never writes or reads statement rows (and an unset environment is not production)', async () => {
     const w = statementWorld()
     const before = snap(Object.values(w))
-    await recategorize(db.d1, PROD, NOW)
-    expect(snap(Object.values(w))).toEqual(before)
-  })
-
-  it('a sandbox Worker never writes statement rows, even with statements on (and still files its own synced rows)', async () => {
-    evidence(ZEBRA, 'shopping', 'manual', 2)
-    const syncedSandbox = bankRow(ZEBRA)
-    const w = statementWorld()
-    const before = snap(Object.values(w))
+    const stmts = db.statements.length
     expect(RECAT_STMT_ENV).toBe('production')
-    expect(await recS('sandbox', true)).toBe(1)
-    expect(row(syncedSandbox).category_id).toBe('shopping')
-    expect(snap(Object.values(w))).toEqual(before)
-    expect(await recS('', true)).toBe(0) // an unset environment is not production either
+    expect(await recS('sandbox')).toBe(0)
+    expect(await recS('')).toBe(0)
+    expect(db.statements.length).toBe(stmts) // not even the cursor read
     expect(snap(Object.values(w))).toEqual(before)
   })
 
-  it('the categories read is for synced rows only: a statement row with a stored Plaid category does not cause it', async () => {
+  it('the categories read is never made for statement rows: a matched row with a stored Plaid category does not cause it', async () => {
     const m = matchedRow('WOMBAT DEPOT')
     setPfc(m)
-    stmtRow('QUOKKA SUPPLY CO')
+    stmtRow(QUOKKA)
     const before = db.statements.length
     expect(await recS()).toBe(0)
     expect(db.statements.slice(before)).not.toContain(SQL.categories)
-    // and with a synced candidate that has one, it is read once
-    const synced = bankRow('NARWHAL MART', {}, { account: BA_PROD })
-    setPfc(synced)
-    const before2 = db.statements.length
-    await recS()
-    expect(db.statements.slice(before2).filter((s) => s === SQL.categories)).toHaveLength(1)
   })
 
   it('a rule written later reaches a statement row, and a statement row is classified by the keyword map when nothing else speaks', async () => {
@@ -588,7 +594,7 @@ describe('statement rows', () => {
     expect(await recS()).toBe(0)
   })
 
-  it('a statement row held for a person (possible duplicate) leaves its same-day twin filed and unflagged', async () => {
+  it('a statement row held for a person (possible duplicate) leaves its same-day twin filed and unflagged; the pass never sets or clears possible_duplicate', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
     const flagged = stmtRow(ZEBRA, { amount_cents: -4242, review_reason: 'possible_duplicate' })
     const twin = stmtRow(ZEBRA, { amount_cents: -4242 })
@@ -596,6 +602,7 @@ describe('statement rows', () => {
     expect(await recS()).toBe(1)
     expect(row(flagged)).toEqual(before)
     expect(row(twin)).toMatchObject({ category_id: 'shopping', needs_review: 0, review_reason: null })
+    expect(db.all(`SELECT id FROM transactions WHERE review_reason = 'possible_duplicate'`)).toEqual([{ id: flagged }])
   })
 
   it('compare-and-set: a person who edits a statement row between the read and the write wins; the other rows still land', async () => {
@@ -611,69 +618,142 @@ describe('statement rows', () => {
         return db.d1.batch(stmts)
       },
     } as unknown as D1Database
-    expect(await recategorize(racing, PROD, NOW, { used: 0 }, { statements: true })).toBe(1)
+    expect(await recategorizeStatements(racing, PROD, NOW, { used: 0 })).toBe(1)
     expect(row(edited)).toMatchObject({ category_id: 'dining', category_source: 'manual', updated_by: 'user-b@example.com', updated_at: '2026-11-27T12:29:00.000Z' })
     expect(row(other)).toMatchObject({ category_id: 'shopping', category_source: 'auto', updated_by: 'sync:recategorize' })
   })
 
-  it('a dropped synced row and a synced row of the other environment are not statement rows', async () => {
+  it('a synced row is never walked: one that carries statement_end is only passed over, not written', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
-    const dropped = bankRow(ZEBRA, {}, { state: 'dropped', account: BA_PROD })
-    const otherEnv = bankRow(ZEBRA, {}, { account: BA }) // a sandbox item's row, seen by a production pass
-    const before = snap([dropped, otherEnv])
+    const odd = bankRow(ZEBRA, { statement_end: SE }, { account: BA_PROD }) // role inserted, so not a statement row whatever its statement_end says
+    const synced = bankRow(ZEBRA, {}, { account: BA_PROD })
+    const before = snap([odd, synced])
     expect(await recS()).toBe(0)
-    expect(snap([dropped, otherEnv])).toEqual(before)
+    expect(snap([odd, synced])).toEqual(before)
   })
 
-  it('the log line counts the statement candidates and carries no row text', async () => {
-    const lines: string[] = []
-    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' ')))
+  it('the log line counts the window and carries no row text', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
-    bankRow(ZEBRA, {}, { account: BA_PROD })
     stmtRow(ZEBRA); stmtRow(QUOKKA)
     await recS()
-    const line = lines.find((l) => l.includes('"recategorize"'))!
-    expect(JSON.parse(line)).toMatchObject({ event: 'recategorize', candidates: 3, statements: 2, planned: 2, written: 2 })
+    const line = lines.find((l) => l.includes('"recategorize_statements"'))!
+    expect(JSON.parse(line)).toMatchObject({ event: 'recategorize_statements', window: 2, taken: 2, stopped: 0, big_rows: 0, big_lookups: 0, planned: 1, written: 1, wrapped: 1 })
+    expect(Number.isInteger(JSON.parse(line).rows_read)).toBe(true)
+    expect(JSON.parse(line).rows_read).toBeGreaterThan(3)
     expect(line).not.toMatch(/ZEBRA|QUOKKA/i)
   })
 
-  it('the log line carries the measured rows_read, counts only', async () => {
-    const lines: string[] = []
-    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' ')))
-    evidence(ZEBRA, 'shopping', 'manual', 2)
-    stmtRow(ZEBRA)
-    await recS()
-    const parsed = JSON.parse(lines.find((l) => l.includes('"recategorize"'))!)
-    expect(Number.isInteger(parsed.rows_read)).toBe(true)
-    expect(parsed.rows_read).toBeGreaterThan(3)
-  })
-
-  it('costs the same query shape as a synced pass: candidate read, accounts, rules, one history read, one batch', async () => {
+  it('a run with work: cursor, window, accounts, rules, size check, one history read, one batch; the budget never undercounts', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
     for (let i = 0; i < 3; i++) stmtRow(ZEBRA)
     const before = db.statements.length
     const budget = { used: 0 }
-    expect(await recS(PROD, true, budget)).toBe(3)
+    expect(await recS(PROD, budget)).toBe(3)
     const q = queriesSince(before, [3])
-    expect(q).toBe(5)
+    expect(q).toBe(7) // the window is short: the cursor stays at the start and is not written
     expect(budget.used).toBeGreaterThanOrEqual(q)
-    expect(db.statements[before]).toBe(CANDIDATES)
+    expect(db.statements.slice(before, before + 6)).toEqual([STMT_CURSOR_SQL, STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_SIZE_SQL, HISTORY_SQL])
   })
 
-  it('writes at most RECAT_MAX_WRITES statement rows per pass, within RECAT_MAX_QUERIES; the rest wait for the next pass', async () => {
+  it('idle: the cursor and the (empty) window only, and no write', async () => {
+    const before = db.statements.length
+    const budget = { used: 0 }
+    expect(await recS(PROD, budget)).toBe(0)
+    expect(db.statements.slice(before)).toEqual([STMT_CURSOR_SQL, STMT_WINDOW_SQL])
+    expect(budget.used).toBe(2)
+    expect(cursorRow()).toBeUndefined()
+  })
+
+  it('writes at most one window (STMT_WINDOW rows) per run, the cursor moves, the rest follow on the next runs; a full run is STMT_MAX_QUERIES', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
-    const total = RECAT_MAX_WRITES + 20
+    const ids: string[] = []
     run('BEGIN')
-    for (let i = 0; i < total; i++) stmtRow(ZEBRA)
+    for (let i = 0; i < STMT_WINDOW + 5; i++) ids.push(stmtRow(ZEBRA))
     run('COMMIT')
     const before = db.statements.length
     const budget = { used: 0 }
-    expect(await recS(PROD, true, budget)).toBe(RECAT_MAX_WRITES)
-    const sizes = Array.from({ length: Math.ceil(RECAT_MAX_WRITES / RECAT_BATCH) }, () => RECAT_BATCH)
-    expect(queriesSince(before, sizes)).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
-    expect(budget.used).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
-    expect(await recS()).toBe(20)
+    expect(await recS(PROD, budget)).toBe(STMT_WINDOW)
+    expect(queriesSince(before, [STMT_WINDOW])).toBe(STMT_MAX_QUERIES)
+    expect(budget.used).toBe(STMT_MAX_QUERIES)
+    const filed = ids.filter((id) => row(id).category_id === 'shopping')
+    expect(filed).toHaveLength(STMT_WINDOW)
+    // newest first within the day (rowid descending): the 40 newest rows are the ones filed
+    expect(filed).toEqual(ids.slice(5))
+    expect(cursorRow()).toEqual({ posted_date: '2026-11-20', rid: db.get<{ r: number }>('SELECT rowid AS r FROM transactions WHERE id = ?', ids[5])!.r })
+    expect(await recS()).toBe(5) // the five older rows; the short window wraps the cursor
+    expect(cursorRow()).toEqual({ posted_date: null, rid: null })
     expect(await recS()).toBe(0)
+    expect(stmtLogs().map((l) => l.wrapped)).toEqual([0, 1, 1])
+  })
+
+  it('skips the whole part (no read at all) when the synced pass left fewer writes than a window, or the invocation is short of queries', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const id = stmtRow(ZEBRA)
+    const before = db.statements.length
+    expect(await recS(PROD, { used: 0 }, STMT_WINDOW)).toBe(0)
+    expect(stmtLogs().pop()).toMatchObject({ skipped: 1, code: 'writes' })
+    expect(await recS(PROD, { used: 1000 - OTHER_TICK_QUERIES - STMT_MAX_QUERIES + 1 })).toBe(0)
+    expect(stmtLogs().pop()).toMatchObject({ skipped: 1, code: 'queries' })
+    expect(db.statements.length).toBe(before)
+    expect(row(id).category_id).toBeNull()
+    expect(await recS(PROD, { used: 1000 - OTHER_TICK_QUERIES - STMT_MAX_QUERIES }, STMT_WINDOW + 1)).toBe(1) // exactly enough on both counts
+  })
+
+  it('a missing recat_state table (migration 0010 not applied) logs no_state and skips: no throw, no write, the rows untouched', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const id = stmtRow(ZEBRA)
+    run('DROP TABLE recat_state')
+    const before = db.statements.length
+    await expect(recS()).resolves.toBe(0)
+    expect(db.statements.slice(before)).toEqual([STMT_CURSOR_SQL])
+    expect(stmtLogs()).toEqual([{ event: 'recategorize_statements', skipped: 1, code: 'no_state' }])
+    expect(row(id).category_id).toBeNull()
+  })
+
+  it('more accounts or rules than the caps skips the part and leaves the cursor and the rows alone', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const id = stmtRow(ZEBRA)
+    run('BEGIN')
+    for (let i = 3; i <= STMT_ACCOUNTS_MAX; i++) run(`INSERT INTO accounts (id, label, kind) VALUES (?, ?, 'checking')`, `extra-${i}`, `Account ${i}`)
+    run('COMMIT')
+    expect(await recS()).toBe(0)
+    expect(stmtLogs().pop()).toMatchObject({ skipped: 1, code: 'accounts_cap' })
+    run('DELETE FROM accounts WHERE id LIKE ?', 'extra-%')
+    run('BEGIN')
+    for (let i = 0; i <= STMT_RULES_MAX; i++) addRule(`rule-cap-${String(i).padStart(7, '0')}`, `${shop(i).toLowerCase().replace(/ /g, '-')}`, { category: 'fuel' })
+    run('COMMIT')
+    expect(await recS()).toBe(0)
+    expect(stmtLogs().pop()).toMatchObject({ skipped: 1, code: 'rules_cap' })
+    expect(row(id).category_id).toBeNull()
+    expect(cursorRow()).toBeUndefined()
+  })
+
+  it('big merchants get the rules only: no history, no keywords; counts only in the log; small merchants in the same window are still filed', async () => {
+    const BIG = shop(900)
+    const BIG_KEYWORD = 'BIG GROCERY STORE' // history (dining) would beat the keyword (groceries): a big merchant gets neither
+    const BIG_RULED = shop(901)
+    run('BEGIN')
+    for (const d of [BIG, BIG_KEYWORD, BIG_RULED]) evidence(d, 'dining', 'manual', STMT_MERCHANT_ROWS_MAX + 1)
+    run('COMMIT')
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    addRule('rule-big-0000001', keyOf(BIG_RULED).key, { category: 'fuel' })
+    const big = stmtRow(BIG)
+    const bigKeyword = stmtRow(BIG_KEYWORD)
+    const bigRuled = stmtRow(BIG_RULED)
+    const small = stmtRow(ZEBRA)
+    const bigBefore = snap([big, bigKeyword])
+    const queries = db.statements.length
+    expect(await recS()).toBe(2)
+    expect(snap([big, bigKeyword])).toEqual(bigBefore)
+    expect(row(bigRuled)).toMatchObject({ category_id: 'fuel', category_source: 'rule', needs_review: 0 })
+    expect(row(small)).toMatchObject({ category_id: 'shopping', category_source: 'auto' })
+    const log = stmtLogs().pop()!
+    expect(log).toMatchObject({ window: 4, taken: 4, big_rows: 3, planned: 2, written: 2 })
+    expect(Number(log.big_lookups)).toBeGreaterThanOrEqual(3)
+    expect(lines.join('\n')).not.toMatch(/HOWLER|GROCERY|ZEBRA/i)
+    // the history read was for the small merchant only: it names no big merchant
+    const hist = (db.statements.slice(queries).filter((s) => s === HISTORY_SQL)).length
+    expect(hist).toBe(1)
   })
 
   it('statementsDue is the hourly slot: UTC minute under 10', () => {
@@ -684,30 +764,221 @@ describe('statement rows', () => {
   })
 })
 
-describe('the candidate read plan (statement rows included)', () => {
-  const QUOKKA = 'QUOKKA SUPPLY CO'
-  const plan = (statements: 0 | 1): string[] => (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${CANDIDATES}`) as any).all(ENV, statements).map((r: { detail: string }) => r.detail)
-  const check = (label: string): void => {
-    for (const flag of [0, 1] as const) {
-      const lines = plan(flag)
-      const text = lines.join('\n')
-      // every SCAN of transactions is the walk over the partial index (the unsettled rows only); no table scan
-      expect(lines.filter((l) => /^SCAN t\b/.test(l)), `${label}: ${text}`).toEqual(['SCAN t USING INDEX idx_txn_recat'])
-      expect(text, label).toMatch(/SEARCH b USING INDEX idx_bank_txn_txn \(txn_id=\?\)/)
-      expect(text, label).toMatch(/SEARCH m USING (COVERING )?INDEX idx_match_txn \(txn_id=\?\)/) // the guard's receipt_matches probe
-      expect(text, label).toMatch(/SEARCH e USING (COVERING )?INDEX idx_edits_txn \(txn_id=\?\)/)
-      expect(text, label).not.toMatch(/SCAN (b|m|e|transactions|bank_txns|receipt_matches)\b/)
-    }
-  }
+// ---- the backlog: every stuck row is retried across runs, however many there are -------------------------------------------------------
+describe('statement backlog across runs', () => {
+  it('more stuck rows than a window, the unfilable ones newest: the older fillable rows are still reached within the bound, and the cursor wraps', async () => {
+    const names = Array.from({ length: 90 }, (_, i) => shop(i))
+    expect(new Set(names.map((n) => keyOf(n).key)).size).toBe(90) // distinct merchants, so each costs its own history lookups
+    const fillable = [500, 501, 502, 503].map((k) => { evidence(shop(k), 'shopping', 'manual', 2); return stmtRow(shop(k), { posted_date: '2026-01-05' }) })
+    run('BEGIN')
+    const stuck = names.map((n, i) => stmtRow(n, { posted_date: `2026-11-${String(1 + (i % 28)).padStart(2, '0')}` }))
+    run('COMMIT')
+    const stuckBefore = snap(stuck)
+    const unsettled = fillable.length + stuck.length
+    const q = Math.floor(STMT_LOOKUPS_MAX / STMT_ROW_LOOKUPS_MAX)
+    const bound = 2 * (Math.ceil(unsettled / q) + 1) // ADR 0009: any row is attempted within this many runs
+    let runs = 0
+    const filed = () => fillable.every((id) => row(id).category_id === 'shopping')
+    while (!filed() && runs < bound) { await recS(); runs++ }
+    expect(filed()).toBe(true)
+    expect(runs).toBeGreaterThan(1) // more than one window was needed
+    expect(runs).toBeLessThanOrEqual(bound)
+    while (cursorRow()?.posted_date != null && runs < bound) { await recS(); runs++ }
+    expect(cursorRow()).toEqual({ posted_date: null, rid: null }) // wrapped to the newest
+    expect(stmtLogs().some((l) => l.wrapped === 1)).toBe(true)
+    expect(snap(stuck)).toEqual(stuckBefore) // nothing to say about them: not one is written
+    // and it keeps going round: the next run starts from the newest again (reads the same stuck rows, writes nothing)
+    expect(await recS()).toBe(0)
+    expect(cursorRow()?.posted_date).not.toBeNull()
+  })
 
-  it('uses idx_txn_recat, idx_bank_txn_txn and idx_match_txn with no unindexed SCAN t, before and after ANALYZE', () => {
-    check('empty')
+  it('rows held for a person fill a whole window and only pass: the cursor moves on, no history is read, the older fillable rows are reached next run', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const held: string[] = []
+    run('BEGIN')
+    for (let i = 0; i < STMT_WINDOW + 5; i++) held.push(stmtRow(ZEBRA, { review_reason: 'possible_duplicate' }))
+    run('COMMIT')
+    const old = [1, 2, 3].map(() => stmtRow(ZEBRA, { posted_date: '2026-01-05' }))
+    const heldBefore = snap(held)
+    const before = db.statements.length
+    expect(await recS()).toBe(0)
+    expect(db.statements.slice(before)).toEqual([STMT_CURSOR_SQL, STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_CURSOR_WRITE]) // no size check, no history, no batch
+    expect(cursorRow()?.posted_date).toBe('2026-11-20')
+    expect(await recS()).toBe(3)
+    expect(old.every((id) => row(id).category_id === 'shopping')).toBe(true)
+    expect(snap(held)).toEqual(heldBefore)
+    expect(cursorRow()).toEqual({ posted_date: null, rid: null })
+  })
+})
+
+// ---- the bound: caps, indexes, LIMITs ---------------------------------------------------------------------------------------------------
+describe('the statement pass bound', () => {
+  it('every cap constant is pinned', () => {
+    expect({ STMT_WINDOW, STMT_ACCOUNTS_MAX, STMT_RULES_MAX, STMT_LOOKUPS_MAX, STMT_ROW_LOOKUPS_MAX, STMT_MERCHANT_ROWS_MAX, STMT_MAX_QUERIES, STMT_ROWS_READ_MAX })
+      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_LOOKUPS_MAX: 12, STMT_ROW_LOOKUPS_MAX: 4, STMT_MERCHANT_ROWS_MAX: 50, STMT_MAX_QUERIES: 8, STMT_ROWS_READ_MAX: 3888 })
+    expect(STMT_START).toEqual(['9999-99-99', 0])
+    expect(stmtRowsReadMax()).toBe(STMT_ROWS_READ_MAX) // the worst case is computed from the caps
+    expect(STMT_ROWS_READ_MAX * 24).toBe(93312) // rows a day at the hourly slot
+    expect(STMT_ROWS_READ_MAX * 24 / 5_000_000).toBeLessThan(0.02) // 1.87% of the 5M daily read budget
+    expect([RECAT_READ_LIMIT, RECAT_BATCH, RECAT_MAX_WRITES, RECAT_MAX_QUERIES]).toEqual([2000, 100, 500, 10])
+    expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + STMT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThanOrEqual(1000)
+  })
+
+  it('the statement SQL names its limits: three on the window, one on accounts, one on rules, two on the size check', () => {
+    const count = (sql: string, n: number) => (sql.match(new RegExp(`LIMIT ${n}\\b`, 'g')) ?? []).length
+    expect(count(STMT_WINDOW_SQL, STMT_WINDOW)).toBe(3) // each branch, then the merged window
+    expect(count(STMT_ACCOUNTS_SQL, STMT_ACCOUNTS_MAX + 1)).toBe(1)
+    expect(count(STMT_RULES_SQL, STMT_RULES_MAX + 1)).toBe(1)
+    expect(count(STMT_SIZE_SQL, STMT_MERCHANT_ROWS_MAX + 1)).toBe(2)
+    expect(count(CANDIDATES, RECAT_READ_LIMIT)).toBe(1)
+    for (const sql of [STMT_WINDOW_SQL, STMT_ACCOUNTS_SQL, STMT_RULES_SQL, STMT_SIZE_SQL, CANDIDATES]) expect(sql.match(/LIMIT \d+/g)!.length).toBeGreaterThan(0)
+  })
+
+  it('removing a LIMIT lets the read run past its cap (this test goes red when one is removed): each read stops at its cap, and the same read without it does not', () => {
+    const noLimit = (sql: string) => sql.replace(/LIMIT \d+/g, '')
+    const all = (sql: string, ...p: unknown[]) => (db.sqlite.prepare(sql) as any).all(...p) as Array<Record<string, any>>
+    run('BEGIN')
+    for (let i = 0; i < STMT_WINDOW + 10; i++) stmtRow(shop(i))
+    for (let i = 3; i < STMT_ACCOUNTS_MAX + 10; i++) run(`INSERT INTO accounts (id, label, kind) VALUES (?, ?, 'checking')`, `extra-${i}`, `Account ${i}`)
+    for (let i = 0; i < STMT_RULES_MAX + 10; i++) addRule(`rule-lim-${String(i).padStart(8, '0')}`, `${shop(i).toLowerCase().replace(/ /g, '-')}`, { category: 'fuel' })
+    for (let i = 0; i < STMT_MERCHANT_ROWS_MAX + 10; i++) evidence('QZQ HOWLER STORE', 'shopping', 'manual')
+    for (let i = 0; i < RECAT_READ_LIMIT + 10; i++) bankRow(shop(i + 1000))
+    run('COMMIT')
+    const key = keyOf('QZQ HOWLER STORE').key
+    const cases: Array<[string, string, unknown[], (rows: Array<Record<string, any>>) => number, number]> = [
+      ['window', STMT_WINDOW_SQL, ['9999-99-99', 0], (r) => r.length, STMT_WINDOW],
+      ['accounts', STMT_ACCOUNTS_SQL, [], (r) => r.length, STMT_ACCOUNTS_MAX + 1],
+      ['rules', STMT_RULES_SQL, [], (r) => r.length, STMT_RULES_MAX + 1],
+      ['size check', STMT_SIZE_SQL, [JSON.stringify([key]), '[]'], (r) => Number(r[0].n), STMT_MERCHANT_ROWS_MAX + 1],
+      ['synced candidates', CANDIDATES, [ENV], (r) => r.length, RECAT_READ_LIMIT],
+    ]
+    for (const [label, sql, params, measure, cap] of cases) {
+      expect(measure(all(sql, ...params)), `${label} with its LIMIT`).toBe(cap)
+      expect(measure(all(noLimit(sql), ...params)), `${label} without its LIMIT`).toBeGreaterThan(cap)
+    }
+  })
+
+  /** The 0.93.0 synced candidate read (git show cebb624b), as text. */
+  const OLD_093 = `SELECT t.id, t.account_id, t.posted_date, t.amount_cents, t.description, t.kind, t.category_id, t.category_source,
+    t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at, b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version
+  FROM transactions t INDEXED BY idx_txn_recat CROSS JOIN bank_txns b ON b.txn_id = t.id
+  WHERE t.kind IN (${SPENDING_KINDS.map((k) => `'${k}'`).join(',')}) AND (t.category_id IS NULL OR (t.needs_review = 1 AND t.review_reason IN ('low_confidence','hidden_merchant')))
+    AND b.role = 'inserted' AND b.state = 'live'
+    AND b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)
+    AND ${RECAT_GUARD('t.', 't.id')}
+  ORDER BY t.posted_date DESC, t.id LIMIT 2000`
+  const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
+
+  it('the synced candidate read is the 0.93.0 text except the index it names and the statement_end term', () => {
+    const expected = OLD_093.replace('INDEXED BY idx_txn_recat ', 'INDEXED BY idx_txn_recat_sync ').replace('WHERE t.kind IN', 'WHERE t.statement_end IS NULL AND t.kind IN')
+    expect(norm(CANDIDATES)).toBe(norm(expected))
+  })
+
+  it('on a mixed fixture the synced candidates are the rows 0.93.0 returned, in the same order; statement rows are not among them', () => {
     evidence(ZEBRA, 'shopping', 'manual', 2)
     run('BEGIN')
-    for (let i = 0; i < 400; i++) { bankRow(i % 2 ? ZEBRA : QUOKKA, {}, { role: i % 3 ? 'inserted' : 'none' }); bankRow(`SETTLED ${i}`, { category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null }) }
+    for (let i = 0; i < 30; i++) {
+      bankRow(i % 2 ? ZEBRA : QUOKKA, { posted_date: `2026-11-${String(1 + (i % 20)).padStart(2, '0')}` })
+      stmtRow(i % 2 ? ZEBRA : QUOKKA, { posted_date: `2026-11-${String(1 + (i % 20)).padStart(2, '0')}` })
+      matchedRow(ZEBRA, { posted_date: `2026-11-${String(1 + (i % 20)).padStart(2, '0')}` })
+      bankRow(shop(i), { category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null })
+      bankRow(ZEBRA, { kind: 'income' }, { account: BA_PROD })
+      bankRow(ZEBRA, { posted_date: '2026-11-10' }, { account: BA_PROD })
+    }
+    run('COMMIT')
+    const ids = (sql: string, ...p: unknown[]) => ((db.sqlite.prepare(sql) as any).all(...p) as Array<{ id: string }>).map((r) => r.id)
+    for (const env of [ENV, PROD]) {
+      const old = ids(OLD_093, env)
+      expect(old.length).toBeGreaterThan(20)
+      expect(ids(CANDIDATES, env)).toEqual(old)
+    }
+    const stmtIds = new Set(db.all<{ id: string }>('SELECT id FROM transactions WHERE statement_end IS NOT NULL').map((r) => r.id))
+    expect(ids(CANDIDATES, ENV).some((id) => stmtIds.has(id))).toBe(false)
+  })
+})
+
+// ---- the plans: every statement-pass query names its index, before and after ANALYZE -----------------------------------------------------
+describe('the query plans (synced candidates and the statement pass)', () => {
+  const plan = (sql: string, ...p: unknown[]): string[] => (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`) as any).all(...p).map((r: { detail: string }) => r.detail)
+  const count = (text: string, re: RegExp) => (text.match(new RegExp(re.source, 'g')) ?? []).length
+  const NO_SCAN = /\bSCAN (t|b|m|e|x|y|transactions|bank_txns|receipt_matches|category_edits)\b/
+  const check = (label: string): void => {
+    const key = JSON.stringify([keyOf(ZEBRA).key])
+    const name = JSON.stringify([ZEBRA.toLowerCase()])
+
+    const cand = plan(CANDIDATES, ENV)
+    const candText = cand.join('\n')
+    expect(cand.filter((l) => /^SCAN t\b/.test(l)), `CAND ${label}: ${candText}`).toEqual(['SCAN t USING INDEX idx_txn_recat_sync'])
+    expect(candText, `CAND ${label}`).toMatch(/SEARCH b USING INDEX idx_bank_txn_txn \(txn_id=\?\)/)
+    expect(candText, `CAND ${label}`).toMatch(/SEARCH m USING (COVERING )?INDEX idx_match_txn \(txn_id=\?\)/)
+    expect(candText, `CAND ${label}`).toMatch(/SEARCH e USING (COVERING )?INDEX idx_edits_txn \(txn_id=\?\)/)
+    expect(candText, `CAND ${label}`).not.toMatch(/SCAN (b|m|e|transactions|bank_txns|receipt_matches)\b/)
+
+    const win = plan(STMT_WINDOW_SQL, STMT_START[0], STMT_START[1]).join('\n')
+    expect(count(win, /SEARCH t USING INDEX idx_txn_recat_stmt/), `WIN ${label}: ${win}`).toBe(2) // two branches, both on the statement index
+    expect(win, `WIN ${label}`).toMatch(/SEARCH t USING INDEX idx_txn_recat_stmt \(posted_date=\? AND rowid<\?\)/)
+    expect(win, `WIN ${label}`).toMatch(/SEARCH t USING INDEX idx_txn_recat_stmt \(posted_date<\?\)/)
+    expect(win, `WIN ${label}`).toMatch(/SEARCH t USING INTEGER PRIMARY KEY \(rowid=\?\)/)
+    expect(win, `WIN ${label}`).toMatch(/SEARCH b USING INDEX idx_bank_txn_txn \(txn_id=\?\) LEFT-JOIN/)
+    expect(win, `WIN ${label}`).toMatch(/SEARCH e USING (COVERING )?INDEX idx_edits_txn/)
+    expect(win, `WIN ${label}`).toMatch(/SEARCH m USING (COVERING )?INDEX idx_match_txn/)
+    expect(win, `WIN ${label}`).not.toMatch(NO_SCAN)
+
+    const size = plan(STMT_SIZE_SQL, key, name).join('\n')
+    expect(size, `SIZE ${label}: ${size}`).toMatch(/SEARCH x USING COVERING INDEX idx_txn_merchant \(merchant_key=\?\)/)
+    expect(size, `SIZE ${label}`).toMatch(/SEARCH y USING COVERING INDEX idx_txn_mname/)
+    expect(size, `SIZE ${label}`).not.toMatch(NO_SCAN)
+
+    const hist = plan(HISTORY_SQL, key, name).join('\n')
+    expect(hist, `HIST ${label}: ${hist}`).toMatch(/SEARCH transactions USING (COVERING )?INDEX idx_txn_merchant \(merchant_key=\?\)/)
+    expect(hist, `HIST ${label}`).toMatch(/SEARCH transactions USING (COVERING )?INDEX idx_txn_mname/)
+    expect(hist, `HIST ${label}`).not.toMatch(/SCAN transactions\b/)
+
+    expect(plan(STMT_RULES_SQL), `RULES ${label}`).toEqual(['SCAN merchant_rules USING INDEX idx_rules_merchant'])
+    expect(plan(STMT_CURSOR_SQL), `CUR ${label}`).toEqual(['SEARCH recat_state USING INDEX sqlite_autoindex_recat_state_1 (name=?)'])
+    expect(plan(STMT_ACCOUNTS_SQL), `ACC ${label}`).toEqual(['SCAN accounts'])
+  }
+
+  it('name their indexes with no unindexed scan of transactions, before and after ANALYZE', () => {
+    check('empty')
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    addRule('rule-eqp-0000001', keyOf(QUOKKA).key, { category: 'fuel' })
+    run('BEGIN')
+    for (let i = 0; i < 300; i++) {
+      bankRow(i % 2 ? ZEBRA : QUOKKA, {}, { role: 'inserted' })
+      stmtRow(i % 2 ? ZEBRA : QUOKKA)
+      matchedRow(shop(i))
+      bankRow(`SETTLED ${i}`, { category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null })
+    }
     run('COMMIT')
     check('rows, no ANALYZE')
     ;(db.sqlite as any).exec('ANALYZE')
     check('rows, after ANALYZE')
+  })
+})
+
+// ---- the worst case: rows read in one run -----------------------------------------------------------------------------------------------
+describe('the worst-case run', () => {
+  // D1 bills the rows a query reads; the fake reports the rows each query returns (meta.rows_read = results.length), and the pass sums them
+  // into its log line. The index and table rows read behind a LIMITed probe are bounded by the plan tests above and the formula in ADR 0009.
+  it.each([STMT_MERCHANT_ROWS_MAX, STMT_MERCHANT_ROWS_MAX + 1])('a full window, 100 accounts, 400 rules and merchants with %i history rows reads at most STMT_ROWS_READ_MAX rows', async (history) => {
+    run('BEGIN')
+    for (let i = 3; i < STMT_ACCOUNTS_MAX; i++) run(`INSERT INTO accounts (id, label, kind) VALUES (?, ?, 'checking')`, `extra-${i}`, `Account ${i}`)
+    for (let i = 0; i < STMT_RULES_MAX; i++) addRule(`rule-max-${String(i).padStart(8, '0')}`, `rulefill-${i}`, { category: 'fuel' })
+    for (let m = 0; m < 8; m++) evidence(shop(m), 'shopping', 'manual', history)
+    for (let i = 0; i < STMT_WINDOW; i++) stmtRow(shop(i % 8))
+    run('COMMIT')
+    expect(db.get<{ n: number }>('SELECT count(*) AS n FROM accounts')!.n).toBe(STMT_ACCOUNTS_MAX)
+    const budget = { used: 0 }
+    await recS(PROD, budget)
+    const log = stmtLogs().pop()!
+    expect(log.skipped).toBeUndefined() // neither cap was hit: the whole run happened
+    expect(log.window).toBe(STMT_WINDOW)
+    expect(Number(log.rows_read)).toBeGreaterThanOrEqual(STMT_WINDOW + STMT_ACCOUNTS_MAX + STMT_RULES_MAX) // the fixture really is the adversarial one
+    expect(Number(log.rows_read)).toBeLessThanOrEqual(STMT_ROWS_READ_MAX)
+    expect(budget.used).toBeLessThanOrEqual(STMT_MAX_QUERIES)
+    // the distinct lookups stopped the run at the cap: 12 lookups of two per merchant is six merchants
+    expect(log.stopped).toBe(1)
+    if (history > STMT_MERCHANT_ROWS_MAX) { expect(log.written).toBe(0); expect(Number(log.big_rows)).toBe(Number(log.taken)) } else expect(Number(log.written)).toBeGreaterThan(0)
   })
 })
