@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../session', async (orig) => ({ ...(await orig<typeof import('../../session')>()), checkSessionExpired: vi.fn(async () => {}) }))
 import {
-  BudgetApiError, createManualAsset, deleteManualAsset, deleteManualAssetValue, fetchManualAssetValues, patchLinkedAsset, patchManualAsset,
+  BudgetApiError, createManualAsset, fetchArchivedAssets, deleteManualAsset, deleteManualAssetValue, fetchManualAssetValues, patchLinkedAsset, patchManualAsset,
   putManualAssetValue,
 } from './clientEdit'
 
@@ -26,6 +26,11 @@ describe('assets writes', () => {
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body)).toEqual(body)
   })
+  it('fetchArchivedAssets GETs the archived list for a person', async () => {
+    await fetchArchivedAssets('p1')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/budget/assets/manual?archived=1&person=p1')
+  })
+
   it('patch and delete of a manual asset use its id only', async () => {
     await patchManualAsset('m0123456789abcdef', { archived: true })
     await deleteManualAsset('m0123456789abcdef')

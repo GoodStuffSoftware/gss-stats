@@ -232,6 +232,7 @@ async function doDelete() {
           </select>
         </label>
         <p v-else class="ae-fixed" data-testid="ae-type-fixed">Type: {{ TYPES.find((t) => t.value === assetType)?.label }}</p>
+        <p v-if="asset" class="ae-hint" data-testid="ae-type-hint">To change the type, archive this asset and add a new one.</p>
         <label v-if="isProperty" class="ae-field">
           <span>Kind</span>
           <select v-model="kind" data-testid="ae-kind">
@@ -394,6 +395,11 @@ async function doDelete() {
 }
 .ae-val-amt {
   font-variant-numeric: tabular-nums;
+}
+.ae-hint {
+  margin: 0;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
 }
 .ae-fixed {
   margin: 0;

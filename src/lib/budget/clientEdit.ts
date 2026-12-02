@@ -4,7 +4,7 @@
 // so the app's 401 handling (session.ts isAuthError) recognises it. A 401 or a network failure runs the
 // confirming session probe (the same one src/api.ts runs) before the error is rethrown.
 import { checkSessionExpired, isAuthError, isNetworkError } from '../../session'
-import type { ApiError, AssetType, BudgetErrorCode, CategoryCreateRequest, CategoryCreateResponse, RuleFromEdit, RuleResponse, SimilarApply, SimilarApplyResponse, SimilarResponse, Txn, TxnPage, TxnPatch, TxnPatchResponse, TaxType, TxnQuery } from './types'
+import type { ApiError, AssetRow, AssetType, BudgetErrorCode, CategoryCreateRequest, CategoryCreateResponse, RuleFromEdit, RuleResponse, SimilarApply, SimilarApplyResponse, SimilarResponse, Txn, TxnPage, TxnPatch, TxnPatchResponse, TaxType, TxnQuery } from './types'
 
 export class BudgetApiError extends Error {
   readonly status: number
@@ -107,6 +107,10 @@ export interface LinkedAssetPatch {
   counted?: boolean | null
 }
 
+/** GET /assets/manual?archived=1: the archived manual assets (the summary hides them), for a person or 'all'. */
+export function fetchArchivedAssets(person: string): Promise<{ assets: AssetRow[] }> {
+  return call<{ assets: AssetRow[] }>(`/assets/manual?archived=1&person=${encodeURIComponent(person)}`)
+}
 /** POST /assets/manual: creates the asset and its first value; answers the new id. */
 export function createManualAsset(req: ManualAssetCreate): Promise<{ id: string }> {
   return call<{ id: string }>('/assets/manual', { method: 'POST', body: JSON.stringify(req) })

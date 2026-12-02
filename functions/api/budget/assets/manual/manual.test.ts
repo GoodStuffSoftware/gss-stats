@@ -89,13 +89,13 @@ describe('POST /assets/manual', () => {
     expect(db.get('SELECT COUNT(*) AS n FROM manual_asset_values')).toEqual({ n: 0 })
   })
 
-  it('413 for an oversized body; 403 without identity; 405 for GET', async () => {
+  it('413 for an oversized body; 403 without identity; 405 for PUT', async () => {
     const res = await post({ ...HOUSE, label: 'x'.repeat(2000) })
     expect(res.status).toBe(413)
     expect((await callRoute(create, db, '/api/budget/assets/manual', { method: 'POST', body: HOUSE, email: null })).status).toBe(403)
-    const g = await callRoute(create, db, '/api/budget/assets/manual')
+    const g = await callRoute(create, db, '/api/budget/assets/manual', { method: 'PUT', body: HOUSE })
     expect(g.status).toBe(405)
-    expect(g.headers.get('Allow')).toBe('POST')
+    expect(g.headers.get('Allow')).toBe('GET, POST, HEAD')
   })
 })
 
@@ -237,5 +237,42 @@ describe('/assets/manual/:id/values', () => {
     const id = await make(HOUSE)
     await patch(id, { archived: true })
     expect((await put(id, { asOf: TODAY, valueCents: 1 })).status).toBe(200)
+  })
+})
+
+describe('GET /assets/manual?archived=1', () => {
+  const get = (query: Record<string, string> = { archived: '1' }) => callRoute(create, db, '/api/budget/assets/manual', { query })
+
+  it('lists only archived assets, shaped like summary rows, no-store', async () => {
+    const a = await make(HOUSE)
+    const b = await make(CASH)
+    await patch(a, { archived: true })
+    const res = await get()
+    expect(res.status).toBe(200)
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store')
+    const { assets } = await json<{ assets: Array<Record<string, unknown>> }>(res)
+    expect(assets).toHaveLength(1)
+    expect(assets[0]).toMatchObject({ ref: { kind: 'manual', id: a }, label: 'Sample House', assetType: 'property', propertyKind: 'home', taxType: null, personId: null, balanceCents: null, canEdit: true })
+    expect(assets.some((x) => (x.ref as { id: string }).id === b)).toBe(false)
+  })
+
+  it('scopes by person: shared plus that person; all shows everyone', async () => {
+    const mine = await make({ ...HOUSE, personId: 'alex' })
+    const theirs = await make({ ...CASH, personId: 'sam' })
+    const shared = await make({ ...CASH, label: 'Shared' })
+    for (const id of [mine, theirs, shared]) await patch(id, { archived: true })
+    const ids = async (q: Record<string, string>) => (await json<{ assets: Array<{ ref: { id: string } }> }>(await get(q))).assets.map((x) => x.ref.id).sort()
+    expect(await ids({ archived: '1', person: 'alex' })).toEqual([mine, shared].sort())
+    expect(await ids({ archived: '1', person: 'all' })).toEqual([mine, theirs, shared].sort())
+  })
+
+  it('400 without archived=1, for a bad or unknown person; unarchiving removes it', async () => {
+    expect((await get({})).status).toBe(400)
+    expect((await get({ archived: '1', person: 'BAD!' })).status).toBe(400)
+    expect((await get({ archived: '1', person: 'nobody' })).status).toBe(400)
+    const id = await make()
+    await patch(id, { archived: true })
+    await patch(id, { archived: false })
+    expect((await json<{ assets: unknown[] }>(await get())).assets).toEqual([])
   })
 })

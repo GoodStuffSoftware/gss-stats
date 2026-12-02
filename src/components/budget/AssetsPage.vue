@@ -8,6 +8,7 @@
 // Props: `person` (a person id, or null for everyone), `people` (id -> name for the Person column), `dark`.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchAssets } from '../../lib/budget/clientRead'
+import { fetchArchivedAssets } from '../../lib/budget/clientEdit'
 import { paletteSlot } from '../../lib/budget/colors'
 import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
 import { formatApr, interestBarConfig } from '../../lib/budget/pieModel'
@@ -54,13 +55,24 @@ const KIND_LABEL: Record<string, string> = { card: 'Card', loan: 'Loan', line_of
 const TOP_LABEL = 'All assets'
 
 // ── Editor (typed-in assets) ──────────────────────────────────────────────────────────────────────────────
-// The summary hides archived assets, so the ones archived in this visit are kept here for the "Show archived" toggle.
+// The summary hides archived assets, so they come from GET /assets/manual?archived=1 (on load, and again when the toggle opens).
 const editorOpen = ref(false)
 const editing = ref<AssetRow | null>(null)
 const editingArchived = ref(false)
 const editorReturn = ref<HTMLElement | null>(null)
 const archivedLocal = ref<AssetRow[]>([])
 const showArchived = ref(false)
+async function loadArchived() {
+  const person = props.person ?? 'all'
+  try {
+    const r = await fetchArchivedAssets(person)
+    if (person === (props.person ?? 'all')) archivedLocal.value = r.assets
+  } catch { /* the toggle just keeps what it has */ }
+}
+function toggleArchived() {
+  showArchived.value = !showArchived.value
+  if (showArchived.value) void loadArchived()
+}
 function openEditor(row: AssetRow | null, archived: boolean, ev?: Event) {
   editing.value = row
   editingArchived.value = archived
@@ -94,6 +106,7 @@ async function load() {
     const r = await fetchAssets(props.person ?? 'all')
     if (mine !== seq) return
     data.value = r
+    if (props.canEdit) void loadArchived()
   } catch {
     if (mine !== seq) return
     data.value = null
@@ -250,7 +263,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       <section class="ap-card ap-holdings" aria-label="Holdings" data-testid="holdings">
         <div v-if="canEdit || archivedLocal.length" class="ap-tools" data-testid="asset-tools">
           <button v-if="canEdit" type="button" class="btn" data-testid="asset-add" @click="openEditor(null, false, $event)">Add asset</button>
-          <button v-if="archivedLocal.length" type="button" class="btn" :aria-expanded="showArchived" data-testid="archived-toggle" @click="showArchived = !showArchived">
+          <button v-if="archivedLocal.length" type="button" class="btn" :aria-expanded="showArchived" data-testid="archived-toggle" @click="toggleArchived">
             {{ showArchived ? 'Hide' : 'Show' }} archived ({{ archivedLocal.length }})
           </button>
         </div>

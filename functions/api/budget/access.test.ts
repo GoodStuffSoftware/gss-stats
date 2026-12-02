@@ -45,6 +45,7 @@ const PATHS = [
   '/api/budget/assets/trend', // Budget Assets trend: the same gate (real handler covered in assets/trend.test.ts)
   '/api/budget/assets/trend?person=alex&from=2026-09-01&to=2026-12-01',
   '/api/budget/assets/manual', // Assets manual create: the same gate (real handler covered in assets/manual/manual.test.ts)
+  '/api/budget/assets/manual?archived=1&person=alex', // archived read: the same gate
   '/api/budget/assets/manual/m0123456789abcdef',
   '/api/budget/assets/manual/m0123456789abcdef/values',
   '/api/budget/assets/manual/m0123456789abcdef/values?asOf=2026-12-01',

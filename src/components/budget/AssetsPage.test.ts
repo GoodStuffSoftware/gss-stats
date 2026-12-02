@@ -36,15 +36,16 @@ const DATA: AssetsResponse = {
 }
 let fetchMock: ReturnType<typeof vi.fn>
 const mounted: VueWrapper[] = []
+let archivedData: AssetRow[] = []
 async function mountPage(data: AssetsResponse = DATA, person: string | null = null, extra: Record<string, unknown> = {}) {
-  fetchMock = vi.fn(async () => json(data))
+  fetchMock = vi.fn(async (url?: string) => json(String(url).includes('archived=1') ? { assets: archivedData } : data))
   vi.stubGlobal('fetch', fetchMock)
   const w = mount(AssetsPage, { props: { person, people: [{ id: 'p1', label: 'Alex' }], ...extra }, attachTo: document.body, global: { stubs: { BaseChart: true } } })
   mounted.push(w)
   await flushPromises()
   return w
 }
-beforeEach(() => { document.body.innerHTML = '' })
+beforeEach(() => { document.body.innerHTML = ''; archivedData = [] })
 afterEach(() => { mounted.splice(0).forEach((w) => w.unmount()); vi.unstubAllGlobals() })
 
 describe('AssetsPage', () => {
@@ -250,10 +251,15 @@ describe('AssetsPage', () => {
     it('archiving hides the row behind "Show archived (N)"; unarchiving clears the count', async () => {
       const w = await mountPage(DATA, null, { canEdit: true })
       expect(w.find('[data-testid=archived-toggle]').exists()).toBe(false)
+      let archivedNow: AssetRow[] = []
       const base = vi.fn(async (url: string, init?: RequestInit) => {
-        if (init?.method === 'PATCH') return json({ ok: true })
+        if (init?.method === 'PATCH') {
+          archivedNow = JSON.parse(String(init.body)).archived ? [DATA.assets.find((a) => a.ref.id === 'm0001')!] : []
+          return json({ ok: true })
+        }
         if (String(url).includes('/values')) return json({ values: [] })
-        return json({ ...DATA, assets: DATA.assets.filter((a) => a.ref.id !== 'm0001') })
+        if (String(url).includes('archived=1')) return json({ assets: archivedNow })
+        return json({ ...DATA, assets: DATA.assets.filter((a) => !archivedNow.some((x) => x.ref.id === a.ref.id)) })
       })
       vi.stubGlobal('fetch', base)
       await w.get('[data-testid=asset-edit]').trigger('click')
@@ -269,6 +275,19 @@ describe('AssetsPage', () => {
       body('ae-unarchive')!.click()
       await flushPromises()
       expect(w.find('[data-testid=archived-toggle]').exists()).toBe(false)
+    })
+
+    it('archived assets from earlier visits show a count after load, and the list refetches when opened', async () => {
+      const old = { ...DATA.assets.find((a) => a.ref.id === 'm0001')!, ref: { kind: 'manual' as const, id: 'm0002' }, label: 'Old boat' }
+      archivedData = [old]
+      const w = await mountPage(DATA, null, { canEdit: true })
+      expect(fetchMock.mock.calls.some((c) => c[0] === '/api/budget/assets/manual?archived=1&person=all')).toBe(true)
+      expect(w.get('[data-testid=archived-toggle]').text()).toBe('Show archived (1)')
+      const before = fetchMock.mock.calls.length
+      await w.get('[data-testid=archived-toggle]').trigger('click')
+      await flushPromises()
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(before)
+      expect(w.get('[data-testid=archived-row]').text()).toContain('Old boat')
     })
 
     it('a saved edit refetches the summary', async () => {

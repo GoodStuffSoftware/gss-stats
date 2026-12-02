@@ -110,6 +110,7 @@ describe('AssetEditor: edit', () => {
     const w = await mountEditor(CABIN)
     expect(q('ae-type')).toBeNull()
     expect(q('ae-type-fixed')!.textContent).toContain('Property')
+    expect(q('ae-type-hint')!.textContent).toContain('archive this asset and add a new one')
     await setVal('ae-label', 'Lake house')
     await setVal('ae-kind', 'other')
     await setVal('ae-person', 'p1')
