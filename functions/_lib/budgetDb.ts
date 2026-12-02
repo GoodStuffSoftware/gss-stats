@@ -14,7 +14,7 @@
 
 import type {
   Account, AccountKind, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
-  Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnKind, TxnQuery,
+  Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
@@ -184,6 +184,9 @@ export function parseTxnQuery(sp: URLSearchParams): TxnQuery & { limit: number }
   if (category) q.category = category
   if (merchant) q.merchant = merchant
   if (account) q.account = account
+  const facets = sp.get('facets')
+  if (facets !== null && facets !== '' && facets !== '0' && facets !== '1') throw badRequest('facets: expected 1 or 0')
+  if (facets === '1') q.facets = true
   const review = sp.get('review')
   if (review !== null && review !== '' && review !== '0' && review !== '1' && review !== 'true' && review !== 'false') throw badRequest('review: expected 1 or 0')
   if (review === '1' || review === 'true') q.review = true
@@ -419,6 +422,35 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): 
   }
 }
 
+/**
+ * The choices of the table's Merchant and Category filters: every store and category with a row in the range, person
+ * and scope, whatever page the list has loaded. The drill's own category / merchant / account and the cursor are left
+ * out on purpose, and so are the toolbar's picks (they never reach the server), so choosing a store never shortens
+ * the store list. One grouped read over the date index (idx_txn_date), asked for once per load of the first page.
+ */
+export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
+  const where: string[] = ['posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
+  if (q.scope === 'spending' && !q.review) where.push(`kind IN (${SPENDING_SQL})`)
+  if (q.review) where.push('needs_review = 1')
+  return {
+    sql: `SELECT merchant_key, category_id, MIN(COALESCE(NULLIF(merchant_name, ''), description)) AS label FROM transactions WHERE ${where.join(' AND ')} GROUP BY merchant_key, category_id LIMIT ?`,
+    params: [q.from, q.to, idsJson, MAX_FACET_ROWS],
+  }
+}
+/** Distinct (store, category) pairs read for the facets: far above what a person's range holds. */
+const MAX_FACET_ROWS = 20000
+
+export function facetsOf(rows: Row[]): TxnFacets {
+  const merchants = new Map<string, string>()
+  const categories = new Set<string>()
+  for (const r of rows) {
+    const key = str(r.merchant_key)
+    if (!merchants.has(key)) merchants.set(key, str(r.label))
+    categories.add(r.category_id === null || r.category_id === undefined ? UNCATEGORIZED : str(r.category_id))
+  }
+  return { merchants: [...merchants].map(([key, label]) => ({ key, label })), categories: [...categories] }
+}
+
 // ---------- summary and list runners -------------------------------------------------------------
 
 export async function runSummary(db: D1Database, q: SummaryQuery): Promise<SummaryResponse> {
@@ -454,14 +486,19 @@ export async function runSummary(db: D1Database, q: SummaryQuery): Promise<Summa
   return { level: plan.level, slices, totalCents, reviewCount }
 }
 
-export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }): Promise<{ rows: Txn[]; nextCursor: string | null }> {
+export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }): Promise<TxnPage> {
   if (q.category !== undefined) await assertCategory(db, q.category)
   const ids = await accountIdsFor(db, q.person)
-  const built = buildTxnList(q, JSON.stringify(ids))
-  const { results } = await db.prepare(built.sql).bind(...built.params).all<Row>()
+  const idsJson = JSON.stringify(ids)
+  const built = buildTxnList(q, idsJson)
+  // The filter choices ride on the first page only (no cursor), in the same batch: one extra read per load.
+  const withFacets = q.facets === true && !q.cursor
+  const bind = (b: Built) => db.prepare(b.sql).bind(...b.params)
+  const out = await db.batch<Row>(withFacets ? [bind(built), bind(buildTxnFacets(q, idsJson))] : [bind(built)])
+  const results = out[0].results
   const page = await withRuleSafe(db, results.slice(0, q.limit).map(mapTxn))
   const next = results.length > q.limit && page.length > 0 ? encodeCursor(page[page.length - 1].postedDate, page[page.length - 1].id) : null
-  return { rows: page, nextCursor: next }
+  return withFacets ? { rows: page, nextCursor: next, facets: facetsOf(out[1].results) } : { rows: page, nextCursor: next }
 }
 
 // ---------- rule safety: does a rule on a merchant key reach only the merchant the row names? -----

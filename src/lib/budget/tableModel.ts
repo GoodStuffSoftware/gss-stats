@@ -9,7 +9,7 @@ import { categoryColor, NONE_COLOR } from './colors'
 import {
   SPENDING_KINDS, UNCATEGORIZED,
   type Account, type BudgetEditedEvent, type Category, type CategoryCreateResponse, type RuleFromEdit, type RuleResponse, type Txn, type TxnKind,
-  type TxnPage, type TxnPatch, type TxnPatchResponse, type TxnQuery,
+  type TxnFacets, type TxnPage, type TxnPatch, type TxnPatchResponse, type TxnQuery,
   type SimilarApply, type SimilarApplyResponse, type SimilarResponse,
 } from './types'
 
@@ -236,6 +236,8 @@ export function createTxnTable(
 ) {
   const rows = ref<Txn[]>([])
   const nextCursor = ref<string | null>(null)
+  /** Every store and category in the range (from the first page's answer), for the Filters choices; null until it arrives. */
+  const facets = ref<TxnFacets | null>(null)
   const loading = ref(false)
   const loadingMore = ref(false)
   const loadError = ref<string | null>(null)
@@ -295,6 +297,7 @@ export function createTxnTable(
     query = { ...q, cursor: undefined }
     rows.value = []
     nextCursor.value = null
+    facets.value = null
     linksToken++
     askedLinks.clear()
     links.value = {}
@@ -303,9 +306,10 @@ export function createTxnTable(
     loadingMore.value = false
     loading.value = true
     try {
-      const page = await deps.fetchPage(query)
+      const page = await deps.fetchPage({ ...query, facets: true })
       if (mine !== token) return
       rows.value = page.rows
+      facets.value = page.facets ?? null
       nextCursor.value = page.nextCursor
       void loadLinks(page.rows)
     } catch (e) {
@@ -583,5 +587,5 @@ export function createTxnTable(
     }
   }
 
-  return { rows, links, receiptOf, nextCursor, loading, loadingMore, loadError, rowState, status, similar, closeSimilar, applySimilar, load, loadMore, setSelection, setIncluded, setNote, addCategoryTo, confirmReview, useForAll }
+  return { rows, facets, links, receiptOf, nextCursor, loading, loadingMore, loadError, rowState, status, similar, closeSimilar, applySimilar, load, loadMore, setSelection, setIncluded, setNote, addCategoryTo, confirmReview, useForAll }
 }

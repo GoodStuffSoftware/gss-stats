@@ -129,7 +129,7 @@ describe('paging', () => {
     await first
     expect(model.rows.value.map((r) => r.id)).toEqual(['new'])
     expect(model.nextCursor.value).toBeNull()
-    expect(fetchPage).toHaveBeenLastCalledWith({ ...Q, category: 'fuel', cursor: undefined })
+    expect(fetchPage).toHaveBeenLastCalledWith({ ...Q, category: 'fuel', cursor: undefined, facets: true })
   })
 
   it('a load error is kept for Retry', async () => {
