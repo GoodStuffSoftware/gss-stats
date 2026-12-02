@@ -213,3 +213,19 @@ at high confidence, and a person's edit or rule always wins.
 
 **Undo.** Stop reading it (the classifier slot) and drop the four `bank_txns.pfc_*` columns with 0007's rollback block.
 
+
+## Amendment 2026-12-02 (c): balance history for Assets
+
+**Decision.** The banks Worker now keeps one balance per linked account per day (`bank_balance_days`, migration 0009), so
+the Assets page ([ADR 0012](0012-assets-net-worth.md)) can show investment, savings and retirement accounts and draw a
+trend. Investment and savings balances are read through the free accounts call already in use, and the refresh's due pick
+now includes links that hold only depository or investment accounts. Still no paid Plaid product: no Investments product,
+no `/accounts/balance/get`, and no holdings, securities or investment transactions are stored.
+
+**Why.** Those accounts were linked but their balances were shown only as the latest number, and a link holding only such
+accounts was not refreshed daily.
+
+**Consequences.** One more small row per account per day. The privacy page's Bank links section says so. Only the person
+who linked a bank can change how its accounts are classified for Assets.
+
+**Undo.** Stop the write in the Worker and drop the four 0009 tables with its rollback block.

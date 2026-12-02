@@ -6,6 +6,15 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Assets page with net worth** — a new Budget page shows net worth, with assets split by type or by tax treatment, from linked accounts and typed-in values.
+- **Holdings table with debt interest costs** — one table lists assets, then debts with estimated interest per month and per year, then net worth, with a chart of yearly interest by type.
+- **Compare panel** — pick an asset and some debts, type your own tax, penalty and return assumptions, and see plain sentences and a two-line chart over the years you choose; nothing is saved.
+- **Net worth trend** — a card draws net worth, assets and debts day by day from the recorded balances.
+- **Typed-in assets** — add a home, a car or a holding no bank link covers, and update its value over time.
+- **Investment rows on Banks** — investment accounts show on the Banks page, and the person who linked the bank chooses how each counts.
+- **Daily balance history for linked accounts** — each linked account now records a balance every day, which also fixes balances that looked frozen.
+
 ## [0.93.1] — 2026-12-02
 
 ### Fixed

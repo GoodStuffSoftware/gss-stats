@@ -1,0 +1,75 @@
+# ADR 0012: An Assets page, net worth and a daily balance history
+
+- **Status:** Accepted (2026-12-02)
+- **Date:** 2026-12-02
+- **Amends:** [ADR 0007](0007-budget-section.md) (one more Budget page, Assets, and four more tables in the budget
+  database); [ADR 0009](0009-bank-links-plaid.md) (a daily balance per linked account is now kept; see its amendment
+  of the same date). One row added to [ADR 0005](0005-retire-bespoke-widgets.md)'s Exceptions, as ADR 0007 did.
+
+## Context
+
+The Budget section shows spending and debts. It has no view of what the household owns, so there is no net worth, and
+the bank links already syncing investment, savings and retirement accounts feed only the Banks page. Some assets have no
+bank link at all (a home, a car). Balances also arrive as a single latest number, so nothing shows how they move.
+The repository is public and the data is the most sensitive the project holds, so the rules for what is kept, who sees
+it and what the page may say have to be written down before the code lands.
+
+## Decisions
+
+1. **An Assets page next to Loans.** One code-defined Budget page (as ADR 0007 decision 1), not a layout widget and
+   not an Overview tab. Top to bottom: a net worth card (with a donut by Type or by Tax from 1024 px), one holdings
+   table (assets, then debts with estimated interest per month and per year, then net worth), a yearly-interest-by-type
+   chart, the Compare panel, a net worth trend card, the editor for typed-in assets, and a one-line footnote. It uses the
+   shared chart and table parts; no one-off widget (ADR 0005).
+2. **Linked investment accounts never get a Budget `accounts` row.** They are classified in a side table
+   (`bank_account_assets`: type, tax treatment, person, counted flag) and read from the bank link directly, so they
+   cannot leak into spending, transactions or the debt list.
+3. **Data kept** (migration `0009_assets.sql`, additive; the existing tables are unchanged):
+   - `bank_balance_days`: one balance per linked account per UTC day, written by the banks Worker from the free
+     accounts call it already makes. Same-day writes replace the day. History starts the day the migration is applied;
+     there is no backfill. It also fixes balances that looked frozen (an account whose latest balance stopped moving now
+     has a dated row each day).
+   - `manual_assets` and `manual_asset_values`: a thing a person types in (a home, a car, or a holding no link covers)
+     and its dated values, each with who entered it and when. The same day entered again replaces that day.
+   - Retention: balances and typed values are kept until the account or the entry is deleted. Unlinking a bank keeps
+     its history (like its transactions) but hides it from totals, since the link is no longer live.
+4. **Facts only; no advice.** The Assets page states numbers and arithmetic and never a verdict. Fixed footnote: "Facts
+   only. This page does not give financial advice." In practice that means no "should", no recommendation, no ranking of
+   debts or assets, no pairing of a specific account with a specific debt, no colour that marks one outcome as good, and
+   no "better", "makes sense" or "worth it". A test checks the page's wording for these words.
+5. **The Compare panel shows the person's own assumptions.** The person picks an asset and ticks debts; the amount, tax
+   and penalty rates, expected return and years are typed by them (rates start blank, nothing is pre-filled from their
+   data). It prints four fixed-template sentences over Y years, a two-line what-if chart and a break-even return, each
+   figure marked "about", with a note that returns and tax rates are guesses and that this is not advice. It runs
+   entirely in the browser: no API, no database, nothing saved and no number in the URL.
+6. **Access.** Every route is under `/api/budget/assets/*`, behind the Budget allowlist middleware (403 for anyone
+   else), uncached (`private, no-store`). A listed Budget viewer with full Budget access sees Assets and may add and
+   update typed assets and values. **Only the person who linked a bank (its owner) can change how that link's accounts
+   are classified** or counted; the route checks the owner on the server, and the Banks page hides the control for
+   anyone else.
+7. **Out of scope, each needing Mike's approval first:** per-fund holdings or securities, Plaid's paid Investments
+   product and `/accounts/balance/get`, and any after-tax estimate of a balance. Retirement balances count in full, as
+   the bank reports them, with the tax type beside them.
+
+## Consequences
+
+- One balance row per linked account per day, and a trend read that is capped by range and checked with EXPLAIN tests;
+  no production probe sweeps (the D1 read budget).
+- The privacy page and the ADR 0009 amendment land in the same release as the data.
+- Investment balances reported only weekly by the free call show as steps in the trend; checked after a week, and a paid
+  call stays out unless approved.
+- A typed asset that duplicates a linked account double counts; the editor hints at this and defaults to Property.
+
+## Rollback
+
+Revert the code that names the tables first (the Worker before the Pages deploy), then run the comment block at the end
+of `0009_assets.sql`. Applying order is the reverse: apply 0009 by hand (Time Travel bookmark, list check, apply), then
+deploy the Worker, then Pages; a Worker deployed before 0009 fails every refresh batch. Leaving 0009 in place when only
+the code is reverted is safe, since the old code ignores the tables.
+
+## Alternatives considered
+
+- **An Overview tab.** Overview's range and tabs belong to spending. Rejected for its own page.
+- **Giving investment accounts a Budget `accounts` row.** Would mix them into spending and the debt list. Rejected.
+- **An after-tax estimate for retirement balances, or a "best use" ranking.** Edges into advice. Rejected.
+- **Plaid's Investments product for holdings.** Paid and not needed for totals. Deferred.
