@@ -94,7 +94,20 @@ const othersOf = (r: ReceiptRow): ReceiptMatch[] => {
   const g = new Set(groupOf(r).map((m) => m.matchId))
   return sorted(r).filter((m) => !g.has(m.matchId))
 }
-const strength = (m: ReceiptMatch) => (m.score >= 90 ? 'Strong' : 'Likely')
+/** Strong needs the exact rule (equal cents) and a high score; a split, refund or declined-then-retried match is at most Likely. */
+const strength = (m: ReceiptMatch) => (m.rule === 'exact' && m.score >= 90 ? 'Strong' : 'Likely')
+/** The split note: charges that add up to the total say so; otherwise just the count. */
+const splitText = (r: ReceiptRow): string => {
+  const n = groupOf(r).length
+  return amountLine(r) === 'Amount matches' ? `Split: ${n} charges add up to the total` : `${n} charges`
+}
+/** The amount line under the bank row: the bank amount(s) of the shown group against the receipt total, or null when the receipt has no total. */
+const amountLine = (r: ReceiptRow): string | null => {
+  if (r.totalCents === null || !bestOf(r)) return null
+  const bank = groupOf(r).reduce((sum, m) => sum + Math.abs(m.txn.amountCents), 0)
+  const diff = Math.abs(bank - Math.abs(r.totalCents))
+  return diff === 0 ? 'Amount matches' : `Bank amount differs by ${formatCents(diff)}`
+}
 
 const categoryLabel = (id: string | null) => props.categories.find((c) => c.id === id)?.label ?? 'No category'
 const categoryChoices = computed(() => [...props.categories].sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label)).map((c) => ({ value: c.id, label: c.label })))
@@ -446,8 +459,8 @@ const emptyText = computed(() =>
                 <span v-if="receiptText(m.txn.accountLabel, 40)" class="rr-sub">({{ receiptText(m.txn.accountLabel, 40) }})</span>
               </template>
             </span>
-            <span v-if="groupOf(row).length > 1" class="rr-sub" data-testid="rr-split"> {{ groupOf(row).length }} charges</span>
-            <!-- Room for the amount line ("Amount matches" / "Bank amount differs by $x"): the next stage fills it in here. -->
+            <span v-if="groupOf(row).length > 1" class="rr-sub" data-testid="rr-split"> {{ splitText(row) }}</span>
+            <span v-if="amountLine(row)" class="rr-sub" data-testid="rr-amount-line">{{ amountLine(row) }}</span>
             <span v-if="othersOf(row).length" class="rr-also" data-testid="rr-also">
               Also matches: {{ othersOf(row).map(bankText).join('; ') }}
             </span>

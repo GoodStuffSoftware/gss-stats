@@ -70,6 +70,58 @@ describe('ReceiptsReview', () => {
     expect(text()).not.toContain('92')
   })
 
+  it('shows Strong only for the exact rule with a score of at least 90', async () => {
+    const rows = [
+      receipt(1, [match(1, { rule: 'exact', score: 92 })]),
+      receipt(2, [match(2, { rule: 'exact', score: 89 })]),
+      receipt(3, [match(3, { rule: 'split_charges', score: 99, groupKey: 'g3' }), match(33, { rule: 'split_charges', score: 99, groupKey: 'g3' })]),
+      receipt(4, [match(4, { rule: 'refund', score: 97 })]),
+      receipt(5, [match(5, { rule: 'decline_retry', score: 95 })]),
+      receipt(6, [match(6, { rule: 'split_receipts', score: 96 })]),
+    ]
+    await mountList(rows)
+    const cards = wrapper!.findAll('tbody tr')
+    const strengthOf = (n: number) => cards.find((tr) => tr.text().includes(`Store ${n}`))!.text()
+    expect(strengthOf(1)).toContain('Strong')
+    for (const n of [2, 3, 4, 5, 6]) {
+      expect(strengthOf(n)).toContain('Likely')
+      expect(strengthOf(n)).not.toContain('Strong')
+    }
+  })
+
+  it('says "Amount matches" when the bank amount equals the total, and the difference otherwise', async () => {
+    const other = (n: number, cents: number) => match(n, { rule: 'refund', score: 95, txn: { ...match(n).txn, amountCents: cents } })
+    await mountList([
+      receipt(1),
+      receipt(2, [other(2, -4000)]),
+      receipt(3, [other(3, 4251)], {}),
+    ])
+    const lines = all('rr-amount-line').map((w) => w.text())
+    expect(lines).toEqual(['Amount matches', 'Bank amount differs by $2.50', 'Bank amount differs by $0.01'])
+  })
+
+  it('formats the difference to the cent and compares a split by the sum of its charges', async () => {
+    const part = (id: number, cents: number) => match(id, { rule: 'split_charges', groupKey: 'g', score: 80, txn: { ...match(id).txn, amountCents: cents } })
+    await mountList([
+      receipt(1, [part(11, -2000), part(12, -2250)]),
+      receipt(2, [part(21, -2000), part(22, -2000)]),
+      receipt(3, [match(3, { txn: { ...match(3).txn, amountCents: -4249 } })], { totalCents: 4250 }),
+      receipt(4, [match(4, { txn: { ...match(4).txn, amountCents: -100005 } })], { totalCents: 4250 }),
+    ])
+    const lines = all('rr-amount-line').map((w) => w.text())
+    expect(lines[0]).toBe('Amount matches')
+    expect(lines[1]).toBe('Bank amount differs by $2.50')
+    expect(lines[2]).toBe('Bank amount differs by $0.01')
+    expect(lines[3]).toBe('Bank amount differs by $957.55')
+    expect(all('rr-split')[0].text()).toContain('Split: 2 charges add up to the total')
+    expect(all('rr-split')[1].text()).toBe('2 charges')
+  })
+
+  it('shows no amount line when the receipt has no total', async () => {
+    await mountList([receipt(1, [match(1)], { totalCents: null })])
+    expect(all('rr-amount-line')).toHaveLength(0)
+  })
+
   it('labels a person-set category "(set by you)" up front, and only then', async () => {
     await mountList([receipt(1, [match(1, { categoryProtectedBy: 'manual', proposedCategoryId: null })]), receipt(2)])
     expect(all('rr-kept')).toHaveLength(1)

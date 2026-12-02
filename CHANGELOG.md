@@ -7,6 +7,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Clearer match strength on Suggested receipts** — Strong now means the amounts match to the cent; split, refund and retried-charge matches show Likely, and every row says "Amount matches" or how much the bank amount differs.
 - **Clearer Suggested receipts** — each Suggested row shows the transaction's current category beside the receipt's suggestion in a searchable picker, a category you set stays as it is (with a note, no picker), and on a phone the rows are cards with the tabs and buttons fitting the screen.
 - **Receipt button and viewer** — a transaction with a matched receipt now has a button that opens the receipt, the photo or the saved email, with Previous and Next to step through the other receipts in the list.
 
