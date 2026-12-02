@@ -2876,7 +2876,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   - **Link and share.** Any listed Budget person can link a bank after reading the consent text and ticking the box, which is asked of each person until they own a bank of their own;
     Plaid's Link SDK is loaded from `cdn.plaid.com` only when Link is clicked. The person who links is the owner: only
     they map each bank account to a Budget account (or make one) and switch Sync on or off, reconnect, share new accounts
-    and unlink. Both listed people see every linked account and row, and either can press Sync now.
+    and unlink. A bank account whose last 4 matches exactly one Budget account of a fitting type (not already tied to another bank account) arrives with that account chosen and the note "Matched by last 4.": the status read fills it only for a never-set-up account, so a person's pick is never overwritten, and Sync stays off until the owner turns it on. Both listed people see every linked account and row, and either can press Sync now.
   - **Ten links for life.** Plaid's free plan allows 10 production bank logins for life, and unlinking does not return
     one. The page shows "N of 10 bank links used" and disables Link at 10. The count is the append-only `plaid_slot_log`
     table, never anything computed from live Items; Items made outside the app are entered once as `prior` rows. Linking

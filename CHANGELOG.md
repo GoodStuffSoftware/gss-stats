@@ -6,6 +6,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.91.0] — 2026-12-02
+
+### Added
+- **Bank accounts match your Budget accounts by last 4** — a linked bank account whose last 4 digits match exactly one of your Budget accounts of the right type now arrives with that account already chosen and a "Matched by last 4." note; Sync stays off until you turn it on. Accounts that match none, or more than one, stay on Choose an account. The account list now shows each account's last 4.
+
 ## [0.90.0] — 2026-12-02
 
 ### Added
