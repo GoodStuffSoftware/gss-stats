@@ -222,13 +222,14 @@ describe('Suggested rows: both categories, the picker and the default', () => {
     expect(applyCalls()[0].body.items[0].categoryId).toBe('groceries')
   })
 
-  it('a protected row defaults to keep, is labelled "(set by you)", and sends null (no change)', async () => {
+  it('a protected row shows both categories as text with no picker, a note, and sends null (no change)', async () => {
     await mountList([receipt(1, [bankHome({ categoryProtectedBy: 'person_edit' })])])
-    expect((combo().element as HTMLInputElement).value).toBe('Keep current category (set by you)')
+    expect(wrapper!.find('input[role="combobox"]').exists()).toBe(false)
     expect(byId('rr-cat-current').text()).toContain('Home')
     expect(byId('rr-cat-current').text()).toContain('(set by you)')
     expect(byId('rr-cat-suggested').text()).toContain('Groceries')
-    expect(all('rr-kept-note')).toHaveLength(0)
+    expect(byId('rr-kept-note').text()).toContain('stays')
+    expect(byId('rr-kept-note').text()).toContain('transaction')
     routes['POST /api/budget/email/apply'] = [okReply]
     await byId('rr-apply').trigger('click')
     await flushPromises()
@@ -258,15 +259,20 @@ describe('Suggested rows: both categories, the picker and the default', () => {
     expect(applyCalls()[0].body.items[0].categoryId).toBeNull()
   })
 
-  it('a pick on a protected row is sent, with a note that a category you set is not changed', async () => {
+  it('Apply on a protected row links the receipt with categoryId null and the category is reported kept', async () => {
     await mountList([receipt(1, [bankHome({ categoryProtectedBy: 'manual' })])])
-    await pick('Groceries')
-    expect(byId('rr-kept-note').text()).toContain('not changed')
     routes['POST /api/budget/email/apply'] = [{ body: { applied: [{ matchId: 1, txnId: 't1', categorySet: false, categoryKept: 'manual', updatedAt: 'x' }], rejected: [], skipped: [] } }]
     await byId('rr-apply').trigger('click')
     await flushPromises()
-    expect(applyCalls()[0].body.items[0].categoryId).toBe('groceries')
+    expect(applyCalls()[0].body.items[0].categoryId).toBeNull()
     expect(byId('rr-results').text()).toContain('your category was kept')
+  })
+
+  it('a protected row with no suggestion still has no picker and the note', async () => {
+    await mountList([receipt(1, [match(1, { categoryProtectedBy: 'manual', proposedCategoryId: null })])])
+    expect(wrapper!.find('input[role="combobox"]').exists()).toBe(false)
+    expect(all('rr-cat-suggested')).toHaveLength(0)
+    expect(all('rr-kept-note')).toHaveLength(1)
   })
 })
 
@@ -286,24 +292,29 @@ describe('Suggested rows: a split purchase', () => {
   })
 })
 
-describe.skip('Receipts tab strip fit', () => {
+describe('Receipts tab strip fit', () => {
   // happy-dom has no layout, so the measurements and the observer are stood in for.
   const observers: (() => void)[] = []
   const fire = () => observers.forEach((cb) => cb())
   let seg = { scroll: 0, client: 0 }
   let bar = 0
-  const proto = HTMLElement.prototype
-  const scrollDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth')
-  const clientDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')
+  // The width getters may sit on Element or HTMLElement in happy-dom; stand in on both so the nearer one cannot shadow the stub.
+  const protos = [Element.prototype, HTMLElement.prototype]
+  const saved = protos.map((p) => ({ scroll: Object.getOwnPropertyDescriptor(p, 'scrollWidth'), client: Object.getOwnPropertyDescriptor(p, 'clientWidth') }))
   beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { constructor(cb: () => void) { observers.push(cb) } observe() {} disconnect() {} })
-    Object.defineProperty(Element.prototype, 'scrollWidth', { configurable: true, get() { return (this as HTMLElement).classList.contains('rr-tabs') ? seg.scroll : 0 } })
-    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get() { const c = (this as HTMLElement).classList; return c.contains('rr-tabs') ? seg.client : c.contains('rr-bar') ? bar : 0 } })
+    for (const p of protos) {
+      Object.defineProperty(p, 'scrollWidth', { configurable: true, get() { return (this as HTMLElement).classList.contains('rr-tabs') ? seg.scroll : 0 } })
+      Object.defineProperty(p, 'clientWidth', { configurable: true, get() { const c = (this as HTMLElement).classList; return c.contains('rr-tabs') ? seg.client : c.contains('rr-bar') ? bar : 0 } })
+    }
   })
   afterEach(() => {
-    if (scrollDesc) Object.defineProperty(Element.prototype, 'scrollWidth', scrollDesc)
-    if (clientDesc) Object.defineProperty(Element.prototype, 'clientWidth', clientDesc)
-    void proto
+    protos.forEach((p, i) => {
+      for (const [name, d] of [['scrollWidth', saved[i].scroll], ['clientWidth', saved[i].client]] as const) {
+        if (d) Object.defineProperty(p, name, d)
+        else delete (p as any)[name]
+      }
+    })
   })
 
   it('folds the tabs into the shared dropdown when the buttons overflow, and unfolds when there is room', async () => {

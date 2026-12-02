@@ -98,12 +98,12 @@ const strength = (m: ReceiptMatch) => (m.score >= 90 ? 'Strong' : 'Likely')
 
 const categoryLabel = (id: string | null) => props.categories.find((c) => c.id === id)?.label ?? 'No category'
 const categoryChoices = computed(() => [...props.categories].sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label)).map((c) => ({ value: c.id, label: c.label })))
-/** The picker's choices for one row: Keep first (named "set by you" on a protected row), then every category. */
-const optionsFor = (r: ReceiptRow) => [{ value: KEEP, label: protectedOf(r) ? 'Keep current category (set by you)' : 'Keep current category' }, ...categoryChoices.value]
+/** The picker's choices for an unprotected row: Keep first, then every category. */
+const pickerOptions = computed(() => [{ value: KEEP, label: 'Keep current category' }, ...categoryChoices.value])
 /** Who set the bank row's category by hand ('manual' or 'person_edit'), or null when nothing a person set would be overwritten. */
 const protectedOf = (r: ReceiptRow): string | null => bestOf(r)?.categoryProtectedBy ?? null
-/** A person-set category defaults to KEEP; otherwise the receipt's proposal (KEEP when it has none). */
-const chosenFor = (r: ReceiptRow): string => chosen.value[r.id] ?? (protectedOf(r) ? KEEP : bestOf(r)?.proposedCategoryId ?? KEEP)
+/** A person-set category is always KEEP (the server never changes it, so there is no picker); otherwise the pick, else the receipt's proposal (KEEP when it has none). */
+const chosenFor = (r: ReceiptRow): string => (protectedOf(r) ? KEEP : chosen.value[r.id] ?? bestOf(r)?.proposedCategoryId ?? KEEP)
 /** The two categories of a row: what the bank row has now, and what the receipt suggests (null: no suggestion, or the same one). */
 const currentCat = (r: ReceiptRow) => categoryLabel(bestOf(r)?.txn.categoryId ?? null)
 const proposedCat = (r: ReceiptRow): string | null => {
@@ -134,7 +134,7 @@ const columns = computed<EditableColumn<ReceiptRow>[]>(() => {
     { key: 'total', label: 'Total', editor: null, align: 'end', value: (r) => money(r.totalCents), minWidth: 80 },
     { key: 'bank', label: 'Bank row', editor: null, cardLine: 1, minWidth: 190 },
   ]
-  if (tab.value === 'suggested' || tab.value === 'applied') cols.push({ key: 'category', label: 'Category', editor: 'select', value: (r) => chosenFor(r), options: (r) => optionsFor(r), cardLine: 2, minWidth: 230 })
+  if (tab.value === 'suggested' || tab.value === 'applied') cols.push({ key: 'category', label: 'Category', editor: 'select', value: (r) => chosenFor(r), options: () => pickerOptions.value, cardLine: 2, minWidth: 230 })
   cols.push({ key: 'items', label: 'Items', editor: null, value: (r) => itemNames(r), cardLine: 2, minWidth: 140 })
   if (tab.value === 'suggested') cols.push({ key: 'strength', label: 'Match', editor: null, value: (r) => (bestOf(r) ? strength(bestOf(r)!) : ''), cardLine: 1, minWidth: 70 })
   cols.push({ key: 'actions', label: '', editor: null, cardLine: 2, minWidth: 190 })
@@ -471,10 +471,12 @@ const emptyText = computed(() =>
                 <span class="rr-cat-val">{{ proposedCat(row) }}</span>
               </div>
             </div>
-            <span class="rr-cat-lab rr-apply-lab">Category to apply</span>
-            <CategorySelect :value="chosenFor(row)" :options="optionsFor(row)" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
-            <!-- The server never changes a category a person set (it links the receipt only), so a pick other than Keep says so. -->
-            <span v-if="protectedOf(row) && chosenFor(row) !== KEEP" class="rr-sub rr-kept-note" data-testid="rr-kept-note">A category you set is not changed by a receipt; Apply only links it.</span>
+            <!-- The server never changes a category a person set (Apply only links the receipt), so a protected row has no picker. -->
+            <span v-if="protectedOf(row)" class="rr-sub rr-kept-note" data-testid="rr-kept-note">The category stays as you set it. You can change it on the transaction.</span>
+            <template v-else>
+              <span class="rr-cat-lab rr-apply-lab">Category to apply</span>
+              <CategorySelect :value="chosenFor(row)" :options="pickerOptions" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
+            </template>
           </div>
         </template>
         <template #cell-actions="{ row }">
