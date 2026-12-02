@@ -1,6 +1,6 @@
 # ADR 0010: Receipt photo uploads
 
-- **Status:** Accepted (2026-11-27)
+- **Status:** Accepted (2026-11-27); decision 2 amended 2026-12-02 (private KV, R2 not enabled)
 - **Date:** 2026-11-27
 - **Amends:** [ADR 0008](0008-email-receipts.md) decision 1 (the Anthropic key and the extraction stay in the
   receipts Worker: it now also holds a photo store) and decision 4 (a second input besides Gmail).

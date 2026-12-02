@@ -3,9 +3,9 @@
 // and a trigger on a child table, so these tests prove: every row and value survives, the child tables and the trigger are
 // byte-identical to 0004, foreign keys still act, the new CHECKs and indexes work, the 0.86.1 Worker SQL still runs, the guard
 // really fails the file, and the rollback block in the file restores 0004's shape.
-// The file must apply whether or not 0005 (the bank-link migration, which lands with its own release) is there, in either order:
-// the suite runs 0001-0004 then 0006; 0001-0005 then 0006; and 0001-0004, 0006, then 0005. The 0005 used is the real file,
-// vendored under fixtures/ (blob sha pinned below), so the "both orders" claim is tested over the real DDL.
+// The file must apply whether or not 0005 (the bank-link migration) is there, in either order:
+// the suite runs 0001-0004 then 0006; 0001-0005 then 0006; and 0001-0004, 0006, then 0005. The 0005 used is a vendored copy of the file from release/0.88.0,
+// under fixtures/ (blob sha pinned below). Main's later 0005 adds one nullable column (bank_items.sync_cursor_base); this suite also passed over that file, but the fixture was not switched.
 import { readdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
@@ -19,7 +19,7 @@ const files = readdirSync(DIR).filter((f) => f.endsWith('.sql')).sort()
 const UP = read(UP_FILE)
 const through4 = files.filter((f) => f < '0005_')
 
-/** The real 0005_bank_links.sql from release/0.88.0 (it lands with its own release), CRLF normalised, pinned by git blob sha. */
+/** A copy of 0005_bank_links.sql as of release/0.88.0 (before sync_cursor_base), CRLF normalised, pinned by git blob sha. */
 const SQL_0005 = readFileSync('functions/_lib/fixtures/0005_bank_links.sql', 'utf8').replaceAll('\r\n', '\n')
 /** git blob sha of text: sha1("blob <bytes>\0" + bytes), by Web Crypto (no node:crypto types in this tsconfig). */
 async function blobSha(text: string): Promise<string> {
