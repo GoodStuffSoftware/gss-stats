@@ -1,7 +1,10 @@
 // One statement package in, one ImportPlan out: normalize, key, classify, categorize, flag, de-duplicate
 // and pair. Pure and I/O-free (callers read the context and write the plan), so the local load tool
 // (scripts/budget) and the tests run the same code; there is no import route in v1. Errors name a
-// statement or row index, never a description or an amount.
+// statement or row index, never a description or an amount. The context carries the person's rules and the history of
+// past purchases (ctx.history, read once by the load tool at build time), so a statement row is categorized in the same
+// order as a bank-synced one (rules, history, keyword map; Plaid's category is a synced row's only). Rows loaded earlier are
+// caught up later by the banks Worker's hourly pass (workers/banks/src/recategorize.ts).
 import type {
   Account, Category, ImportPlan, ImportRequest, ImportRow, MerchantRule, PairCandidate, PlanContext, Person, StatementFacts,
   TxnInsert,

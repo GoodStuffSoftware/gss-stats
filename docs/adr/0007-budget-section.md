@@ -81,7 +81,10 @@ mistake in the budget code must not be able to reach the traffic stores (or the 
 7. **No import button and no import route in v1.** The private load tool (`npm run budget:load-sql`)
    is the only way in; the first load and later ones are the private SQL file. An in-browser statement parser would mean
    a PDF library and an institution-specific layout parser in a public repository. A CSV or OFX
-   import can be added later if a bank offers one.
+   import can be added later if a bank offers one. (0.94.0: the load tool reads the person's rules and past manual or
+   rule-filed purchases once at build time, `--context remote|local|none`, and plans each row with the same classifier and history layer as a
+   bank-synced row; the hourly pass in the banks Worker later re-categorizes statement rows still uncategorized or in review. ADR 0009, 0.94.0
+   amendment.)
 8. **The drill pie plays its motion under reduced motion too.** Opening or leaving a level is shown only by the pie
    growing out of the slice (or around the one you came back from); a fade in its place reads as no
    motion, and the user who sets the preference still needs to see that the level changed. It is a short

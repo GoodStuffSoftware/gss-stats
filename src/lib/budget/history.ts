@@ -1,5 +1,6 @@
 // The history layer of the categorizer: "what did the person (or one of their rules) file this merchant under before?"
-// Pure and I/O-free; the callers load the evidence (statement import: from its context; bank sync: one indexed read).
+// Pure and I/O-free; the callers load the evidence: the statement load tool reads it once at build time (--context), the bank sync and
+// the hourly re-categorize pass (statement rows included) by one indexed read. All three then run the same classifier.
 //
 // Order in classifyRow: the person's rules, then this layer, then Plaid's category hint (stage 2 slot), then the keyword
 // map, then low confidence / Needs review.

@@ -201,7 +201,7 @@ Amendment 2026-12-02 (b) below.
 in four `bank_txns.pfc_*` columns (migration 0007). The classifier uses it after the person's rules and history and before
 the keyword map, only at HIGH or VERY_HIGH confidence and only when it maps to an active Budget category; never for income,
 transfers or loans. Such a row is saved `auto` at confidence 50 (above the 40 `low_confidence` line, below history and
-keyword), so it never counts as history evidence. The full order is in the README, "Categories for synced rows". Rows synced before this release get Plaid's category
+keyword), so it never counts as history evidence. The full order is in the README, "How rows get a category". Rows synced before this release get Plaid's category
 once per bank link by a read-only fetch, so the hourly pass can re-categorize them.
 
 **Why.** It lifts categorization for merchants the person has no history with. This reverses two earlier lines: decision 11's
@@ -212,4 +212,13 @@ section says the label is stored and used only to suggest a category. A wrong Pl
 at high confidence, and a person's edit or rule always wins.
 
 **Undo.** Stop reading it (the classifier slot) and drop the four `bank_txns.pfc_*` columns with 0007's rollback block.
+
+**Amended 0.94.0 (statement rows).** Plaid's category is for synced rows only; a statement row, even a bank row's later match,
+never takes it. The hourly pass now also covers statement rows (a transaction with no `bank_txns` row, or one whose role is not
+`inserted`) that are still uncategorized or in review for low confidence or a hidden merchant, in the first run of each hour (UTC
+minute under 10, `statementsDue`) and in production only, never in a pass that runs only because a sync inserted rows or a backfill
+filled some. Same order, same guards, same caps (500 writes, 10 queries, 2,000 candidates) and the same compare-and-set as for synced rows.
+Why hourly: one cadence for both kinds, so a category set by hand reaches matching rows within the hour; the extra read is the
+history lookup for their merchants, about 3% or less of the daily read budget at today's size. Undo: stop passing `statements` in
+`handleScheduled`; the pass reverts to synced rows only.
 
