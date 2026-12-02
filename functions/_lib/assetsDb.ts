@@ -5,6 +5,7 @@
 
 import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, resolvePerson, shapeTrend, type TrendSeries } from '../../src/lib/budget/assets'
 import type { AccountKind, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
+import { MAX_RANGE_DAYS } from '../../src/lib/budget/viewState'
 import { DEBT_SCOPE_SQL, assertPerson, debtsStatements, mapDebts } from './budgetDb'
 
 type Row = Record<string, unknown>
@@ -29,8 +30,17 @@ FROM manual_assets m
 LEFT JOIN manual_asset_values v ON v.asset_id = m.id AND v.as_of = (SELECT MAX(v2.as_of) FROM manual_asset_values v2 WHERE v2.asset_id = m.id)
 WHERE m.archived = 0 ORDER BY m.sort, m.created_at, m.id`
 
-/** The first day any balance was recorded (a daily snapshot or a typed value): the trend's start. */
-export const FIRST_DAY_SQL = `SELECT MIN(d) AS d FROM (SELECT MIN(day) AS d FROM bank_balance_days UNION ALL SELECT MIN(as_of) AS d FROM manual_asset_values)`
+/** How far back the trend can reach: its longest range plus the carry-forward lookback. Every history read is bounded by this. */
+const WINDOW_DAYS = MAX_RANGE_DAYS + LOOKBACK_DAYS
+
+/**
+ * The first day any balance was recorded (a daily snapshot or a typed value) within the trend's window: the trend's start.
+ * ?1 = the reference day (today for the summary, `to` for the trend). The typed half is one primary-key probe per asset.
+ */
+export const FIRST_DAY_SQL = `SELECT MIN(d) AS d FROM (
+  SELECT MIN(day) AS d FROM bank_balance_days WHERE day >= date(?1, '-${WINDOW_DAYS} days')
+  UNION ALL
+  SELECT MIN((SELECT MIN(v.as_of) FROM manual_asset_values v WHERE v.asset_id = m.id AND v.as_of >= date(?1, '-${WINDOW_DAYS} days'))) AS d FROM manual_assets m)`
 
 /** A linked balance older than this many days is stale. */
 export const STALE_DAYS = 3
@@ -81,7 +91,7 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
   const results = await db.batch<Row>([
     db.prepare(LINKED_SQL).bind(email.trim().toLowerCase()),
     db.prepare(MANUAL_LATEST_SQL),
-    db.prepare(FIRST_DAY_SQL),
+    db.prepare(FIRST_DAY_SQL).bind(now.toISOString().slice(0, 10)),
     ...debtsStatements(db, person, true),
   ])
   const [linked, manual, first, ...debtResults] = results
@@ -106,9 +116,18 @@ FROM manual_assets WHERE archived = 0 ORDER BY sort, created_at, id`
 /** The day range over every account, answered from the covering index alone. ?1 = from, ?2 = to; reads LOOKBACK_DAYS before `from` to seed carry-forward. */
 export const TREND_DAYS_SQL = `SELECT bank_account_id, day, balance_cents FROM bank_balance_days WHERE day >= date(?1, '-${LOOKBACK_DAYS} days') AND day <= ?2`
 
-/** Typed values of the live manual assets up to ?1 (= to): a primary-key search per asset. */
-export const MANUAL_VALUES_SQL = `SELECT asset_id, as_of, value_cents FROM manual_asset_values
-WHERE asset_id IN (SELECT id FROM manual_assets WHERE archived = 0) AND as_of <= ?1`
+/**
+ * Typed values of the live manual assets for the trend window, ?1 = from, ?2 = to: each asset's values from LOOKBACK_DAYS before
+ * `from` up to `to`, plus its newest older value (the carry-in). Primary-key searches per asset, so the read stays bounded.
+ */
+export const MANUAL_VALUES_SQL = `SELECT v.asset_id, v.as_of, v.value_cents FROM manual_assets m
+JOIN manual_asset_values v ON v.asset_id = m.id AND v.as_of >= date(?1, '-${LOOKBACK_DAYS} days') AND v.as_of <= ?2
+WHERE m.archived = 0
+UNION ALL
+SELECT v.asset_id, v.as_of, v.value_cents FROM manual_assets m
+JOIN manual_asset_values v ON v.asset_id = m.id
+  AND v.as_of = (SELECT MAX(v2.as_of) FROM manual_asset_values v2 WHERE v2.asset_id = m.id AND v2.as_of < date(?1, '-${LOOKBACK_DAYS} days'))
+WHERE m.archived = 0`
 
 /** How far before `from` the debt range reads, so a monthly statement or typed balance can carry in. */
 const DEBT_LOOKBACK_DAYS = 92
@@ -144,8 +163,8 @@ export async function loadAssetTrend(db: D1Database, email: string, person: stri
     db.prepare(LINKED_SQL).bind(email.trim().toLowerCase()),
     db.prepare(MANUAL_LIST_SQL),
     db.prepare(TREND_DAYS_SQL).bind(from, to),
-    db.prepare(MANUAL_VALUES_SQL).bind(to),
-    db.prepare(FIRST_DAY_SQL),
+    db.prepare(MANUAL_VALUES_SQL).bind(from, to),
+    db.prepare(FIRST_DAY_SQL).bind(to),
     db.prepare(DEBT_STMT_RANGE_SQL).bind(person, from, to),
     db.prepare(DEBT_BAL_RANGE_SQL).bind(person, from, to),
     ...debtsStatements(db, person),

@@ -78,11 +78,11 @@ describe('totals', () => {
 
   it('firstDay is the earliest snapshot or typed value, else null', async () => {
     expect((await load()).firstDay).toBeNull()
-    manual(M1, { cents: 100, asOf: '2026-11-15' })
-    expect((await load()).firstDay).toBe('2026-11-15')
+    manual(M1, { cents: 100, asOf: day(17) })
+    expect((await load()).firstDay).toBe(day(17))
     bank('b000000000000c001')
-    db.exec(`INSERT INTO bank_balance_days VALUES ('b000000000000c001', '2026-11-02', 100, 'accounts', '2026-11-02T00:00:00.000Z')`)
-    expect((await load()).firstDay).toBe('2026-11-02')
+    db.exec(`INSERT INTO bank_balance_days VALUES ('b000000000000c001', '${day(30)}', 100, 'accounts', '${iso(30)}')`)
+    expect((await load()).firstDay).toBe(day(30))
   })
 })
 
@@ -167,9 +167,19 @@ describe('query plans', () => {
     expect(p).toMatch(/SEARCH (v|v2) USING (PRIMARY KEY|INDEX sqlite_autoindex_manual_asset_values)/)
     expect(p).not.toMatch(/SCAN (v|v2)\b/)
   })
-  it('FIRST_DAY_SQL reads the covering day index for snapshots', () => {
-    const p = plan(FIRST_DAY_SQL)
-    expect(p).toMatch(/idx_bank_bal_day/)
+  it('FIRST_DAY_SQL reads the covering day index for snapshots and probes typed values by primary key, bounded by date', () => {
+    const p = plan(FIRST_DAY_SQL, ['2026-12-01'])
+    expect(p).toMatch(/idx_bank_bal_day \(day>\?\)|idx_bank_bal_day/)
+    expect(p).toMatch(/SEARCH v USING (PRIMARY KEY|INDEX sqlite_autoindex_manual_asset_values) \(asset_id=\? AND as_of>\?\)/)
+    expect(p).not.toMatch(/SCAN (v|bank_balance_days)/)
+  })
+  it('firstDay ignores a snapshot older than the trend window', async () => {
+    bank('b000000000000c001')
+    db.exec(`INSERT INTO bank_balance_days VALUES ('b000000000000c001', '${day(500)}', 100, 'accounts', '${iso(500)}')`)
+    manual(M1, { cents: 100, asOf: day(600) })
+    expect((await load()).firstDay).toBeNull()
+    db.exec(`INSERT INTO bank_balance_days VALUES ('b000000000000c001', '${day(400)}', 100, 'accounts', '${iso(400)}')`)
+    expect((await load()).firstDay).toBe(day(400))
   })
 })
 

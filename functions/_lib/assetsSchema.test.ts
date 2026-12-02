@@ -56,9 +56,9 @@ const linked = (d: DatabaseSync, over = ''): void =>
   void d.exec(`INSERT INTO bank_account_assets (bank_account_id, updated_at, updated_by${over ? ', ' + over.split('|')[0] : ''}) VALUES ('${BA}','${NOW}','user-a@example.com'${over ? ', ' + over.split('|')[1] : ''})`)
 
 describe('0009 assets', () => {
-  it('is the newest migration here and applies over everything before it', () => {
+  it('sorts right after 0008 and applies over everything before it', () => {
     expect(files).toContain(FILE)
-    expect(files.slice(files.indexOf(FILE) + 1)).toEqual([])
+    expect(files.slice(0, files.indexOf(FILE)).at(-1)).toMatch(/^0008_/)
     const d = through8()
     d.exec(SQL_0009)
     const names = (d.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).all() as { name: string }[]).map((r) => r.name)

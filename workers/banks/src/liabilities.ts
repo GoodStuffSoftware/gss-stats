@@ -1,4 +1,4 @@
-// Liabilities and balances (plan 4.5). Once per ~20 h per Item that has an `on` account: /liabilities/get when one of those is
+// Liabilities and balances (plan 4.5). Once per ~20 h per Item that has an `on` account or holds a depository or investment account (balance history): /liabilities/get when one of those is
 // a credit or loan account, else the free /accounts/get (also the fallback when Plaid says liabilities are not on the Item).
 // Never /accounts/balance/get. Only typed fields are kept (cents, basis points, ISO dates, flags): the account number, property
 // address, servicer address, payment reference and every other free-text field in Plaid's answer are never read, stored or logged.

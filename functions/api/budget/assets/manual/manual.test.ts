@@ -181,7 +181,7 @@ describe('/assets/manual/:id/values', () => {
     expect(res.status).toBe(200)
     const { values: v } = await json<{ values: Array<Record<string, unknown>> }>(res)
     expect(v.map((x) => x.asOf)).toEqual(['2026-12-01', '2026-11-15', '2026-11-01'])
-    expect(v[0]).toEqual({ asOf: '2026-12-01', valueCents: 31_000_000, enteredAt: expect.any(String), enteredBy: 'user-a@example.com' })
+    expect(v[0]).toEqual({ asOf: '2026-12-01', valueCents: 31_000_000, enteredAt: expect.any(String) })
   })
 
   it('lists at most 200', async () => {

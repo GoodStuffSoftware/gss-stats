@@ -25,8 +25,9 @@ it and what the page may say have to be written down before the code lands.
    (`bank_account_assets`: type, tax treatment, person, counted flag) and read from the bank link directly, so they
    cannot leak into spending, transactions or the debt list.
 3. **Data kept** (migration `0009_assets.sql`, additive; the existing tables are unchanged):
-   - `bank_balance_days`: one balance per linked account per UTC day, written by the banks Worker from the free
-     accounts call it already makes. Same-day writes replace the day. History starts the day the migration is applied;
+   - `bank_balance_days`: one balance per linked account per UTC day, written by the banks Worker from the calls its
+     daily refresh already makes (the accounts call, or the liabilities call for a link with an `on` credit or loan
+     account); no new Plaid product or call. Same-day writes replace the day. History starts the day the migration is applied;
      there is no backfill. It also fixes balances that looked frozen (an account whose latest balance stopped moving now
      has a dated row each day).
    - `manual_assets` and `manual_asset_values`: a thing a person types in (a home, a car, or a holding no link covers)
@@ -38,8 +39,10 @@ it and what the page may say have to be written down before the code lands.
    debts or assets, no pairing of a specific account with a specific debt, no colour that marks one outcome as good, and
    no "better", "makes sense" or "worth it". A test checks the page's wording for these words.
 5. **The Compare panel shows the person's own assumptions.** The person picks an asset and ticks debts; the amount, tax
-   and penalty rates, expected return and years are typed by them (rates start blank, nothing is pre-filled from their
-   data). It prints four fixed-template sentences over Y years, a two-line what-if chart and a break-even return, each
+   and penalty rates, expected return and years are typed by them. The tax rates and return start blank. A few fields do start filled in, each overtypable: a ticked
+   debt's payment (its minimum payment, bank's first, else a monthly loan-terms payment), the penalty (10 for a
+   retirement tax type, else 0), the amount (from the ticked debts' balances) and tax later (0 for a non-retirement
+   asset). An empty payment means interest only on each path's own balance, so the balance stays level. It prints four fixed-template sentences over Y years, a two-line what-if chart and a break-even return, each
    figure marked "about", with a note that returns and tax rates are guesses and that this is not advice. It runs
    entirely in the browser: no API, no database, nothing saved and no number in the URL.
 6. **Access.** Every route is under `/api/budget/assets/*`, behind the Budget allowlist middleware (403 for anyone
@@ -63,8 +66,9 @@ it and what the page may say have to be written down before the code lands.
 ## Rollback
 
 Revert the code that names the tables first (the Worker before the Pages deploy), then run the comment block at the end
-of `0009_assets.sql`. Applying order is the reverse: apply 0009 by hand (Time Travel bookmark, list check, apply), then
-deploy the Worker, then Pages; a Worker deployed before 0009 fails every refresh batch. Leaving 0009 in place when only
+of `0009_assets.sql`. Applying order is the reverse: apply 0009 by hand (Time Travel bookmark, list check, apply) BEFORE the
+landing merge to `main`, because the merge deploys the banks Worker and then Pages; a Worker deployed before 0009 fails
+every refresh batch. Leaving 0009 in place when only
 the code is reverted is safe, since the old code ignores the tables.
 
 ## Alternatives considered

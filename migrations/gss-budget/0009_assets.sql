@@ -18,8 +18,8 @@
 -- private data and never leave the Budget routes (functions/api/budget/, private, no-store).
 
 -- bank_balance_days: one balance per linked account per UTC day (the debt_balances convention), written only by the banks
--- Worker's refresh in the same batch as the bank_accounts balance UPDATE. Every account in Plaid's answer, debts too, so the
--- net-worth trend has daily debt points for linked debts. source = the Plaid call the number came from ('balance' is reserved
+-- Worker's refresh in the same batch as the bank_accounts balance UPDATE. Every account in Plaid's answer, debts too (the debt rows
+-- are kept for a later trend; today the trend's debts come from statements and typed balances). source = the Plaid call the number came from ('balance' is reserved
 -- for the paid /accounts/balance/get, which needs Mike's approval and is not called). Retention: kept (~20 rows/day, ~7k/year);
 -- thin rows older than 400 days to the last day of each month once the table passes 50k rows (a later leg).
 CREATE TABLE bank_balance_days (

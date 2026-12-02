@@ -1,6 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 //
-// GET    /api/budget/assets/manual/:id/values: the history, newest first, at most 200. `{values: [{asOf, valueCents, enteredAt, enteredBy}]}`.
+// GET    /api/budget/assets/manual/:id/values: the history, newest first, at most 200. `{values: [{asOf, valueCents, enteredAt}]}`.
 // PUT    /api/budget/assets/manual/:id/values: `{asOf, valueCents}`; the same day again replaces that day. 200 `{ok: true}`.
 // DELETE /api/budget/assets/manual/:id/values?asOf=: removes one entry; 409 `last_value` when it is the only one (archive instead).
 // 404 for an unknown or malformed id, or an entry that is not there.
@@ -22,10 +22,10 @@ export const onRequest = defineRoute({
     const id = String(ctx.params.id ?? '')
     await assertAsset(db, id)
     const { results } = await db.prepare(
-      'SELECT as_of, value_cents, entered_at, entered_by FROM manual_asset_values WHERE asset_id = ? ORDER BY as_of DESC LIMIT ?',
-    ).bind(id, MAX_VALUES).all<{ as_of: string; value_cents: number; entered_at: string; entered_by: string }>()
+      'SELECT as_of, value_cents, entered_at FROM manual_asset_values WHERE asset_id = ? ORDER BY as_of DESC LIMIT ?',
+    ).bind(id, MAX_VALUES).all<{ as_of: string; value_cents: number; entered_at: string }>()
     return budgetJson(200, {
-      values: results.map((r) => ({ asOf: r.as_of, valueCents: Number(r.value_cents), enteredAt: r.entered_at, enteredBy: r.entered_by })),
+      values: results.map((r) => ({ asOf: r.as_of, valueCents: Number(r.value_cents), enteredAt: r.entered_at })),
     })
   },
   PUT: async (ctx) => {

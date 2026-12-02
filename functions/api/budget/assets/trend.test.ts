@@ -189,9 +189,10 @@ describe('query plans', () => {
     expect(p).not.toMatch(/SCAN bank_balance_days/)
   })
   it('MANUAL_VALUES_SQL is a primary-key search', () => {
-    const p = plan(MANUAL_VALUES_SQL, [day(0)])
-    expect(p).toMatch(/SEARCH \w+ USING (PRIMARY KEY|INDEX sqlite_autoindex_manual_asset_values)/)
-    expect(p).not.toMatch(/SCAN manual_asset_values/)
+    const p = plan(MANUAL_VALUES_SQL, [day(30), day(0)])
+    expect(p).toMatch(/SEARCH v USING (PRIMARY KEY|INDEX sqlite_autoindex_manual_asset_values) \(asset_id=\? AND as_of>\? AND as_of<\?\)/)
+    expect(p).toMatch(/SEARCH v2 USING (PRIMARY KEY|INDEX sqlite_autoindex_manual_asset_values) \(asset_id=\? AND as_of<\?\)/)
+    expect(p).not.toMatch(/SCAN (v|v2|manual_asset_values)/)
   })
   it('MANUAL_LIST_SQL reads only manual_assets', () => {
     expect(plan(MANUAL_LIST_SQL)).not.toMatch(/manual_asset_values/)
