@@ -320,6 +320,20 @@ export function createTxnTable(
     }
   }
 
+  /**
+   * The Merchant and Category choices of a narrower range (the Filters dates): the same query, person, scope and drill, only from and
+   * to changed, asked as a one-row first page so the server's facets answer comes back. Needs a loaded query; null on any failure.
+   */
+  async function loadFacets(from: string, to: string): Promise<TxnFacets | null> {
+    if (!query) return null
+    try {
+      const page = await deps.fetchPage({ ...query, from, to, limit: 1, facets: true })
+      return page.facets ?? null
+    } catch {
+      return null
+    }
+  }
+
   /** The next page of the same query, appended. */
   async function loadMore() {
     if (!query || !nextCursor.value || loading.value || loadingMore.value) return
@@ -587,5 +601,5 @@ export function createTxnTable(
     }
   }
 
-  return { rows, facets, links, receiptOf, nextCursor, loading, loadingMore, loadError, rowState, status, similar, closeSimilar, applySimilar, load, loadMore, setSelection, setIncluded, setNote, addCategoryTo, confirmReview, useForAll }
+  return { rows, facets, loadFacets, links, receiptOf, nextCursor, loading, loadingMore, loadError, rowState, status, similar, closeSimilar, applySimilar, load, loadMore, setSelection, setIncluded, setNote, addCategoryTo, confirmReview, useForAll }
 }

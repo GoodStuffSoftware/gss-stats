@@ -249,18 +249,17 @@ export function canonMerchantPicks(picks: readonly string[], rows: readonly Txn[
 }
 /**
  * The Merchant filter's choices: every store name in the table's range, person, scope and drill (`facets`, from the server's
- * first page), not just the pages loaded so far; the loaded rows stand in until the facets arrive. With the Filters dates
- * set, the loaded rows inside them (the table loads every page then). The picks and the search never narrow the list, and
+ * first page, or its answer for the Filters dates when those are set: the caller passes the one that matches the range), not just
+ * the pages loaded so far; the loaded rows (inside the Filters dates, when set) stand in until the facets arrive. The picks and the search never narrow the list, and
  * neither does Needs review. One option per shown name, whatever merchant keys sit under it: picking it keeps every row that shows it.
  */
 export function merchantOptions(rows: readonly Txn[], facets: TxnFacets | null | undefined, p: Pick<TxnViewPrefs, 'from' | 'to' | 'merchants'>): Choice[] {
-  const dated = !!(p.from || p.to)
   const seen = new Map<string, string>()
   const add = (label: string) => {
     const key = storeNameKey(label)
     if (key && !seen.has(key)) seen.set(key, label.replace(/\s+/g, ' ').trim())
   }
-  if (facets && !dated) for (const m of facets.merchants) add(m.label)
+  if (facets) for (const m of facets.merchants) add(m.label)
   for (const t of inFilterDates(rows, p)) add(merchantLabel(t))
   const base = [...seen].map(([value, label]) => ({ value, label })).sort(byLabel)
   const loaded = new Map(rows.map((t) => [merchantValue(t), merchantLabel(t)]))
@@ -268,9 +267,8 @@ export function merchantOptions(rows: readonly Txn[], facets: TxnFacets | null |
 }
 /** The Category filter's choices, the same way: every category with a row in the range and drill, 'Uncategorized' included. */
 export function categoryOptions(rows: readonly Txn[], facets: TxnFacets | null | undefined, ctx: TxnViewContext, p: Pick<TxnViewPrefs, 'from' | 'to' | 'categories'>): Choice[] {
-  const dated = !!(p.from || p.to)
   const ids = new Set<string>()
-  if (facets && !dated) for (const id of facets.categories) ids.add(id)
+  if (facets) for (const id of facets.categories) ids.add(id)
   for (const t of inFilterDates(rows, p)) ids.add(categoryValue(t))
   const base = [...ids].map((value) => ({ value, label: categoryLabelOf(ctx, value) })).sort(byLabel)
   return withPicks(base, p.categories, (v) => categoryLabelOf(ctx, v))

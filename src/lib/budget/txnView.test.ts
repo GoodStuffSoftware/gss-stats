@@ -102,10 +102,15 @@ describe('merchant and category options', () => {
   it('a pick that is no longer in the range stays listed so its chip can be removed', () => {
     expect(merchantOptions(rows, facets, { ...noPicks, merchants: ['gone'] }).map((c) => c.value)).toContain('gone')
   })
-  it('with the Filters dates set, only the loaded rows inside them', () => {
+  it('with the Filters dates set and no facets for them yet, only the loaded rows inside them', () => {
     const dated = { ...noPicks, from: '2026-11-08', to: '2026-11-12' }
-    expect(merchantOptions(rows, facets, dated).map((c) => c.value)).toEqual(['acme market', 'bobs diner'])
-    expect(merchantOptions(rows, facets, { ...noPicks, from: '2026-11-09' }).map((c) => c.value)).toEqual(['acme market'])
+    expect(merchantOptions(rows, null, dated).map((c) => c.value)).toEqual(['acme market', 'bobs diner'])
+    expect(merchantOptions(rows, null, { ...noPicks, from: '2026-11-09' }).map((c) => c.value)).toEqual(['acme market'])
+  })
+  it('with the Filters dates set and their facets in, every store and category they list', () => {
+    const dated = { ...noPicks, from: '2026-11-08', to: '2026-11-12' }
+    expect(merchantOptions(rows, facets, dated).map((c) => c.value)).toEqual(['acme market', 'bobs diner', 'far away store', 'zed cinema'])
+    expect(categoryOptions(rows, facets, ctx, dated).map((c) => c.value).sort()).toEqual(['__none__', 'fun', 'groceries', 'rent'])
   })
   // One shown name on three merchant keys (the statement worded it three ways), spelled with different case and spacing.
   const mv = (id: string, key: string, name: string) => txn({ id, merchantKey: key, merchantName: name, categoryId: 'fun' })

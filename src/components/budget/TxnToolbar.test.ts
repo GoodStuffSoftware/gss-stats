@@ -217,6 +217,57 @@ describe('TxnToolbar merchant and category combo boxes', () => {
     await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')
     expect(w.findAll('[data-testid="txn-filter-merchants-opt"]').length).toBe(1)
   })
+  describe('with the Filters dates set', () => {
+    const cats = ['groceries', 'rent', 'fun', 'tiny'].map((id, i) => ({ id, label: id[0].toUpperCase() + id.slice(1), color: null, sort: i }))
+    const row = (id: string, categoryId: string, postedDate: string) => ({ id, accountId: 'a', postedDate, merchantKey: id, merchantName: `Shop ${id}`, description: 'x', categoryId, amountCents: -100, kind: 'spend' })
+    const bounds = { from: '2026-11-01', to: '2026-11-30' }
+    const dated = (from: string, to: string) => ({ ...defaultTxnViewPrefs(), from, to })
+    const rangeFacets = { merchants: [{ key: 'shop one', label: 'Shop one' }, { key: 'shop tiny', label: 'Shop tiny' }], categories: ['groceries', 'rent', 'fun', 'tiny'] }
+    const catOptions = async (w: VueWrapper) => {
+      await w.get('[data-testid="txn-filter-categories-input"]').trigger('click')
+      return w.findAll('[data-testid="txn-filter-categories-opt"]').map((o) => o.text().replace('✓', '').trim())
+    }
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+    it('lists every category of those dates from the server, with Needs review loading only flagged rows and one page', async () => {
+      const loadFacets = vi.fn(async () => rangeFacets)
+      // the table holds only the flagged rows of the first page: one category
+      const w = mountCombos({ categories: cats, rows: [row('t1', 'rent', '2026-11-10')], bounds, loadFacets, modelValue: dated('2026-11-05', '2026-11-20') })
+      expect(await catOptions(w)).toEqual(['Rent']) // loaded rows stand in while the request is in flight
+      await vi.advanceTimersByTimeAsync(400)
+      await w.vm.$nextTick()
+      expect(loadFacets).toHaveBeenCalledTimes(1)
+      expect(loadFacets).toHaveBeenCalledWith('2026-11-05', '2026-11-20')
+      expect(await catOptions(w)).toEqual(['Fun', 'Groceries', 'Rent', 'Tiny'])
+    })
+    it('waits for a pause in typing, asks once per range, and not at all for dates that cover the period', async () => {
+      const loadFacets = vi.fn(async () => rangeFacets)
+      const w = mountCombos({ categories: cats, rows: [], bounds, loadFacets })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(loadFacets).not.toHaveBeenCalled() // no dates
+      await w.setProps({ modelValue: dated('2026-11-03', '') })
+      await w.setProps({ modelValue: dated('2026-11-02', '') })
+      await w.setProps({ modelValue: dated('2026-11-02', '2026-11-30') })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(loadFacets).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(400)
+      expect(loadFacets).toHaveBeenCalledTimes(1)
+      expect(loadFacets).toHaveBeenCalledWith('2026-11-02', '2026-11-30')
+      await w.setProps({ rows: [row('t9', 'fun', '2026-11-09')] }) // rows change: same range, no new request
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(loadFacets).toHaveBeenCalledTimes(1)
+      await w.setProps({ modelValue: dated('2026-10-15', '2026-12-31') }) // wider than the period: the page's facets answer
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(loadFacets).toHaveBeenCalledTimes(1)
+      expect(await catOptions(w)).toEqual(['Fun', 'Groceries', 'Rent'])
+    })
+    it('keeps the loaded-rows choices when the request fails', async () => {
+      const loadFacets = vi.fn(async () => null)
+      const w = mountCombos({ categories: cats, rows: [row('t1', 'fun', '2026-11-10')], bounds, loadFacets, modelValue: dated('2026-11-05', '2026-11-20') })
+      await vi.advanceTimersByTimeAsync(400)
+      expect(await catOptions(w)).toEqual(['Fun'])
+    })
+  })
   it('fall back to the loaded rows when there are no facets', async () => {
     const w = mountCombos({ facets: null, rows: [{ id: 't1', accountId: 'a', postedDate: '2026-11-10', merchantKey: 'solo', merchantName: 'Solo Shop', description: 'x', categoryId: 'rent', amountCents: -100, kind: 'spend' }] })
     await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')

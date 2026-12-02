@@ -626,8 +626,27 @@ describe('transaction facets (the Merchant and Category choices)', () => {
     expect([...review.facets!.categories].sort()).toEqual([...all.facets!.categories].sort())
     expect(review.facets!.merchants.map((m) => m.key).sort()).toEqual(all.facets!.merchants.map((m) => m.key).sort())
     expect(review.facets!.categories).toContain('health')
-    const built = buildTxnFacets({ ...q, review: true }, ALL_IDS)
-    expect(built.sql).not.toContain('needs_review')
+  })
+  it('flagged rows of a non-spending kind add their category while Needs review is on, and only then', async () => {
+    insertTxn(db, { kind: 'transfer', merchant_name: 'Flagged Move', merchant_key: 'flagged-move', category_id: 'travel', needs_review: 1, review_reason: 'low_confidence' })
+    const q = { ...TXN_BASE, scope: 'spending' as const, limit: 500, facets: true }
+    const off = await runTxnList(db.d1, q)
+    const on = await runTxnList(db.d1, { ...q, review: true })
+    expect(on.rows.some((r) => r.categoryId === 'travel')).toBe(true) // the review list shows it
+    expect(on.facets!.categories).toContain('travel')
+    expect(on.facets!.merchants.map((m) => m.key)).toContain('flagged move')
+    expect(off.facets!.categories).not.toContain('travel') // the plain list does not
+  })
+  it('the date bounds are the only date limit: a small category inside the dates is offered, one outside is not', async () => {
+    insertTxn(db, { merchant_name: 'Early Shop', merchant_key: 'early', category_id: 'gifts', posted_date: '2026-11-03' })
+    insertTxn(db, { merchant_name: 'Late Shop', merchant_key: 'late', category_id: 'health', posted_date: '2026-12-20' })
+    const q = { ...TXN_BASE, scope: 'spending' as const, limit: 1, facets: true, review: true }
+    const early = await runTxnList(db.d1, { ...q, from: '2026-11-01', to: '2026-11-10' })
+    expect(early.facets!.categories).toContain('gifts')
+    expect(early.facets!.categories).not.toContain('health')
+    expect(early.facets!.merchants.map((m) => m.key)).not.toContain('late shop')
+    const built = buildTxnFacets({ ...q, from: '2026-11-01', to: '2026-11-10' }, ALL_IDS)
+    expect(built.params.slice(0, 2)).toEqual(['2026-11-01', '2026-11-10'])
   })
   it('facetsOf folds names and keeps the first spelling in sort order', () => {
     const f = facetsOf([{ name_key: 'a', label: 'Zed  Shop', category_id: null }, { name_key: 'b', label: 'zed shop', category_id: 'fun' }] as never)

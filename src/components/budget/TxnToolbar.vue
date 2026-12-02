@@ -27,6 +27,9 @@ const props = defineProps<{
   /** Every store and category in the table's range and drill, from the server's first page: the Merchant and Category choices.
    *  Without it (not arrived yet, or an owner that has none) the choices come from the loaded rows. */
   facets?: TxnFacets | null
+  /** The same choices for a narrower range (the Filters dates), read from the server for every store and category in it:
+   *  without it the choices inside the dates come from the loaded rows. */
+  loadFacets?: (from: string, to: string) => Promise<TxnFacets | null>
   categories: Category[]
   accounts: Account[]
   people: Person[]
@@ -47,9 +50,44 @@ const SORT_LABELS: Record<TxnSortKey, string> = { date: 'Date', merchant: 'Merch
 type ListKey = 'merchants' | 'categories' | 'accounts' | 'people'
 const ctx = computed(() => ({ categories: props.categories, accounts: props.accounts }))
 // Merchant and Category are searchable multi-selects (ui/ComboBox) over every choice in the range, not only the loaded rows.
-const merchantList = computed<Choice[]>(() => merchantOptions(props.rows, props.facets, props.modelValue))
+// With the Filters dates set, the choices are the server's for the dates (every store and category in them, small ones too), asked
+// once per effective range (the dates cut to the period) after a short pause in typing; the loaded rows inside the dates stand in
+// meanwhile. The range of the page itself (no dates, or dates that cover it) needs no request: `facets` already is that answer.
+const DATED_FACETS_DELAY = 350
+const dateRange = computed<{ from: string; to: string } | null>(() => {
+  const p = props.modelValue
+  if (!p.from && !p.to) return null
+  const lo = props.bounds?.from ?? ''
+  const hi = props.bounds?.to ?? ''
+  const from = p.from && p.from > lo ? p.from : lo || p.from
+  const to = p.to && (!hi || p.to < hi) ? p.to : hi || p.to
+  if (!from || !to || from > to) return null
+  return from === lo && to === hi ? null : { from, to }
+})
+const datedFacets = ref<TxnFacets | null>(null)
+let datedTimer: ReturnType<typeof setTimeout> | undefined
+let datedToken = 0
+watch(
+  [() => dateRange.value && `${dateRange.value.from}|${dateRange.value.to}`, () => props.facets],
+  ([key, base]) => {
+    clearTimeout(datedTimer)
+    const mine = ++datedToken
+    datedFacets.value = null
+    const r = dateRange.value
+    if (!key || !r || !base || !props.loadFacets) return
+    const load = props.loadFacets
+    datedTimer = setTimeout(async () => {
+      const got = await load(r.from, r.to)
+      if (mine === datedToken) datedFacets.value = got
+    }, DATED_FACETS_DELAY)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearTimeout(datedTimer))
+const activeFacets = computed(() => (dateRange.value ? datedFacets.value : props.facets))
+const merchantList = computed<Choice[]>(() => merchantOptions(props.rows, activeFacets.value, props.modelValue))
 const merchantPicks = computed(() => canonMerchantPicks(props.modelValue.merchants, props.rows))
-const categoryList = computed<Choice[]>(() => categoryOptions(props.rows, props.facets, ctx.value, props.modelValue))
+const categoryList = computed<Choice[]>(() => categoryOptions(props.rows, activeFacets.value, ctx.value, props.modelValue))
 // Account and Person stay plain checkbox lists (a few entries each).
 const lists = computed<{ key: ListKey; label: string; choices: Choice[] }[]>(() => [
   { key: 'accounts', label: 'Account', choices: accountChoices(props.rows, ctx.value) },

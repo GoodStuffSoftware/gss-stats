@@ -425,7 +425,7 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): 
 /**
  * The choices of the table's Merchant and Category filters: every store NAME and category with a row in the range, person
  * and scope, whatever page the list has loaded, and inside the drill path (category, merchant, account), so a drilled
- * level lists what can actually produce rows there. Left out: the cursor, the Needs review toggle, and the toolbar's own
+ * level lists what can actually produce rows there. Left out: the cursor, the Needs review narrowing (flagged rows of every kind are included while it is on), and the toolbar's own
  * picks and search (the toggle and the picks are applied client-side and never narrow the choices: with review on, the
  * list still offers every category and store of the range, small ones included). Stores are grouped by the name the table
  * shows (case and spacing ignored), not by merchant key: one name can sit on several keys. One grouped read over the date
@@ -434,7 +434,9 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): 
 export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   const where: string[] = ['posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
   const params: Array<string | number> = [q.from, q.to, idsJson]
-  if (q.scope === 'spending') where.push(`kind IN (${SPENDING_SQL})`)
+  // The kinds the list can show in this view: spending kinds, plus every flagged row when Needs review is on (buildTxnList lists
+  // flagged rows of any kind then), so a flagged transfer's category is offered in the review view.
+  if (q.scope === 'spending') where.push(q.review ? `(kind IN (${SPENDING_SQL}) OR needs_review = 1)` : `kind IN (${SPENDING_SQL})`)
   if (q.category !== undefined) {
     const c = categoryFragment(q.category)
     where.push(c.sql)
