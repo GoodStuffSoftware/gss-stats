@@ -17,11 +17,15 @@ export const LIAB_WINDOW_MS = 20 * 3_600_000
 export const LIAB_RETRY_MS = 3_600_000
 export const LIAB_PICK_LIMIT = 3
 
-/** The due pick (EXPLAIN-tested): a live Item with an `on` account whose liabilities_at is empty or older than ?1. */
+/** The due pick (EXPLAIN-tested): a live Item with an `on`, depository or investment account whose liabilities_at is empty or older than ?1. */
 export const LIAB_DUE_SQL = `SELECT i.id FROM bank_items i
    WHERE i.status IN ('active','pending_disconnect') AND (i.liabilities_at IS NULL OR i.liabilities_at < ?1)
-     AND EXISTS (SELECT 1 FROM bank_accounts b WHERE b.item_id = i.id AND b.sync = 'on')
+     AND EXISTS (SELECT 1 FROM bank_accounts b WHERE b.item_id = i.id AND (b.sync = 'on' OR b.type IN ('depository','investment')))
    LIMIT ${LIAB_PICK_LIMIT}`
+/** One balance per linked account per UTC day; the last refresh of the day wins and an older replay changes nothing. */
+export const BAL_DAY_UPSERT = `INSERT INTO bank_balance_days (bank_account_id, day, balance_cents, source, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)
+   ON CONFLICT(bank_account_id, day) DO UPDATE SET balance_cents = excluded.balance_cents, source = excluded.source, recorded_at = excluded.recorded_at
+   WHERE excluded.recorded_at > bank_balance_days.recorded_at`
 export const LIAB_CLAIM_SQL = `UPDATE bank_items SET liabilities_at = ?2 WHERE id = ?1 AND (liabilities_at IS NULL OR liabilities_at < ?3)`
 /** The stored accounts of one Item with their Budget account's debt flag (index on item_id, primary key on accounts). */
 export const LIAB_ACCOUNTS_SQL = `SELECT b.id, b.plaid_account_id, b.account_id, b.sync, b.type, a.is_debt
@@ -241,6 +245,7 @@ export async function refreshItem(db: D1Database, env: Env, client: PlaidClient,
         .prepare('UPDATE bank_accounts SET balance_cents = ?2, available_cents = ?3, limit_cents = ?4, balance_as_of = ?5, updated_at = ?5 WHERE id = ?1')
         .bind(s.id, current, cents(b.available, true), cents(b.limit), at),
     )
+    if (current !== null) stmts.push(db.prepare(BAL_DAY_UPSERT).bind(s.id, at.slice(0, 10), current, useLiabilities && !unavailable ? 'liabilities' : 'accounts', at))
     balances++
   }
 

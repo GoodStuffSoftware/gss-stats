@@ -252,6 +252,55 @@ describe('debt_balances', () => {
   })
 })
 
+describe('bank_balance_days', () => {
+  const days = (id?: string) => q('SELECT * FROM bank_balance_days' + (id ? ' WHERE bank_account_id = ?' : '') + ' ORDER BY bank_account_id, day', ...(id ? [id] : []))
+
+  it('writes one row per answered stored account, with the liabilities source and the UTC day', async () => {
+    await refresh(json(liabilitiesAnswer()))
+    const rows = days()
+    expect(rows.map((r) => r.bank_account_id)).toEqual([CHK, CARD, MTG, STU, UNM])
+    expect(days(CARD)[0]).toMatchObject({ day: '2026-11-27', balance_cents: 123456, source: 'liabilities', recorded_at: '2026-11-27T12:00:00.000Z' })
+    expect(rows.every((r) => r.source === 'liabilities')).toBe(true)
+  })
+
+  it('source is accounts when only /accounts/get answered', async () => {
+    queue.push(() => plaidError('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'))
+    await refresh(json(accountsOnly()))
+    expect(days().length).toBe(5)
+    expect(days().every((r) => r.source === 'accounts')).toBe(true)
+    db = await createBudgetDb({ seed: false })
+    await seed({ depositoryOnly: true })
+    allowed = new Set([ACCTS])
+    await refresh(json(accountsOnly()))
+    expect(days(CHK)).toMatchObject([{ source: 'accounts', balance_cents: 250050 }])
+  })
+
+  it('a null balance writes no row', async () => {
+    const a = liabilitiesAnswer() as any
+    a.accounts[4].balances.current = null
+    await refresh(json(a))
+    expect(days(UNM)).toHaveLength(0)
+    expect(days()).toHaveLength(4)
+  })
+
+  it('a same-day rerun updates the row; an older replay changes nothing', async () => {
+    await refresh(json(liabilitiesAnswer()))
+    await refresh(json(liabilitiesAnswer(900)), '2026-11-27T18:00:00Z')
+    expect(days(CARD)).toMatchObject([{ balance_cents: 90000, recorded_at: '2026-11-27T18:00:00.000Z' }])
+    await refresh(json(liabilitiesAnswer(555)), '2026-11-27T13:00:00Z')
+    expect(days(CARD)).toMatchObject([{ balance_cents: 90000, recorded_at: '2026-11-27T18:00:00.000Z' }])
+    await refresh(json(liabilitiesAnswer(700)), '2026-11-28T01:00:00Z')
+    expect(days(CARD)).toHaveLength(2)
+  })
+
+  it('a batch failure returns false and writes no balance, no day row', async () => {
+    db.failNextBatch()
+    expect(await refresh(json(liabilitiesAnswer()))).toBe(false)
+    expect(days()).toHaveLength(0)
+    expect(one('SELECT balance_cents FROM bank_accounts WHERE id = ?', CARD)).toMatchObject({ balance_cents: null })
+  })
+})
+
 describe('which Plaid call', () => {
   it('a depository-only Item uses /accounts/get and never /liabilities/get', async () => {
     db = await createBudgetDb({ seed: false })
@@ -338,14 +387,25 @@ describe('the cron step', () => {
     expect(await tick()).toBe(1)
   })
 
-  it('picks only live Items with an on account', async () => {
-    run(`UPDATE bank_accounts SET sync = 'off'`)
+  it('picks only live Items with an on, depository or investment account', async () => {
+    run(`UPDATE bank_accounts SET sync = 'off', type = 'credit'`)
     expect(await tick()).toBe(0)
     run(`UPDATE bank_accounts SET sync = 'on' WHERE id = '${CARD}'`)
     run(`UPDATE bank_items SET status = 'needs_reconnect'`)
     expect(await tick()).toBe(0)
     expect(fetched).toEqual([])
     expect(at()).toBeNull()
+  })
+
+  it('an Item holding only an investment account (not on) is now due; a credit account that is off is not', async () => {
+    run(`UPDATE bank_accounts SET sync = 'off'`)
+    run(`UPDATE bank_accounts SET type = 'investment', subtype = 'brokerage' WHERE id = '${UNM}'`)
+    queue.push(() => json(accountsOnly()))
+    expect(await tick()).toBe(1)
+    expect(fetched).toEqual([ACCTS])
+    run(`UPDATE bank_accounts SET type = 'credit', subtype = 'credit card'`)
+    run(`UPDATE bank_items SET liabilities_at = NULL`)
+    expect(await tick()).toBe(0)
   })
 
   it('the pick, the claim, the account read and the month read use an index or primary key', () => {
