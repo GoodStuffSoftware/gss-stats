@@ -41,6 +41,15 @@ describe('the Budget page param', () => {
     expect(budgetPageOf('?b_page=nope')).toBe('overview')
     expect(budgetPageOf('')).toBe('overview')
   })
+  it('assets is a page: parsed, read from b_page, written when opening, listed second for the menu; Assets (capital) is Overview', () => {
+    expect(parseBudgetPage('assets')).toBe('assets')
+    expect(parseBudgetPage('Assets')).toBe('overview')
+    expect(budgetPageOf('?section=budget&b_page=assets')).toBe('assets')
+    expect(searchWithSection('?page=p1', true, 'assets')).toBe('?page=p1&section=budget&b_page=assets')
+    expect(searchWithSection('?section=budget&b_page=assets&utm_source=x', false)).toBe('?utm_source=x')
+    expect(BUDGET_PAGES.map((p) => p.id)).toEqual(['overview', 'assets', 'loans', 'receipts', 'banks'])
+    expect(BUDGET_PAGES.find((p) => p.id === 'assets')?.label).toBe('Assets')
+  })
   it('receipts is a page: parsed, read from b_page, written when opening; an unknown page is still Overview', () => {
     expect(parseBudgetPage('receipts')).toBe('receipts')
     expect(budgetPageOf('?section=budget&b_page=receipts&email=connected')).toBe('receipts')

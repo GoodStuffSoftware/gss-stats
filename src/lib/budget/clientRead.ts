@@ -10,7 +10,7 @@
 //     section editable (a listed viewer has full Budget rights; the server still checks every write).
 import { checkSessionExpired } from '../../session'
 import type {
-  AccessResponse, ApiError, BudgetErrorCode, DebtDetail, DebtsResponse, LoansResponse, ManualBalance, MetaResponse, PersonFilter,
+  AccessResponse, ApiError, AssetsResponse, AssetTrendResponse, BudgetErrorCode, DebtDetail, DebtsResponse, LoansResponse, ManualBalance, MetaResponse, PersonFilter,
   SummaryQuery, SummaryResponse,
 } from './types'
 
@@ -97,6 +97,16 @@ export function fetchDebts(person: PersonFilter): Promise<DebtsResponse> {
 /** GET /api/budget/loans: every debt with its terms, newest statement extras, promos and recent monthly payments. */
 export function fetchLoans(person: string | null): Promise<LoansResponse> {
   return request<LoansResponse>(`/api/budget/loans${qs({ person: person ?? 'all' })}`)
+}
+
+/** GET /api/budget/assets: net worth, the asset rows and the debts, for a person (or 'all'). */
+export function fetchAssets(person: PersonFilter): Promise<AssetsResponse> {
+  return request<AssetsResponse>(`/api/budget/assets${qs({ person })}`)
+}
+
+/** GET /api/budget/assets/trend: daily points (the server defaults to the last 90 days and caps at 400). */
+export function fetchAssetTrend(person: PersonFilter, from?: string, to?: string): Promise<AssetTrendResponse> {
+  return request<AssetTrendResponse>(`/api/budget/assets/trend${qs({ person, from, to })}`)
 }
 
 export function fetchDebtDetail(accountId: string): Promise<DebtDetail> {

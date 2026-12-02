@@ -5,7 +5,7 @@
 // URL (`?section=budget` plus `b_*` params; every other param is left alone, see sectionLink.ts):
 //   b_from, b_to (YYYY-MM-DD, always written), b_person (omitted = all), b_group=account (omitted = merchant),
 //   b_review=1, b_tab=spending|debts|both (always written; absent reads as the width's default tab),
-//   b_page=loans|receipts|banks (Overview is the default and writes nothing; anything else reads as Overview).
+//   b_page=assets|loans|receipts|banks (Overview is the default and writes nothing; anything else reads as Overview).
 // The drill path (category and store names) is NOT in the URL: the repo is public and URLs reach logs and synced
 // history. It lives in history.state (drillHistory.ts), which also puts it back after a reload; an old link that
 // still carries a `b_path` has it ignored and removed (searchWithoutPath). Likewise the open loan on the Loans
@@ -268,7 +268,7 @@ export function savedViewOfState(state: BudgetViewState, today: IsoDate): SavedV
   const preset = presetOf(state.from, state.to, today)
   return fitSavedView({
     tab: state.tab,
-    page: state.page === 'loans' ? 'loans' : 'overview', // Receipts is not part of the saved view (the page is remembered by lastPage.ts)
+    page: state.page === 'loans' || state.page === 'assets' ? state.page : 'overview', // Receipts is not part of the saved view (the page is remembered by lastPage.ts)
     path: pathOk ? steps.map((s) => ({ level: s.level, key: s.key, label: s.label.slice(0, VIEW_STEP_LABEL_MAX) })) : [],
     groupBy: state.groupBy,
     review: false, // Needs review is never remembered per login: a review-only list that returns on its own looks like missing rows

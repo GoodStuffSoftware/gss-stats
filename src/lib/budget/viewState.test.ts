@@ -500,6 +500,15 @@ describe('Budget pages: Overview and Loans', () => {
     history.replaceState(null, '', '/')
   })
 
+  it('b_page=assets parses, writes back and round-trips; the open loan stays out of it', () => {
+    expect(stateFromSearch('?b_page=assets', TODAY).page).toBe('assets')
+    const search = searchWithState('', { ...defaultViewState(TODAY), page: 'assets' })
+    expect(new URLSearchParams(search).get('b_page')).toBe('assets')
+    expect(stateFromSearch(search, TODAY).page).toBe('assets')
+    expect(stateFromSearch('?b_page=assets&b_loan=acct-1', TODAY).loan).toBeNull()
+    expect(savedViewOfState({ ...defaultViewState(TODAY), page: 'assets' }, TODAY).page).toBe('assets')
+  })
+
   it('reads b_page: only loans is Loans, anything else is Overview, and Overview writes nothing', () => {
     expect(stateFromSearch('?b_page=loans', TODAY).page).toBe('loans')
     expect(stateFromSearch('?b_page=bogus', TODAY).page).toBe('overview')

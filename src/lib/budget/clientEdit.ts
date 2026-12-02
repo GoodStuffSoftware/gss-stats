@@ -4,7 +4,7 @@
 // so the app's 401 handling (session.ts isAuthError) recognises it. A 401 or a network failure runs the
 // confirming session probe (the same one src/api.ts runs) before the error is rethrown.
 import { checkSessionExpired, isAuthError, isNetworkError } from '../../session'
-import type { ApiError, BudgetErrorCode, CategoryCreateRequest, CategoryCreateResponse, RuleFromEdit, RuleResponse, SimilarApply, SimilarApplyResponse, SimilarResponse, Txn, TxnPage, TxnPatch, TxnPatchResponse, TxnQuery } from './types'
+import type { ApiError, AssetType, BudgetErrorCode, CategoryCreateRequest, CategoryCreateResponse, RuleFromEdit, RuleResponse, SimilarApply, SimilarApplyResponse, SimilarResponse, Txn, TxnPage, TxnPatch, TxnPatchResponse, TaxType, TxnQuery } from './types'
 
 export class BudgetApiError extends Error {
   readonly status: number
@@ -79,4 +79,58 @@ export function fetchSimilar(id: string): Promise<SimilarResponse> {
 
 export function applySimilar(req: SimilarApply): Promise<SimilarApplyResponse> {
   return call<SimilarApplyResponse>('/transactions/similar', { method: 'POST', body: JSON.stringify(req) })
+}
+
+// Assets writes (assets plan section 3). Only ids and dates go in a URL; everything else is the JSON body.
+
+export interface ManualAssetCreate {
+  label: string
+  assetType: AssetType
+  propertyKind?: 'home' | 'vehicle' | 'other'
+  taxType?: TaxType
+  personId?: string | null
+  valueCents: number
+  asOf: string
+}
+export interface ManualAssetPatch {
+  label?: string
+  propertyKind?: 'home' | 'vehicle' | 'other' | null
+  taxType?: TaxType | null
+  personId?: string | null
+  archived?: boolean
+}
+export interface ManualAssetValue { asOf: string; valueCents: number }
+export interface LinkedAssetPatch {
+  assetType?: AssetType | null
+  taxType?: TaxType | null
+  personId?: string | null
+  counted?: boolean | null
+}
+
+/** POST /assets/manual: creates the asset and its first value; answers the new id. */
+export function createManualAsset(req: ManualAssetCreate): Promise<{ id: string }> {
+  return call<{ id: string }>('/assets/manual', { method: 'POST', body: JSON.stringify(req) })
+}
+export function patchManualAsset(id: string, patch: ManualAssetPatch): Promise<unknown> {
+  return call<unknown>(`/assets/manual/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
+}
+/** DELETE /assets/manual/:id: a hard delete (the values go too). For mistakes; the UI offers Archive first. */
+export function deleteManualAsset(id: string): Promise<unknown> {
+  return call<unknown>(`/assets/manual/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+/** GET /assets/manual/:id/values: the value history, newest first. */
+export function fetchManualAssetValues(id: string): Promise<{ values: ManualAssetValue[] }> {
+  return call<{ values: ManualAssetValue[] }>(`/assets/manual/${encodeURIComponent(id)}/values`)
+}
+/** PUT /assets/manual/:id/values: add or replace the value on a date. */
+export function putManualAssetValue(id: string, value: ManualAssetValue): Promise<unknown> {
+  return call<unknown>(`/assets/manual/${encodeURIComponent(id)}/values`, { method: 'PUT', body: JSON.stringify(value) })
+}
+/** DELETE /assets/manual/:id/values?asOf=: removes one entry (409 when it is the last one). */
+export function deleteManualAssetValue(id: string, asOf: string): Promise<unknown> {
+  return call<unknown>(`/assets/manual/${encodeURIComponent(id)}/values?asOf=${encodeURIComponent(asOf)}`, { method: 'DELETE' })
+}
+/** PATCH /assets/linked/:bankAccountId: how a linked bank account counts in Assets (null resets a field). */
+export function patchLinkedAsset(bankAccountId: string, patch: LinkedAssetPatch): Promise<unknown> {
+  return call<unknown>(`/assets/linked/${encodeURIComponent(bankAccountId)}`, { method: 'PATCH', body: JSON.stringify(patch) })
 }

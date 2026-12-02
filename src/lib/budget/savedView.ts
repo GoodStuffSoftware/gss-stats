@@ -23,7 +23,7 @@ export interface SavedStep {
 }
 export interface SavedView {
   tab: 'spending' | 'debts' | 'both'
-  page: 'overview' | 'loans'
+  page: 'overview' | 'loans' | 'assets'
   /** The spending drill: category, then merchant (or account). At most two steps. */
   path: SavedStep[]
   groupBy: 'merchant' | 'account'
@@ -118,7 +118,7 @@ export function parseSavedView(raw: unknown, strict = false): SavedView | null {
   const d = defaultSavedView()
   const hiddenOk = !('hidden' in o) || o.hidden === null || o.hidden === 'spending' || o.hidden === 'debts'
   const tabOk = o.tab === 'spending' || o.tab === 'debts' || o.tab === 'both'
-  const pageOk = o.page === 'overview' || o.page === 'loans'
+  const pageOk = o.page === 'overview' || o.page === 'loans' || o.page === 'assets'
   const groupOk = o.groupBy === 'merchant' || o.groupBy === 'account'
   const reviewOk = typeof o.review === 'boolean'
   const debtOk = o.debt === null || (typeof o.debt === 'string' && DEBT_ID.test(o.debt))

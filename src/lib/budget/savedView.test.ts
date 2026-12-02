@@ -38,6 +38,14 @@ describe('parseSavedView strict', () => {
   })
 })
 
+describe('the Assets page in a saved view', () => {
+  it('assets is a valid page in both reads; an unknown page is refused strictly and defaults leniently', () => {
+    expect(parseSavedView({ ...full, page: 'assets' }, true)?.page).toBe('assets')
+    expect(parseSavedView({ ...full, page: 'bogus' }, true)).toBeNull()
+    expect(parseSavedView({ ...full, page: 'bogus' })?.page).toBe('overview')
+  })
+})
+
 describe('legacy hidden (0.82.0 blocks)', () => {
   it('a hidden chart becomes the other chart\'s tab, and the block never carries hidden again', () => {
     const a = parseSavedView({ ...full, tab: 'spending', hidden: 'spending' }, true)

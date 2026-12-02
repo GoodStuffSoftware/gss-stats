@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}) }))
 import { checkSessionExpired } from '../../session'
 import {
-  BudgetApiError, fetchDebtDetail, fetchDebts, fetchLoans, fetchMeta, fetchSummary, probeAccess, putManualBalance, resetAccessProbe,
+  BudgetApiError, fetchAssets, fetchAssetTrend, fetchDebtDetail, fetchDebts, fetchLoans, fetchMeta, fetchSummary, probeAccess, putManualBalance, resetAccessProbe,
 } from './clientRead'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -71,6 +71,24 @@ describe('reads', () => {
     await fetchLoans('p1')
     await fetchLoans(null)
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/budget/meta', '/api/budget/debts?person=p1', '/api/budget/debts/a%2Fb%20c', '/api/budget/loans?person=p1', '/api/budget/loans?person=all'])
+  })
+  it('assets and the trend hit their routes; unset trend bounds stay out of the URL', async () => {
+    fetchMock.mockImplementation(async () => json({}))
+    await fetchAssets('p1')
+    await fetchAssets('all')
+    await fetchAssetTrend('p1')
+    await fetchAssetTrend('all', '2026-09-01', '2026-11-30')
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual([
+      '/api/budget/assets?person=p1', '/api/budget/assets?person=all', '/api/budget/assets/trend?person=p1',
+      '/api/budget/assets/trend?person=all&from=2026-09-01&to=2026-11-30',
+    ])
+  })
+  it('an assets error throws BudgetApiError (403 keeps its code)', async () => {
+    fetchMock.mockResolvedValueOnce(json({ error: 'budget_denied' }, 403))
+    await expect(fetchAssets('all')).rejects.toMatchObject({ name: 'BudgetApiError', status: 403, code: 'budget_denied' })
+    fetchMock.mockResolvedValueOnce(json({}, 401))
+    await expect(fetchAssetTrend('all')).rejects.toMatchObject({ status: 401 })
+    expect(checkSessionExpired).toHaveBeenCalledTimes(1)
   })
   it('putManualBalance PUTs JSON', async () => {
     fetchMock.mockImplementation(async () => json({ ok: true }))
