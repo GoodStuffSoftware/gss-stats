@@ -6,6 +6,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.88.1] — 2026-12-02
+
+No user-facing changes.
+
 ## [0.88.0] — 2026-12-02
 
 ### Added
