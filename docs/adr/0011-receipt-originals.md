@@ -41,6 +41,7 @@ months. Until now the receipts Worker discarded the email text once the fields w
 - Stored copies hold more personal data than the fields (address, order details). They sit in private KV, behind
   sign-in, and expire at 183 days. KV is not in the D1 Time Travel backup.
 - `/privacy` and the consent text say so; `public/privacy.html` is the public statement.
+- Copies (ingest and backfill) need the connection's recorded consent version to be at least 2, the wording that names them; a connection on v1 keeps parsing and syncing, and gets copies after one "Agree and reconnect" on the card.
 - The Google restricted-scope check applies to stored message content: confirm the OAuth app status before landing.
 
 ## Alternatives considered

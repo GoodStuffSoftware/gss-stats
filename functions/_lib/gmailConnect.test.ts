@@ -59,7 +59,7 @@ const post = (consent: unknown) =>
 
 /** Start a connect as `email`; returns the auth URL and the state cookie pair. */
 async function start(h: Harness, email = ME, now = Date.now()) {
-  const res = await startConnect(post(1), h.env, email, now)
+  const res = await startConnect(post(2), h.env, email, now)
   expect(res.status).toBe(200)
   const url = new URL(((await res.json()) as { url: string }).url)
   const cookie = res.headers.get('Set-Cookie')!.split(';')[0]
@@ -81,8 +81,8 @@ afterEach(() => vi.restoreAllMocks())
 describe('connect', () => {
   it('needs the consent version', async () => {
     const h = harness()
-    for (const c of [undefined, 0, 2, '1', null]) expect((await startConnect(post(c), h.env, ME, Date.now())).status).toBe(400)
-    expect((await startConnect(post(1), h.env, ME, Date.now())).status).toBe(200)
+    for (const c of [undefined, 0, 1, 3, '2', null]) expect((await startConnect(post(c), h.env, ME, Date.now())).status).toBe(400)
+    expect((await startConnect(post(2), h.env, ME, Date.now())).status).toBe(200)
   })
 
   it('builds the Google request: scope, offline, consent, PKCE S256, nonce, separate client', async () => {
@@ -105,7 +105,7 @@ describe('connect', () => {
     for (const drop of ['RECEIPTS', 'RECEIPTS_GMAIL_CLIENT_ID', 'SESSION_SECRET'] as const) {
       const h = harness()
       delete (h.env as unknown as Record<string, unknown>)[drop]
-      const res = await startConnect(post(1), h.env, ME, Date.now())
+      const res = await startConnect(post(2), h.env, ME, Date.now())
       expect(res.status).toBe(503)
       expect(await res.json()).toEqual({ error: 'receipts_not_configured' })
     }
@@ -127,7 +127,7 @@ describe('callback', () => {
       code: 'abc123',
       nonce: url.searchParams.get('nonce'),
       ownerEmail: ME,
-      consentVersion: 1,
+      consentVersion: 2,
       redirectUri: `${ORIGIN}/api/budget/email/callback`,
     })
     expect(body.verifier).toBe(await pkceVerifier(SECRET, url.searchParams.get('state')!))
@@ -150,7 +150,7 @@ describe('callback', () => {
 
   it('a cookie signed for another purpose (the sign-in state) is refused', async () => {
     const h = harness()
-    const forged = await signToken(SECRET, 'gss-stats/oauth-state/v1', { v: 1, state: 's', nonce: 'n', email: ME, cv: 1, iat: Math.floor(Date.now() / 1000) })
+    const forged = await signToken(SECRET, 'gss-stats/oauth-state/v1', { v: 1, state: 's', nonce: 'n', email: ME, cv: 2, iat: Math.floor(Date.now() / 1000) })
     expect(codeOf(await finishConnect(callback('code=x&state=s', `${COOKIE}=${forged}`), h.env, ME, Date.now()))).toBe('state_invalid')
   })
 

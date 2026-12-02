@@ -8,7 +8,7 @@ import { extractReceipt, extractReceiptImage, type ExtractedReceipt } from './ex
 import { GmailError, RETRY_NEXT_RUN, afterBound, buildReceiptQuery, createGmailClient } from './gmail'
 import { keepDays, selectImageStore, type ImageStoreEnv } from './imageStore'
 import { log } from './log'
-import { ingestOriginal, loadOriginalRow, type OriginalsEnv } from './originalStore'
+import { COPY_CONSENT_VERSION, ingestOriginal, loadOriginalRow, type OriginalsEnv } from './originalStore'
 import * as S from './store'
 import { TokenCryptoError, decryptToken, reencryptToken } from './tokenCrypto'
 
@@ -229,7 +229,7 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       receiptId = ins.id
     }
     if (stored) {
-      if (receipt.status !== 'skipped') await keepOriginal(receiptId, gmailId, msg.payload, retry ? null : insertedAt)
+      if (receipt.status !== 'skipped' && conn.consentVersion >= COPY_CONSENT_VERSION) await keepOriginal(receiptId, gmailId, msg.payload, retry ? null : insertedAt)
       if (receipt.status === 'skipped') counts.skipped++
       else counts.extracted++
       // Only a stored message counts as handled: one the insert guard dropped (a disconnect landed) must not move the watermark.

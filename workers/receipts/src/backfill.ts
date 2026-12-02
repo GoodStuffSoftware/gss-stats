@@ -13,7 +13,7 @@ import { readSecret } from './disconnect'
 import { GmailError, createGmailClient, type GmailClient } from './gmail'
 import { keepDays } from './imageStore'
 import { log } from './log'
-import { fillKey, ingestOriginal, originalKey, originalsOn, putOriginal, type OriginalsEnv, type StoredOriginal } from './originalStore'
+import { COPY_CONSENT_VERSION, fillKey, ingestOriginal, originalKey, originalsOn, putOriginal, type OriginalsEnv, type StoredOriginal } from './originalStore'
 import * as S from './store'
 import { decryptToken } from './tokenCrypto'
 import type { ReceiptsSecretsEnv } from './disconnect'
@@ -121,6 +121,8 @@ export async function backfillOriginals(env: BackfillEnv, connectionId: string, 
       state = freshState(state.defer)
       dirty = true
     }
+    // Copies wait for the one-time agreement to the wording that names them (v2); a v1 connection is left alone.
+    if (((await S.loadConnection(env.BUDGET_DB, connectionId))?.consentVersion ?? 0) < COPY_CONSENT_VERSION) return result
     // Receipts with under a day of retention left are not worth a copy (putOriginal would refuse them), so the floor is a day early.
     const createdAfter = new Date(nowMs - (days - 1) * DAY_MS).toISOString()
     const canWrite = (): Promise<boolean> => S.connectionIsActive(db, connectionId)

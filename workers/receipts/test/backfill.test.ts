@@ -53,7 +53,7 @@ function memKv(): MemKv {
 async function addConn(id = CONN, status = 'active'): Promise<void> {
   const e = await encryptToken(REFRESH, id, KEY)
   db.sqlite.prepare(`INSERT INTO email_connections (id, owner_email, google_sub, status, token_ct, token_iv, key_id, scopes, consent_version, consented_at, created_at, updated_at)
-    VALUES (?, ?, '1234567890', ?, ?, ?, ?, 'gmail.readonly', 1, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`)
+    VALUES (?, ?, '1234567890', ?, ?, ?, ?, 'gmail.readonly', 2, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`)
     .run(id, id === CONN ? OWNER : 'user-b@example.com', status === 'revoked' ? 'active' : status, e.token_ct, e.token_iv, e.key_id)
   if (status === 'revoked') setStatus(id, 'revoked')
 }
@@ -143,6 +143,20 @@ describe('backfill order and page', () => {
     const net = makeNet()
     await fill(makeEnv(m), net)
     expect(net.gets).toEqual([b.gmail, a.gmail])
+  })
+
+  it('copies nothing for a connection still on consent v1, and starts once it is v2', async () => {
+    const m = memKv()
+    const r = addRcpt({ status: 'applied', emailDate: '2026-11-28' })
+    db.exec(`UPDATE email_connections SET consent_version = 1 WHERE id = '${CONN}'`)
+    const net = makeNet()
+    expect(await fill(makeEnv(m), net)).toMatchObject({ examined: 0, stored: 0, markers: 0, code: null })
+    expect(net.gets).toEqual([])
+    expect(m.map.size).toBe(0)
+    db.exec(`UPDATE email_connections SET consent_version = 2 WHERE id = '${CONN}'`)
+    const net2 = makeNet()
+    expect(await fill(makeEnv(m), net2)).toMatchObject({ examined: 1, stored: 1 })
+    expect(copyOf(m, r.id)).toMatchObject({ v: 1, kind: 'text' })
   })
 
   it('examines at most RECEIPTS_ORIGINALS_PER_RUN (20) per run and picks up where it stopped', async () => {

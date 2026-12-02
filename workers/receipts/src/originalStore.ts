@@ -31,6 +31,8 @@ const DAY_S = 86_400
 /** Less than this left before the expiration: not worth a put (and KV refuses an expiration under 60 s away). */
 const MIN_REMAINING_S = DAY_S
 
+/** Email copies need the connection's recorded consent to be at least this version (v2 is the wording that names the copies). */
+export const COPY_CONSENT_VERSION = 2
 export const originalsOn = (env: OriginalsEnv): boolean => env.RECEIPTS_ORIGINALS === '1'
 export const originalKey = (connectionId: string, receiptId: string): string => `mail/${connectionId}/${receiptId}`
 

@@ -39,7 +39,7 @@ function makeEnv(over: Partial<Env> = {}): Env {
 async function addConn(id = CONN, email = OWNER, key = KEY): Promise<void> {
   const e = await encryptToken(REFRESH, id, key)
   db.sqlite.prepare(`INSERT INTO email_connections (id, owner_email, google_sub, status, token_ct, token_iv, key_id, scopes, consent_version, consented_at, created_at, updated_at)
-    VALUES (?, ?, '1234567890', 'active', ?, ?, ?, 'gmail.readonly', 1, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`)
+    VALUES (?, ?, '1234567890', 'active', ?, ?, ?, 'gmail.readonly', 2, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`)
     .run(id, email, e.token_ct, e.token_iv, e.key_id)
 }
 
@@ -988,6 +988,16 @@ const origEnv = (o: OrigKv, over: Partial<Env> = {}): Env => makeEnv({ RECEIPT_I
 const DAY_MS = 86_400_000
 
 describe('a run keeps the email original', () => {
+  it('keeps no copy for a connection on consent v1 (the receipt is still read and stored), and keeps one on v2', async () => {
+    db.exec(`UPDATE email_connections SET consent_version = 1 WHERE id = '${CONN}'`)
+    const o = origKv()
+    const out = await run(origEnv(o), makeNet({ messages: 1 }))
+    expect(out.errorCode).toBeNull()
+    expect(count('receipts')).toBe(1)
+    expect(lastRun()).toMatchObject({ extracted: 1, error_code: null })
+    expect(o.puts).toHaveLength(0)
+  })
+
   it('stores the cleaned text of each new receipt under mail/<connection>/<receipt>, expiring 183 days after created_at', async () => {
     const o = origKv()
     const out = await run(origEnv(o), makeNet({ messages: 1 }))

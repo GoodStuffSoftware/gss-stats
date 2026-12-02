@@ -35,7 +35,7 @@ const run = (over: Record<string, unknown> = {}) => ({
 })
 const connected = (conn: Record<string, unknown> = {}, runs: unknown[] = [run()]) => ({
   configured: true,
-  connection: { status: 'active', lastRunAt: '2026-11-23T15:23:00Z', lastOkAt: '2026-11-23T15:24:00Z', lastError: null, consentVersion: 1, googleEmail: 'pat@example.com', ...conn },
+  connection: { status: 'active', lastRunAt: '2026-11-23T15:23:00Z', lastOkAt: '2026-11-23T15:24:00Z', lastError: null, consentVersion: 2, googleEmail: 'pat@example.com', ...conn },
   lastRuns: runs,
   nextRunAt: '2026-11-23T16:23:00Z',
 })
@@ -74,12 +74,16 @@ describe('ReceiptsPage states', () => {
     const t = byId('receipts-consent').text()
     expect(t).toContain('Receipts you connect are also shown to the other Budget person.')
     expect(t).toContain('Read-only access to receipt emails; nothing is sent, deleted or changed.')
-    expect(t).toContain('never stores the email itself')
+    expect(t).not.toContain('never stores the email itself')
+    expect(t).toContain('cleaned copy of each receipt email')
+    expect(t).toContain('183 days')
+    expect(t).toContain('Only you can view it')
+    expect(t).toContain('deletes the email copies')
     expect(t).toContain('You can disconnect at any time')
     expect(t).toContain('Limited Use requirements')
   })
 
-  it('Connect needs the checkbox, posts consent 1 and goes to the returned url', async () => {
+  it('Connect needs the checkbox, posts consent 2 and goes to the returned url', async () => {
     await mountPage(notConnected)
     const assign = vi.fn()
     vi.stubGlobal('location', { ...window.location, href: window.location.href, assign })
@@ -90,8 +94,22 @@ describe('ReceiptsPage states', () => {
     await btn.trigger('click')
     await flushPromises()
     const call = fetchMock.mock.calls.find((c) => c[0] === '/api/budget/email/connect')!
-    expect(JSON.parse(call[1].body)).toEqual({ consent: 1 })
+    expect(JSON.parse(call[1].body)).toEqual({ consent: 2 })
     expect(assign).toHaveBeenCalledWith('https://accounts.google.com/consent')
+  })
+
+  it('a mailbox connected under the older wording sees the card once more, with Agree and reconnect; the status stays', async () => {
+    await mountPage(connected({ consentVersion: 1 }))
+    expect(byId('receipts-consent').exists()).toBe(true)
+    expect(byId('receipts-reconsent').exists()).toBe(true)
+    expect(byId('receipts-connect').text()).toBe('Agree and reconnect')
+    expect(byId('receipts-status').exists()).toBe(true)
+  })
+
+  it('a mailbox already on the current wording sees no card', async () => {
+    await mountPage(connected({ consentVersion: 2 }))
+    expect(byId('receipts-consent').exists()).toBe(false)
+    expect(byId('receipts-status').exists()).toBe(true)
   })
 
   it('a revoked connection shows the consent card again', async () => {

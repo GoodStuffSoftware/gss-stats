@@ -6,7 +6,7 @@
 import { checkSessionExpired, isAuthError, isNetworkError } from '../../session'
 
 /** The consent text version the connect call sends (the server refuses any other). */
-export const CONSENT_VERSION = 1
+export const CONSENT_VERSION = 2
 
 export interface ReceiptsConnection {
   status: string
