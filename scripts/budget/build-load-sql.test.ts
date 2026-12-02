@@ -2,9 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { insideGitWorkTree, parseArgs, run, type ReadDb } from './build-load-sql'
-import { RULES_SQL } from '../../src/lib/budget/historyRead'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { spawnSync } from 'node:child_process'
+import { insideGitWorkTree, parseArgs, run, wranglerRead, type ReadDb } from './build-load-sql'
+
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }))
+import { LITERAL_READ_MAX, RULES_SQL, historySqlLiteral, windowsArgLength } from '../../src/lib/budget/historyRead'
 import { CARD_ROWS, CHECKING_ROWS, SAVINGS_ROWS, SEED, row, withoutBankGuard } from '../../src/lib/budget/__fixtures__/synthetic'
 
 const MIGRATION = readFileSync('migrations/gss-budget/0001_init.sql', 'utf8')
@@ -42,6 +45,29 @@ describe('parseArgs', () => {
     expect(() => parseArgs(['--seed', 's', '--requests', 'r', '--out', 'o', '--context', 'prod'])).toThrow(/--context must be remote, local or none/)
     expect(() => parseArgs(['--seed', 's', '--requests', 'r', '--out', 'o', '--context', 'REMOTE'])).toThrow(/--context must be/)
     for (const c of ['remote', 'local', 'none']) expect(parseArgs(['--seed', 's', '--requests', 'r', '--out', 'o', '--context', c]).context).toBe(c)
+  })
+})
+
+describe('wranglerRead (spawnSync injected)', () => {
+  const spawn = vi.mocked(spawnSync)
+  const ok = (stdout: string, status = 0) => spawn.mockReturnValueOnce({ status, stdout, error: undefined } as never)
+  it('runs node on wrangler with no shell and no window, as one argv element for the SQL, and returns the rows', () => {
+    ok(JSON.stringify([{ success: true, results: [{ a: 1 }] }]))
+    expect(wranglerRead('local', 'SELECT 1')).toEqual([{ a: 1 }])
+    const [cmd, args, opts] = spawn.mock.calls.at(-1)! as unknown as [string, string[], Record<string, unknown>]
+    expect(cmd).toBe(process.execPath)
+    expect(args.slice(-5)).toEqual(['gss-budget', '--local', '--json', '--command', 'SELECT 1'])
+    expect(opts).toMatchObject({ shell: false, windowsHide: true })
+  })
+  it.each([
+    ['a non-zero exit', () => ok('[]', 1)],
+    ['output that is not JSON', () => ok('MADE UP not json')],
+    ['success: false', () => ok(JSON.stringify([{ success: false, results: [] }]))],
+    ['a result that is not a list', () => ok(JSON.stringify([{ success: true, results: 'x' }]))],
+    ['a spawn error', () => spawn.mockReturnValueOnce({ status: null, stdout: null, error: new Error('MADE UP boom') } as never)],
+  ])('fails closed on %s with the fixed message', (_w, arrange) => {
+    arrange()
+    expect(() => wranglerRead('remote', 'SELECT 1')).toThrow(/^context read failed$/)
   })
 })
 
@@ -221,6 +247,19 @@ describe('run with --context remote|local', () => {
     const lines: string[] = []
     const err = await run(baseArgs(newDir, out, 'remote'), (l) => lines.push(l), { readDb }).catch((e: Error) => e)
     expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toBe('context read failed')
+    expect(existsSync(out)).toBe(false)
+    expect(lines).toEqual([])
+  })
+
+  it('a history row missing an expected column fails closed: fixed message, no SQL file, nothing printed', async () => {
+    const out = join(ctxRoot, 'nocol.sql')
+    const lines: string[] = []
+    const readDb: ReadDb = (_t, sql) => {
+      const rows = histDb.prepare(sql).all() as Array<Record<string, unknown>>
+      return sql.includes('json_each') ? rows.map(({ n: _n, ...rest }) => rest) : rows // the history rows lose their count column
+    }
+    const err = await run(baseArgs(newDir, out, 'remote'), (l) => lines.push(l), { readDb }).catch((e: Error) => e)
     expect((err as Error).message).toBe('context read failed')
     expect(existsSync(out)).toBe(false)
     expect(lines).toEqual([])

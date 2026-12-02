@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { buildHistory, historyKeysFor, lookupHistory, unambiguous, type HistoryRow } from './history'
-import { HISTORY_SQL, LITERAL_READ_MAX, historyArgs, historyFromRows, historySqlLiteral } from './historyRead'
+import { HISTORY_SQL, LITERAL_READ_MAX, historyArgs, historyFromRows, historySqlLiteral, windowsArgLength } from './historyRead'
 import { classifyRow, type RowToClassify } from './classifyRow'
 import { planImport } from './import'
 import { merchantKey } from './merchant'
@@ -309,5 +309,19 @@ describe('historyRead: the shared read (rows to evidence, quoted literal, size c
     expect(historySqlLiteral(fits, []).length).toBeLessThanOrEqual(LITERAL_READ_MAX)
     const big = Array.from({ length: 600 }, (_, i) => `mk-test-${String(i).padStart(4, '0')}-${'a'.repeat(40)}`)
     expect(() => historySqlLiteral(big, [])).toThrow(RangeError)
+  })
+
+  it('the cap counts Windows quote escaping: a read whose raw text fits but whose escaped command line does not is refused', () => {
+    expect(windowsArgLength('a"b')).toBe(3 + 1 + 2)
+    expect(windowsArgLength('\\"')).toBe(2 + 2 + 2) // a backslash before a quote doubles, then the quote escapes
+    const keys = (n: number) => Array.from({ length: n }, (_, i) => `mk-${String(i).padStart(4, '0')}-${'a'.repeat(15)}`)
+    let n = 1
+    while (n < 2000) { try { historySqlLiteral(keys(n), []) } catch { break } n++ }
+    expect(n).toBeLessThan(2000)
+    const fit = historySqlLiteral(keys(n - 1), [])
+    const per = fit.length - historySqlLiteral(keys(n - 2), []).length
+    expect(fit.length + per).toBeLessThanOrEqual(LITERAL_READ_MAX) // by raw length alone one more key would still fit
+    expect(windowsArgLength(fit)).toBeLessThanOrEqual(LITERAL_READ_MAX)
+    expect(windowsArgLength(fit) - fit.length).toBeGreaterThan(per) // the escaping costs more than a key's worth
   })
 })

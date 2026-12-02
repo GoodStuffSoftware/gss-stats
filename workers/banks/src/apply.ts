@@ -170,11 +170,17 @@ export { rulesOf } // moved to historyRead.ts; re-exported for the re-categorize
  * shown name (idx_txn_mname, migration 0007) together (see SQL.history), and none at all when there is no text. A name-only hit
  * feeds the name tier; the lookup still lets the key tier decide first (history.ts lookupHistory).
  */
-export async function loadHistory(db: D1Database, texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): Promise<{ history: History; queries: number }> {
+/** D1's own count of the rows a query read (meta.rows_read); 0 when the driver does not report it. */
+export const readsOf = (r: { meta?: unknown }): number => {
+  const n = (r.meta as { rows_read?: unknown } | undefined)?.rows_read
+  return typeof n === 'number' && Number.isFinite(n) ? n : 0
+}
+
+export async function loadHistory(db: D1Database, texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): Promise<{ history: History; queries: number; rowsRead: number }> {
   const args = historyArgs(texts, rules)
-  if (args === null) return { history: emptyHistory(), queries: 0 }
+  if (args === null) return { history: emptyHistory(), queries: 0, rowsRead: 0 }
   const r = await db.prepare(SQL.history).bind(JSON.stringify(args.keys), JSON.stringify(args.names)).all<Row>()
-  return { history: historyFromRows(r.results ?? []), queries: 1 }
+  return { history: historyFromRows(r.results ?? []), queries: 1, rowsRead: readsOf(r) }
 }
 
 export async function loadState(db: D1Database, itemId: string, norm: Normalized, now: Date): Promise<State> {

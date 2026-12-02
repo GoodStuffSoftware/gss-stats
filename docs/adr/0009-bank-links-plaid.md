@@ -173,8 +173,8 @@ evidence rows, or when the evidence is a single manual pick: with 2 rows both mu
 but a 3-2 split is not, a lone rule row is not enough (a rule can be broad), and a lone manual pick is a deliberate choice. A
 wrong silent category costs more than one more row to review. Non-category kinds and hidden-merchant rows do not use history.
 Plaid's `merchant_name` is tried as a second wording (never stored). History applies to synced rows and to the hourly
-re-check pass; statement imports do not use it yet (`PlanContext.history` exists, but the import script does not fill it: a
-follow-up, which would add one bounded read to the load). A sync that inserts rows pays one indexed read by merchant key.
+re-check pass; statement imports use it too since 0.94.0 (the load tool's `--context` read fills `PlanContext.history`; see the
+0.94.0 amendment below). A sync that inserts rows pays one indexed read by merchant key.
 
 **Evidence rule.** Only rows a person or a rule categorized (`category_source` `manual` or `rule`) count, never `auto`;
 otherwise a history-made category would reinforce itself row after row.

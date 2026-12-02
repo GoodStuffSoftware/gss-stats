@@ -17,7 +17,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ImportRequest, ImportSeed, MerchantRule, PlanContext } from '../../src/lib/budget/types'
 import { emptyHistory } from '../../src/lib/budget/history'
-import { HISTORY_SQL, RULES_SQL, historyArgs, historyFromRows, historySqlLiteral, rulesOf } from '../../src/lib/budget/historyRead'
+import { RULES_SQL, historyArgs, historyFromRows, historySqlLiteral, rulesOf } from '../../src/lib/budget/historyRead'
 import { extendContext, planImportDetailed } from '../../src/lib/budget/import'
 import { ruleIdFor } from '../../src/lib/budget/rules'
 import { renderPlanSql } from '../../src/lib/budget/sqlFile'
@@ -46,6 +46,14 @@ export type ReadDb = (target: 'remote' | 'local', sql: string) => Promise<Array<
 export interface Deps { readDb: ReadDb }
 
 const FAILED = 'context read failed'
+
+/** The columns each context read must return. A row missing one (a changed wrangler output) fails the read closed instead of filing rows under "undefined". */
+const RULE_COLUMNS = ['id', 'merchant_key', 'confidence', 'review', 'source', 'active']
+const HISTORY_COLUMNS = ['merchant_key', 'merchant_name', 'category_id', 'category_source', 'by_key', 'n']
+function checked(rows: Array<Record<string, unknown>>, columns: readonly string[]): Array<Record<string, unknown>> {
+  if (!Array.isArray(rows) || rows.some((r) => r === null || typeof r !== 'object' || columns.some((c) => !(c in r)))) throw new Error(FAILED)
+  return rows
+}
 
 /** wrangler's own entry file, so it can run under this Node with no shell (no cmd.exe command-line limit, no window). */
 function wranglerBin(): string {
@@ -117,7 +125,7 @@ async function readContext(target: 'remote' | 'local', readDb: ReadDb, seeds: Im
   let reads = 0
   let dbRules: MerchantRule[]
   try {
-    dbRules = rulesOf(await readDb(target, RULES_SQL))
+    dbRules = rulesOf(checked(await readDb(target, RULES_SQL), RULE_COLUMNS))
     reads++
   } catch { throw new Error(FAILED) }
 
@@ -134,7 +142,7 @@ async function readContext(target: 'remote' | 'local', readDb: ReadDb, seeds: Im
     let sql: string
     try { sql = historySqlLiteral(args.keys, args.names) } catch { throw new Error('too many merchants for one context read: split the requests folder') }
     try {
-      history = historyFromRows(await readDb(target, sql))
+      history = historyFromRows(checked(await readDb(target, sql), HISTORY_COLUMNS))
       reads++
     } catch { throw new Error(FAILED) }
   }

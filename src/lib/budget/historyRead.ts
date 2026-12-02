@@ -58,10 +58,25 @@ export function historyArgs(texts: Iterable<string | null | undefined>, rules: r
 }
 
 /**
- * Longest literal read the tool sends: wrangler's argv must fit one CreateProcess command line (about 32,000 characters on Windows),
- * and D1 takes at most 100 KB per statement.
+ * Longest literal read the tool sends, measured AFTER Windows command-line quoting (windowsArgLength): wrangler's argv must fit one
+ * CreateProcess command line (32,767 characters), and the other arguments plus the node and wrangler paths need room, so the cap is
+ * 28,000 escaped characters. D1 itself takes at most 100 KB per statement.
  */
 export const LITERAL_READ_MAX = 28_000
+
+/** The length of `arg` once Node quotes it for CreateProcess: every `"` becomes `\"`, and backslashes just before a quote double. */
+export function windowsArgLength(arg: string): number {
+  let extra = 0
+  let run = 0
+  for (const ch of arg) {
+    if (ch === '\\') run++
+    else {
+      if (ch === '"') extra += run + 1
+      run = 0
+    }
+  }
+  return arg.length + extra + 2 + run // +2 for the wrapping quotes; trailing backslashes double before the closing quote
+}
 
 /**
  * HISTORY_SQL with ?1 and ?2 replaced by the two arrays as quoted JSON text (for a read that cannot bind, `wrangler d1 execute
@@ -71,6 +86,6 @@ export function historySqlLiteral(keys: readonly string[], names: readonly strin
   const k = sqlStr(JSON.stringify(keys))
   const n = sqlStr(JSON.stringify(names))
   const sql = HISTORY_SQL.replace(/\?([12])/g, (_m, d: string) => (d === '1' ? k : n))
-  if (sql.length > LITERAL_READ_MAX) throw new RangeError('history read too large for one literal query')
+  if (windowsArgLength(sql) > LITERAL_READ_MAX) throw new RangeError('history read too large for one literal query')
   return sql
 }

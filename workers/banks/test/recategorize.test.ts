@@ -461,7 +461,8 @@ describe('statement rows', () => {
     const matchedHist = matchedRow(ZEBRA)
     const matchedPfc = matchedRow('WOMBAT DEPOT')
     setPfc(matchedPfc)
-    const manual = stmtRow(ZEBRA, { category_id: 'shopping', category_source: 'manual', needs_review: 0, review_reason: null }) // same category as the evidence: keeps it unambiguous
+    // A manual row that IS a candidate (no category, in review for low confidence), so only the category_source guard keeps it out: delete that guard and this fails.
+    const manual = stmtRow(ZEBRA, { category_id: null, category_source: 'manual', needs_review: 1, review_reason: 'low_confidence' })
     const edited = stmtRow(ZEBRA)
     run(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, edited_at, edited_by) VALUES (?, NULL, 'dining', ?, 'user-b@example.com')`, edited, OLD)
     const noted = stmtRow(ZEBRA, { note: 'split with a friend' })
@@ -627,6 +628,17 @@ describe('statement rows', () => {
     const line = lines.find((l) => l.includes('"recategorize"'))!
     expect(JSON.parse(line)).toMatchObject({ event: 'recategorize', candidates: 3, statements: 2, planned: 2, written: 2 })
     expect(line).not.toMatch(/ZEBRA|QUOKKA/i)
+  })
+
+  it('the log line carries the measured rows_read, counts only', async () => {
+    const lines: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' ')))
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    stmtRow(ZEBRA)
+    await recS()
+    const parsed = JSON.parse(lines.find((l) => l.includes('"recategorize"'))!)
+    expect(Number.isInteger(parsed.rows_read)).toBe(true)
+    expect(parsed.rows_read).toBeGreaterThan(3)
   })
 
   it('costs the same query shape as a synced pass: candidate read, accounts, rules, one history read, one batch', async () => {

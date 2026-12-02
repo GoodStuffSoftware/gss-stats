@@ -37,7 +37,7 @@ import type { Account, MerchantRule } from '../../../src/lib/budget/types'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import { classifyRow } from '../../../src/lib/budget/classifyRow'
 import { pfcCategoryName, resolvePfcCategory } from '../../../src/lib/budget/plaidCategory'
-import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, rulesOf, type QueryBudget } from './apply'
+import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, readsOf, rulesOf, type QueryBudget } from './apply'
 import { log } from './log'
 
 /** The one Worker environment whose statement rows the pass may write (a sandbox Worker on the shared database never does). */
@@ -96,21 +96,27 @@ const str = (v: unknown): string => String(v)
 /** Re-categorize this Worker's candidate rows (and, with opts.statements in the production environment, statement rows). Returns the number of rows written. */
 export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }, opts: { statements?: boolean } = {}): Promise<number> {
   const stmt = opts.statements === true && environment === RECAT_STMT_ENV
-  const cand = (await db.prepare(CANDIDATES).bind(environment, stmt ? 1 : 0).all<Row>()).results ?? []
+  const cand0 = await db.prepare(CANDIDATES).bind(environment, stmt ? 1 : 0).all<Row>()
+  const cand = cand0.results ?? []
   budget.used += 1
+  let rowsRead = readsOf(cand0)
   if (cand.length === 0) return 0
   const [ac, ru] = await Promise.all([db.prepare(SQL.accounts).all<Row>(), db.prepare(SQL.rules).all<Row>()])
+  rowsRead += readsOf(ac) + readsOf(ru)
   const accounts: Account[] = accountsOf(ac.results ?? [])
   const rules: MerchantRule[] = rulesOf(ru.results ?? [])
   const h = await loadHistory(db, cand.map((r) => str(r.description)), rules)
   budget.used += 2 + h.queries
+  rowsRead += h.rowsRead
   // Plaid's category as stored on each candidate's mapping (the same join, no extra read): the hint after rules and history. The
   // categories it resolves against are read once, and only when some SYNCED candidate has a category the classifier may use. A statement
   // row never uses Plaid's category (even a 'matched' one's stored pfc_*), so it neither asks for nor receives the hint.
   const synced = (r: Row): boolean => r.bank_role === 'inserted'
   let categories: Array<{ id: string; label: string }> = []
   if (cand.some((r) => synced(r) && pfcCategoryName(pfcOf(r)) !== null)) {
-    categories = ((await db.prepare(SQL.categories).all<Row>()).results ?? []).map((x) => ({ id: str(x.id), label: str(x.label) }))
+    const cr = await db.prepare(SQL.categories).all<Row>()
+    rowsRead += readsOf(cr)
+    categories = (cr.results ?? []).map((x) => ({ id: str(x.id), label: str(x.label) }))
     budget.used += 1
   }
   const byId = new Map(accounts.map((a) => [a.id, a]))
@@ -141,8 +147,9 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
   for (let i = 0; i < stmts.length; i += RECAT_BATCH) {
     const res = await db.batch(stmts.slice(i, i + RECAT_BATCH))
     budget.used += 1
-    for (const x of res) written += x.meta?.changes ?? 0
+    for (const x of res) { written += x.meta?.changes ?? 0; rowsRead += readsOf(x) }
   }
-  log('recategorize', { candidates: cand.length, statements: cand.filter((r) => !synced(r)).length, planned: stmts.length, written })
+  // Counts only. rows_read: the D1 rows this pass read (meta.rows_read summed over its queries).
+  log('recategorize', { candidates: cand.length, statements: cand.filter((r) => !synced(r)).length, planned: stmts.length, written, rows_read: rowsRead })
   return written
 }
