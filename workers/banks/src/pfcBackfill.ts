@@ -16,7 +16,7 @@
 // Cost per tick (the numbers are constants below and pinned by tests):
 //   every Item done: ONE read (the pick), nothing else, no Plaid call.
 //   an Item to do:   pick (1) + the Item's rows without a category (1) + pages (<= PFC_MAX_PAGES, 500 each, Plaid 30 req/min per
-//                    Item) + write batches (<= PFC_MAX_WRITES / PFC_BATCH, the done marker rides in the last one) + 1 token reseal.
+//                    Item) + write batches (<= ceil((PFC_MAX_WRITES + 1) / PFC_BATCH): the fills plus the one done or stamp statement) + 1 token reseal.
 // At most ONE Item is backfilled per tick; the next candidates (PFC_PICK_LIMIT) are only tried when an earlier one failed, so one
 // stuck Item cannot starve the others (a failed Item is in its backoff, so the next tick picks the others first). Plaid is reached only through the injected client; tests stub fetch.
 import { parsePfc, type Pfc } from '../../../src/lib/budget/plaidCategory'
@@ -46,7 +46,7 @@ export const PFC_RETRY_MS = 6 * 3_600_000
 /** Rows one Item's attempts read in a day, worst case (every attempt fails after the rows read): attempts/day x (2N + 20). */
 export const pfcDailyRowsRead = (n: number): number => Math.ceil(86_400_000 / PFC_RETRY_MS) * (2 * n + 20)
 /** Worst case for one tick: pick + rows read + pages + write batches + token reseal. Checked against the tick's budget before an Item starts. */
-export const PFC_MAX_QUERIES = 1 + 1 + PFC_MAX_PAGES + PFC_MAX_WRITES / PFC_BATCH + 1
+export const PFC_MAX_QUERIES = 1 + 1 + PFC_MAX_PAGES + Math.ceil((PFC_MAX_WRITES + 1) / PFC_BATCH) + 1
 
 /** Items to backfill: this environment, working token, not yet done, not in backoff. ?1 = environment, ?2 = now minus PFC_RETRY_MS (ISO). The row is the token row openAndRefreshToken takes. One read. */
 export const PICK_SQL = `SELECT id, owner_email, environment, status, token_ct, token_iv, key_id FROM bank_items

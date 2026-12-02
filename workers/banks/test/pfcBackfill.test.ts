@@ -454,7 +454,7 @@ describe('D1 and subrequest budgets', () => {
   })
 
   it('the worst case is a constant that fits the tick with room: PFC_MAX_QUERIES with the pass and the other halves stays under 1,000', () => {
-    expect(PFC_MAX_QUERIES).toBe(1 + 1 + PFC_MAX_PAGES + PFC_MAX_WRITES / PFC_BATCH + 1)
+    expect(PFC_MAX_QUERIES).toBe(1 + 1 + PFC_MAX_PAGES + Math.ceil((PFC_MAX_WRITES + 1) / PFC_BATCH) + 1) // 2,000 fills + the done statement = 2,001 = 21 batches
     expect(600 + PFC_MAX_QUERIES + RECAT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThan(1000)
     expect(PFC_MAX_PAGES).toBeLessThanOrEqual(30) // Plaid: 30 /transactions/get per minute per Item
   })

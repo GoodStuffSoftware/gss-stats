@@ -3,8 +3,9 @@
 -- one for the re-categorize pass (find the rows still waiting for a category without reading the whole table).
 --
 -- APPLY RULE: the release writer of 0.93.0 applies it at landing, delegated by the Budget lead on 2026-12-02 (README, Migrations
--- delegation), after a Time Travel bookmark (npx wrangler d1 time-travel info gss-budget), one `migrations list` read and one
--- `SELECT COUNT(*) FROM transactions` read, and BEFORE the merge that deploys the Worker; never CI, and while nobody edits Budget.
+-- delegation), after a Time Travel bookmark (npx wrangler d1 time-travel info gss-budget), one `migrations list` read (it must
+-- list only 0007_bank_txn_category.sql as pending; if anything else is pending, stop: `migrations apply` applies every pending
+-- file) and one `SELECT COUNT(*) FROM transactions` read, and BEFORE the merge that deploys the Worker; never CI, and while nobody edits Budget.
 -- gss-budget is shared by Preview and Production, so applying this for the preview touches production's file.
 --
 -- Additive only: six new nullable columns (four on bank_txns, two on bank_items) and two indexes. No table is rebuilt, no
@@ -46,6 +47,8 @@ CREATE INDEX IF NOT EXISTS idx_txn_recat ON transactions (posted_date)
 --
 -- ROLLBACK (not a second .sql file: wrangler applies every .sql in this directory). Additive, so code from before 0007 runs
 -- unchanged against either state; roll back only after the code that names these objects is reverted (it would answer 500).
+-- Cost: SQLite DROP COLUMN rewrites the table to purge the column, so the block costs about 4 x bank_txns + 2 x bank_items rows
+-- written (about 11k at today's size, of the 100,000/day limit); check the day's writes first.
 -- Run as ONE batch, in this order (the last statement un-records the migration):
 --   DROP INDEX idx_txn_recat;
 --   DROP INDEX idx_txn_mname;

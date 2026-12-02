@@ -25,10 +25,10 @@ export const MAX_RESTARTS = 3
  * liabilities tick (at most 3 Items, about 35 each with a few dozen accounts), and, after a sync that inserted rows or at the top
  * of the hour, the re-categorize pass (RECAT_MAX_QUERIES = 10, recategorize.ts): OTHER_TICK_QUERIES reserves 150 for all three
  * (the reconnect check and liabilities about 120, the pass 10, the rest slack). The one-time Plaid category backfill (pfcBackfill.ts)
- * runs in the same invocation, between the sync half and the pass, with its own worst case PFC_MAX_QUERIES = 48 per Item (up to
- * 3 Items when earlier ones fail, so 142): it starts an Item only while used + 48 <= 1000 - OTHER_TICK_QUERIES = 850, so it never
- * eats the reserve. Worst case 600 (sync) + 250 (backfill, to the 850 gate) + 150 = 1,000 at the very most; typically 600 + 48 +
- * 150 = 798 and once every Item is backfilled 600 + 1 + 150. A longer first sync resumes at the cursor on the next tick.
+ * runs in the same invocation, between the sync half and the pass, with its own worst case PFC_MAX_QUERIES = 49 per Item (up to
+ * 3 Items when earlier ones fail, so 147): it starts an Item only while used + 49 <= 1000 - OTHER_TICK_QUERIES = 850, so it never
+ * eats the reserve. Worst case 600 (sync) + 250 (backfill, to the 850 gate) + 150 = 1,000 at the very most; typically 600 + 49 +
+ * 150 = 799 and once every Item is backfilled 600 + 1 + 150. A longer first sync resumes at the cursor on the next tick.
  * On Workers Free (50 queries) all of these numbers would have to drop first.
  */
 export const CHUNK_PAGES = 6
