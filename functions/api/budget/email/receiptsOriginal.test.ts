@@ -130,8 +130,9 @@ describe('GET /email/receipts/<id>/original', () => {
 
   it('a bad id, a missing receipt and a receipt the caller may not see are the same 404 {code: not_found}; the Worker is not asked', async () => {
     const hidden = mail(1, CONN_A, 'suggested')
+    const appliedMail = mail(2, CONN_A, 'applied') // owner-only by default: the other person gets the same 404
     const bodies = new Set<string>()
-    for (const [id, who] of [['nope', A], [rid(1).toUpperCase(), A], ['r123', A], [rid(99), A], [hidden, B], [hidden, STRANGER]] as const) {
+    for (const [id, who] of [['nope', A], [rid(1).toUpperCase(), A], ['r123', A], [rid(99), A], [hidden, B], [hidden, STRANGER], [appliedMail, B]] as const) {
       const res = await get(id, who, { RECEIPTS_SHARE: 'fields' })
       expect(res.status, `${id} ${who}`).toBe(404)
       bodies.add(JSON.stringify(await res.json()) + [...res.headers.entries()].sort().join())
