@@ -172,3 +172,21 @@ describe('query plans', () => {
     expect(p).toMatch(/idx_bank_bal_day/)
   })
 })
+
+describe('minimum payment', () => {
+  it('bank min due, then the bank next monthly payment, then a monthly loan-terms payment; else null', async () => {
+    debt('d-min'); debt('d-next'); debt('d-terms', { kind: 'loan' }); debt('d-weekly', { kind: 'loan' }); debt('d-none')
+    const at = '2026-12-01T00:00:00.000Z'
+    const link = (n: number, accountId: string, col: string, cents: number) => {
+      const acct = `b${n.toString(16).padStart(16, '0')}`
+      seedBankAccount(db, { id: acct, itemId: 'i000000000000a001', accountId, type: 'credit', subtype: null, sync: 'on', syncFrom: '2026-12-01' })
+      db.exec(`INSERT INTO bank_liabilities (bank_account_id, kind, fetched_at, ${col}) VALUES ('${acct}', 'credit', '${at}', ${cents})`)
+    }
+    link(1, 'd-min', 'min_due_cents', 3500)
+    link(2, 'd-next', 'next_monthly_payment_cents', 16_000)
+    db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('d-terms', 25000, 'monthly', '${at}', 'x@example.com')`)
+    db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('d-weekly', 9000, 'biweekly', '${at}', 'x@example.com')`)
+    const by = Object.fromEntries((await load()).debts.map((d) => [d.accountId, [d.minPaymentCents, d.minPaymentSource]]))
+    expect(by).toEqual({ 'd-min': [3500, 'bank'], 'd-next': [16_000, 'bank'], 'd-terms': [25_000, 'terms'], 'd-weekly': [null, null], 'd-none': [null, null] })
+  })
+})

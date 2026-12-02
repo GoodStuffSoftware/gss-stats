@@ -183,3 +183,45 @@ describe('guards', () => {
     expect(() => runWhatIf(base({ years: 31 }))).toThrow()
   })
 })
+
+describe('two debts, both payments empty, in the order given (the sentence 4 check)', () => {
+  // Auto loan $12,000 at 6.49% and card $6,000 at 23.99%, both "balance stays the same", Y = 5.
+  // Asset $12,000, W = $10,000, 22% + 5% + 10%, N = $6,300; return 7%, tax later 15%. Auto loan first (Balance order).
+  // An empty payment is the first month's interest, FIXED for the run: auto 12,000 x 0.0649 / 12 = $64.90, card 6,000 x 0.2399 / 12 = $119.95.
+  // Sentence 1: the auto loan stays at $12,000, so 64.90 x 60 = $3,894.00; the card 119.95 x 60 = $7,197.00; together $11,091.00.
+  // Sentence 4: N pays the auto loan to $5,700, but the $64.90 payment stays. With r = 0.0649/12 the balance after n months is
+  //   12,000 - 6,300 x (1 + r)^n, so after 60 months (1 + r)^60 = 1.382131 and it is 12,000 - 8,707.42 = $3,292.58.
+  //   Auto interest = payments - principal repaid = 3,894.00 - (5,700 - 3,292.58) = $1,486.58. The card is untouched: $7,197.00.
+  //   Total $8,683.58. A hand count that holds the auto balance at $5,700 (9,046.65) misses that the fixed $64.90 payment
+  //   exceeds the interest on the smaller balance, so the balance falls. Card first (3,796.65 by the same shortcut) is likewise lower in the code,
+  //   because the card clears and the auto loan, at $11,700, also pays down a little: its interest is under $3,894.00 - $97.35.
+  // Years table at year 5, with 1.07^5 = 1.402552 and (1 - 0.15) x 1.402552 = 1.192169:
+  //   Keep both: 12,000 x 1.192169 - 18,000 = 14,306.03 - 18,000 = -$3,693.97
+  //   Use the asset: 2,000 x 1.192169 - (3,292.58 + 6,000) = 2,384.34 - 9,292.58 = -$6,908.24
+  const auto = card({ label: 'Auto loan', balanceCents: 1_200_000, aprBp: 649, paymentCents: null })
+  const cc = card({ label: 'Card', balanceCents: 600_000, aprBp: 2399, paymentCents: null })
+  const mk = (debts: DebtInput[]) => base({ assetBalanceCents: 1_200_000, withdrawCents: 1_000_000, federalPct: 22, statePct: 5, penaltyPct: 10, returnPct: 7, taxLaterPct: 15, years: 5, debts })
+  it('sentence 1: the auto loan costs $3,894.00 over 5 years, the card $7,197.00', () => {
+    const r = runWhatIf(mk([auto, cc]))
+    expect(r.keepInterestCents).toEqual([389_400, 719_700])
+    expect(r.keepInterestTotalCents).toBe(1_109_100)
+  })
+  it('sentence 4: $6,300 in hand, auto loan paid first, leaves $8,683.58 in interest', () => {
+    const r = runWhatIf(mk([auto, cc]))
+    expect(r.breakdown.inHandCents).toBe(630_000)
+    expect(r.useInterestCents[1]).toBe(719_700)
+    expect(Math.abs(r.useInterestCents[0] - 148_658)).toBeLessThanOrEqual(1)
+    expect(Math.abs(r.useInterestTotalCents - 868_358)).toBeLessThanOrEqual(1)
+  })
+  it('years table at year 5: Keep both -$3,693.97, Use the asset -$6,908.24', () => {
+    const row = runWhatIf(mk([auto, cc])).table.find((t) => t.year === 5)!
+    expect(Math.abs(row.keepCents - -369_397)).toBeLessThanOrEqual(1)
+    expect(Math.abs(row.useCents - -690_824)).toBeLessThanOrEqual(1)
+  })
+  it('the order is the payoff order: the card first clears the card, and the auto loan costs under $3,796.65', () => {
+    const r = runWhatIf(mk([cc, auto]))
+    expect(r.useInterestCents[0]).toBe(0)
+    expect(r.useInterestCents[1]).toBeLessThan(379_665)
+    expect(r.useInterestTotalCents).toBeLessThan(379_665 + 1)
+  })
+})

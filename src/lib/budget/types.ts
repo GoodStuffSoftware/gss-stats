@@ -203,6 +203,8 @@ export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label:
   counted: boolean; canEdit: boolean; overridden: boolean }
 export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number
   byType: Array<{ type: AssetType; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
-  assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null }>; firstDay: string | null }
+  assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null
+    /** The monthly minimum payment, when known: the bank's, else a monthly loan-terms payment. */
+    minPaymentCents?: number | null; minPaymentSource?: 'bank' | 'terms' | null }>; firstDay: string | null }
 export interface AssetTrendResponse { from: string; to: string; firstDay: string | null
   points: Array<{ day: string; assetsCents: number; debtsCents: number; netWorthCents: number; byType: Record<AssetType, number> }> }

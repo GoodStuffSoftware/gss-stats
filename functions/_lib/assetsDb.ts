@@ -82,7 +82,7 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
     db.prepare(LINKED_SQL).bind(email.trim().toLowerCase()),
     db.prepare(MANUAL_LATEST_SQL),
     db.prepare(FIRST_DAY_SQL),
-    ...debtsStatements(db, person),
+    ...debtsStatements(db, person, true),
   ])
   const [linked, manual, first, ...debtResults] = results
   const rows: AssetRow[] = []

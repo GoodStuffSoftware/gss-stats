@@ -869,11 +869,35 @@ export async function assertPerson(db: D1Database, person: string): Promise<void
 /** The debt account ids in a person's scope (?1 = 'all' or a person id): their own debts plus shared ones. */
 export const DEBT_SCOPE_SQL = `SELECT id FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL)`
 
+/**
+ * The columns the accounts read adds to each debt (assets plan 9.2): the bank snapshot's minimum payment (the single `on` bank
+ * account through the partial idx_bank_acct_on, then the snapshot by primary key) and the loan terms' payment (primary key).
+ * One statement, two joins: no extra read. A debt with neither gets nulls.
+ */
+const DEBT_PAY_COLUMNS = 'l.min_due_cents AS bank_min_due_cents, l.next_monthly_payment_cents AS bank_next_payment_cents, t.payment_cents AS terms_payment_cents, t.payment_every AS terms_payment_every'
+const DEBT_PAY_JOINS = `LEFT JOIN bank_accounts ba ON ba.account_id = a.id AND ba.sync = 'on'
+       LEFT JOIN bank_liabilities l ON l.bank_account_id = ba.id
+       LEFT JOIN debt_terms t ON t.account_id = a.id`
+const DEBT_ACCOUNT_COLUMNS = ACCOUNT_COLUMNS.split(', ').map((c) => `a.${c}`).join(', ')
+
+/** A debt's minimum monthly payment and where it came from: the bank's min due, then its next monthly payment, then a monthly loan-terms payment. */
+export function mapMinPayment(r: Row): { minPaymentCents: number | null; minPaymentSource: 'bank' | 'terms' | null } {
+  const bank = numOrNull(r.bank_min_due_cents) ?? numOrNull(r.bank_next_payment_cents)
+  if (bank !== null) return { minPaymentCents: bank, minPaymentSource: 'bank' }
+  const terms = numOrNull(r.terms_payment_cents)
+  if (terms !== null && strOrNull(r.terms_payment_every) === 'monthly') return { minPaymentCents: terms, minPaymentSource: 'terms' }
+  return { minPaymentCents: null, minPaymentSource: null }
+}
+
 /** The four reads behind the debts list (accounts, latest statements, latest typed balances, cosigned ids), for one `db.batch`. */
-export function debtsStatements(db: D1Database, person: string): D1PreparedStatement[] {
+export function debtsStatements(db: D1Database, person: string, withMinPayment = false): D1PreparedStatement[] {
   const scope = DEBT_SCOPE_SQL
   return [
-    db.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL) ORDER BY sort, id`).bind(person),
+    // The Assets summary asks for the minimum payment (two joins on this one statement); every other caller reads the plain list.
+    withMinPayment
+      ? db.prepare(`SELECT ${DEBT_ACCOUNT_COLUMNS}, ${DEBT_PAY_COLUMNS} FROM accounts a ${DEBT_PAY_JOINS}
+       WHERE a.is_debt = 1 AND a.archived = 0 AND (?1 = 'all' OR a.person_id = ?1 OR a.person_id IS NULL) ORDER BY a.sort, a.id`).bind(person)
+      : db.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL) ORDER BY sort, id`).bind(person),
     db.prepare(
       `SELECT s.account_id, s.period_end, s.closing_balance_cents, s.apr_bp, s.credit_limit_cents FROM statements s
        WHERE s.account_id IN (${scope}) AND s.closing_balance_cents IS NOT NULL
@@ -888,7 +912,7 @@ export function debtsStatements(db: D1Database, person: string): D1PreparedState
 }
 
 /** The debt rows from `debtsStatements`' four results (in that order), each with which candidate gave its rate. */
-export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<DebtSlice & { aprSource: AprSource | null }> {
+export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<DebtSlice & { aprSource: AprSource | null; minPaymentCents: number | null; minPaymentSource: 'bank' | 'terms' | null }> {
   const [accounts, statements, manual, cosigned] = results
   const cosignedIds = new Set(cosigned.results.map((r) => str(r.account_id)))
   const stmtBy = new Map(statements.results.map((r) => [str(r.account_id), r]))
@@ -912,6 +936,7 @@ export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<Debt
       creditLimitCents: numOrNull(s?.credit_limit_cents) ?? a.creditLimitCents,
       cosigned: cosignedIds.has(a.id),
       aprSource: apr.source,
+      ...mapMinPayment(row),
     }
   })
 }
@@ -920,7 +945,7 @@ export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<Debt
 export async function loadDebts(db: D1Database, person: string): Promise<DebtSlice[]> {
   await assertPerson(db, person)
   const results = await db.batch<DebtRow>(debtsStatements(db, person))
-  return mapDebts(results).map(({ aprSource: _aprSource, ...d }) => d)
+  return mapDebts(results).map(({ aprSource: _aprSource, minPaymentCents: _m, minPaymentSource: _s, ...d }) => d)
 }
 
 // ---------- loan reads (migrations/gss-budget/0002_loans.sql) -------------------------------------

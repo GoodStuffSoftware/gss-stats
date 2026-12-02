@@ -7,7 +7,8 @@
 //
 // Props: `assets` (the response's asset rows), `debts` (the debt rows in the table's current order: they are paid in that
 // order), `assetKey` (the picked asset, "kind:id", or null), `dark`. Emits `update:assetKey` when the panel's own picker changes.
-// The summary response carries no minimum payment, so each ticked debt's payment is typed; empty = "the balance stays the same".
+// Ticking a debt prefills its payment from the summary's minimum (the bank's, else a monthly loan-terms payment); it stays
+// editable, and empty = "the balance stays the same".
 import { computed, ref, watch } from 'vue'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { formatApr } from '../../lib/budget/pieModel'
@@ -36,16 +37,24 @@ const canTick = (d: DebtRow) => d.aprBp !== null && d.balanceCents !== null && d
 const withdrawText = ref('')
 const federalText = ref('')
 const stateText = ref('')
-const penaltyText = ref('10')
+const penaltyText = ref('0')
+const penaltyTyped = ref(false)
 const returnText = ref('')
 const taxLaterText = ref('')
 const yearsText = ref('5')
 const ticked = ref<string[]>([])
 const payText = ref<Record<string, string>>({})
+/** Each prefilled payment's text, kept so the "from bank" note shows only while the box still holds it. */
+const payPrefill = ref<Record<string, string>>({})
 
-// A different asset starts a fresh amount, and a non-retirement asset has no tax later by default.
+/** An early-withdrawal penalty applies by default only to a retirement tax type (assets.ts assetDefaults). */
+const DEFAULT_PENALTY = '10'
+const isRetirement = (a: AssetRow | null) => a !== null && a.taxType === 'retirement'
+
+// A different asset starts a fresh amount, re-defaults the penalty (unless it was typed into), and a non-retirement asset has no tax later by default.
 watch(() => props.assetKey, () => {
   withdrawText.value = ''
+  if (!penaltyTyped.value) penaltyText.value = isRetirement(asset.value) ? DEFAULT_PENALTY : '0'
   taxLaterText.value = asset.value && asset.value.assetType !== 'retirement' ? '0' : ''
 }, { immediate: true })
 // A reload can drop a debt: untick what is gone or no longer has a rate.
@@ -54,8 +63,17 @@ watch(() => props.debts, (rows) => { ticked.value = ticked.value.filter((id) => 
 const tickedDebts = computed(() => props.debts.filter((d) => ticked.value.includes(d.accountId) && canTick(d)))
 function toggle(d: DebtRow) {
   if (!canTick(d)) return
-  ticked.value = ticked.value.includes(d.accountId) ? ticked.value.filter((x) => x !== d.accountId) : [...ticked.value, d.accountId]
+  if (ticked.value.includes(d.accountId)) { ticked.value = ticked.value.filter((x) => x !== d.accountId); return }
+  ticked.value = [...ticked.value, d.accountId]
+  const min = d.minPaymentCents
+  if (min != null && min > 0 && (payText.value[d.accountId] ?? '').trim() === '') {
+    const text = (min / 100).toFixed(2)
+    payText.value[d.accountId] = text
+    payPrefill.value[d.accountId] = text
+  }
 }
+const prefillNote = (d: DebtRow) => (payPrefill.value[d.accountId] !== undefined && (payText.value[d.accountId] ?? '').trim() === payPrefill.value[d.accountId]
+  ? (d.minPaymentSource === 'terms' ? 'from loan terms' : 'from bank') : null)
 
 /** Typed percent -> number; '' -> null (waiting); junk -> NaN. */
 const NUM = /^-?\d+(\.\d+)?$/
@@ -187,6 +205,7 @@ defineExpose({ root })
             <span>Payment per month</span>
             <input v-model="payText[d.accountId]" type="text" inputmode="decimal" autocomplete="off" placeholder="Empty: balance stays the same" :data-testid="`compare-pay-${d.accountId}`" />
           </label>
+          <span v-if="ticked.includes(d.accountId) && canTick(d) && prefillNote(d)" class="cp-note" :data-testid="`compare-pay-source-${d.accountId}`">{{ prefillNote(d) }}</span>
           <span v-if="ticked.includes(d.accountId) && canTick(d) && payment(d) === null" class="cp-note" :data-testid="`compare-pay-empty-${d.accountId}`">Payment left empty: the balance stays the same (interest only).</span>
         </div>
       </fieldset>
@@ -206,7 +225,7 @@ defineExpose({ root })
         </label>
         <label class="cp-field">
           <span>Penalty %</span>
-          <input v-model="penaltyText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-penalty" />
+          <input v-model="penaltyText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-penalty" @input="penaltyTyped = true" />
         </label>
         <label class="cp-field">
           <span>Expected yearly return %</span>
@@ -221,7 +240,7 @@ defineExpose({ root })
           <input v-model="yearsText" type="text" inputmode="numeric" autocomplete="off" data-testid="compare-years" />
         </label>
       </div>
-      <p class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist, and a plan may hold back 20%. Federal and state rates are yours to type.</p>
+      <p v-if="isRetirement(asset)" class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist, and a plan may hold back 20%. Federal and state rates are yours to type.</p>
       <p v-if="withdrawTyped === null && !withdrawBad && defaultWithdraw !== null" class="cp-note" data-testid="compare-withdraw-default">
         Amount to withdraw, if left empty: {{ formatCents(defaultWithdraw) }}, enough that what is in hand covers the ticked debts, up to the balance.
       </p>
