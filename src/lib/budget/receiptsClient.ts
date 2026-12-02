@@ -132,7 +132,7 @@ export interface ReceiptLink {
   cardLast4: string | null
   items: ReceiptLinkItem[]
   gmailMsgId?: string
-  source?: ReceiptSource
+  source: ReceiptSource
   hasImage?: boolean
   /** Present only when this viewer may see the photo; "View photo" shows only then. */
   imageUrl?: string

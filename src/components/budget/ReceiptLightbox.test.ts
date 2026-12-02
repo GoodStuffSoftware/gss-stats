@@ -31,7 +31,7 @@ function reply(body: unknown, status = 200) {
   fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }))
 }
 function link(over: Partial<ReceiptLink> = {}): ReceiptLink {
-  return { merchant: 'Corner Shop', date: '2024-10-05', totalCents: 1234, taxCents: null, currency: 'USD', orderRef: null, cardLast4: null, items: [], ...over }
+  return { merchant: 'Corner Shop', date: '2024-10-05', totalCents: 1234, taxCents: null, currency: 'USD', orderRef: null, cardLast4: null, items: [], source: 'email', ...over }
 }
 const view = (id: string, over: Partial<ReceiptLink> = {}): ReceiptView => ({ txnId: id, label: `Shop ${id}`, link: link(over) })
 const emailView = (over: Partial<ReceiptLink> = {}) => view('t1', { source: 'email', originalUrl: ORIG, gmailMsgId: GMAIL_ID, ...over })
@@ -45,6 +45,18 @@ const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTM
 const text = (id: string) => q(id)?.textContent?.replace(/\s+/g, ' ').trim()
 
 describe('ReceiptLightbox: email with an original', () => {
+  it('shows the email frame for a link shaped exactly like the links route output for an owner email receipt', async () => {
+    reply({ kind: 'html', body: '<p>Thanks for your order</p>' })
+    const routeShaped: ReceiptLink = {
+      merchant: 'Corner Shop', date: '2024-10-05', totalCents: 1234, taxCents: 100, currency: 'USD', orderRef: '111-222', cardLast4: '4242',
+      items: [{ description: 'first item', quantity: 2, amountCents: 934, categoryId: null, category: null }],
+      source: 'email', gmailMsgId: GMAIL_ID, originalUrl: ORIG,
+    }
+    await open([{ txnId: 't1', label: 'Shop t1', link: routeShaped }])
+    expect(fetchMock.mock.calls[0][0]).toBe(ORIG)
+    expect(q('receipt-email-frame')).not.toBeNull()
+  })
+
   it('shows the original in a sandboxed frame: empty sandbox, the exact CSP in srcdoc, no referrer', async () => {
     reply({ kind: 'html', body: '<p>Thanks for your order</p>' })
     await open([emailView()])

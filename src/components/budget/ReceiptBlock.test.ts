@@ -31,6 +31,7 @@ function link(over: Partial<ReceiptLink> = {}): ReceiptLink {
       { description: 'Widget', quantity: 2, amountCents: 500, categoryId: null, category: null },
       { description: 'Gadget', quantity: 1, amountCents: 636, categoryId: null, category: null },
     ],
+    source: 'email',
     ...over,
   }
 }

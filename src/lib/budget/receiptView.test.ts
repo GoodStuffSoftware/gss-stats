@@ -4,7 +4,7 @@ import { buildReceiptViews, receiptLabel } from './receiptView'
 import type { ReceiptLink } from './receiptsClient'
 
 const link = (over: Partial<ReceiptLink> = {}): ReceiptLink => ({
-  merchant: 'Corner Shop', date: '2024-10-05', totalCents: 1234, taxCents: null, currency: 'USD', orderRef: null, cardLast4: null, items: [], ...over,
+  merchant: 'Corner Shop', date: '2024-10-05', totalCents: 1234, taxCents: null, currency: 'USD', orderRef: null, cardLast4: null, items: [], source: 'email', ...over,
 })
 const rows = ['a', 'b', 'c', 'd'].map((id) => ({ id }))
 

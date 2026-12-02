@@ -373,7 +373,7 @@ function viewPhoto(r: ReceiptRow, ev: Event) {
     orderRef: r.orderRef,
     cardLast4: r.cardLast4,
     items: r.items.map((it) => ({ description: it.description, quantity: it.quantity, amountCents: it.amountCents, categoryId: null, category: null })),
-    source: r.source,
+    source: r.source ?? 'email',
     hasImage: r.hasImage,
     imageUrl: r.imageUrl,
   }

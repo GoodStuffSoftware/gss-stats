@@ -86,7 +86,7 @@ export interface ReceiptLink {
   cardLast4: string | null
   items: ReceiptLinkItem[]
   gmailMsgId?: string
-  source?: 'email' | 'upload'
+  source: 'email' | 'upload'
   hasImage?: boolean
   /** Only when this viewer may see the photo (RECEIPTS_IMAGE_SHARE). */
   imageUrl?: string
@@ -129,9 +129,9 @@ export const onRequest = defineRoute({
           orderRef: r.order_ref,
           cardLast4: r.card_last4,
           items: [],
+          source: r.source === 'upload' ? 'upload' : 'email',
         }
         if (r.source === 'upload') {
-          link.source = 'upload'
           link.hasImage = r.has_image === 1
           if (r.has_image === 1 && (r.mine === 1 || imageBoth)) link.imageUrl = imageUrlFor(r.receipt_id)
         } else {
