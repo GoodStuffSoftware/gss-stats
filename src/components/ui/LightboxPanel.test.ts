@@ -69,16 +69,46 @@ describe('LightboxPanel', () => {
     await settle()
     expect(document.activeElement).toBe(trigger)
   })
-  it('the frame is a tab stop: focus can sit on it and Shift+Tab from Close wraps past it', async () => {
-    // one item: no footer, so the iframe is the last tab stop
+  it('the frame is a tab stop: Shift+Tab from Close wraps to it, not past it', async () => {
+    await mountBox({ count: 1, index: 0 })
+    const frame = document.getElementById('frame') as HTMLIFrameElement
+    q('lightbox-close')!.focus()
+    tab(true) // the keydown happens in the parent page, so the panel's handler sees it
+    expect(document.activeElement).toBe(frame)
+  })
+  // Keys pressed inside an iframe never reach the page's handlers, so the browser alone moves focus out of the frame: to the next
+  // tabbable in document order, or out of the page when there is none. This stands in for that move.
+  function browserTabFrom(el: HTMLElement) {
+    const all = Array.from(document.querySelectorAll<HTMLElement>('button:not([disabled]), iframe, a[href], [tabindex]:not([tabindex="-1"])'))
+    const next = all[all.indexOf(el) + 1]
+    if (next) next.focus()
+    else el.blur() // focus leaves the page (browser chrome)
+  }
+  it('one item with a frame as the last stop: Tab out of the frame lands back inside the dialog, on Close', async () => {
     await mountBox({ count: 1, index: 0 })
     const frame = document.getElementById('frame') as HTMLIFrameElement
     frame.focus()
-    expect(document.activeElement).toBe(frame)
-    tab() // Tab from the last stop (the frame) wraps to the first (Close)
+    browserTabFrom(frame)
     expect(document.activeElement).toBe(q('lightbox-close'))
-    tab(true) // Shift+Tab from the first stop wraps to the frame, not past it
-    expect(document.activeElement).toBe(frame)
+    expect(document.querySelector('[role="dialog"]')!.contains(document.activeElement)).toBe(true)
+  })
+  it('with several items the frame is followed by Prev, not skipped to Close by the sentinel', async () => {
+    await mountBox()
+    const frame = document.getElementById('frame') as HTMLIFrameElement
+    frame.focus()
+    browserTabFrom(frame)
+    expect(document.activeElement).toBe(q('lightbox-prev'))
+    q('lightbox-next')!.focus()
+    browserTabFrom(q('lightbox-next')!) // past Next: the sentinel, which sends focus to Close
+    expect(document.activeElement).toBe(q('lightbox-close'))
+  })
+  it('the sentinel is a tab stop of its own but not one the keyboard trap counts', async () => {
+    await mountBox()
+    const s = document.querySelector('[data-mp-sentinel]') as HTMLElement
+    expect(s.getAttribute('tabindex')).toBe('0')
+    q('lightbox-next')!.focus()
+    tab() // the trap wraps from Next (the last real control) straight to Close
+    expect(document.activeElement).toBe(q('lightbox-close'))
   })
 
   describe('stepping', () => {
@@ -137,6 +167,14 @@ describe('LightboxPanel', () => {
       expect(document.querySelector('.mp-actions')).toBeNull()
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
       expect(w.emitted('step')).toBeUndefined()
+    })
+  })
+
+  describe('sizing', () => {
+    it('outranks the shell: the shell\'s scoped .mp-panel.mp-wide rules are (0,3,0), so the panel rules name body plus the same three classes', () => {
+      expect(src).toMatch(/body \.mp-panel\.mp-wide\.lb-panel \{[^}]*height: min\(92dvh, 1000px\)[^}]*max-height: none/s)
+      expect(src).toMatch(/@media \(min-width: 600px\)\s*\{\s*body \.mp-panel\.mp-wide\.lb-panel \{[^}]*width: min\(calc\(100vw - 16px\), 960px\)/s)
+      expect(src).not.toMatch(/body \.mp-panel\.lb-panel/)
     })
   })
 

@@ -7,7 +7,7 @@
 //   - an email without one: the card only.
 // The card is ReceiptBlock (`inLightbox`: no View buttons) on a white "paper" panel. The host owns `index` (v-model:index) and the
 // open state is "there is an item at `index`". Every string here came from an email or a photo reading and is drawn as text.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import LightboxPanel from '../ui/LightboxPanel.vue'
 import ReceiptBlock from './ReceiptBlock.vue'
 import { buildSrcdoc } from '../../lib/budget/receiptDoc'
@@ -38,16 +38,21 @@ type OriginalState =
 const original = ref<OriginalState>({ s: 'none' })
 const photoFailed = ref(false)
 let seq = 0
+let inflight: AbortController | null = null
+const box = ref<InstanceType<typeof LightboxPanel> | null>(null)
 
 async function loadOriginal() {
   const mine = ++seq
+  inflight?.abort() // the request for an item stepped away from is not wanted any more
+  inflight = null
   if (!isEmail.value || !originalUrl.value) {
     original.value = { s: 'none' }
     return
   }
   original.value = { s: 'loading' }
+  const ac = (inflight = new AbortController())
   try {
-    const r = await fetchOriginal(originalUrl.value)
+    const r = await fetchOriginal(originalUrl.value, ac.signal)
     if (mine !== seq) return
     original.value = 'kind' in r ? { s: 'ok', original: r } : { s: 'missing', code: r.code }
   } catch {
@@ -55,6 +60,12 @@ async function loadOriginal() {
     original.value = { s: 'error' }
   }
 }
+/** Retry leaves the page while it loads, so park focus on Close first: focus must never sit on a node that is about to go (Esc and the Tab trap act on the dialog). */
+function retry() {
+  box.value?.focusClose()
+  void loadOriginal()
+}
+onBeforeUnmount(() => inflight?.abort())
 watch(
   itemKey,
   () => {
@@ -88,11 +99,14 @@ const loading = computed(() => original.value.s === 'loading')
 const showCard = computed(() => !showImage.value && !showFrame.value && !loading.value)
 const doc = computed(() => (original.value.s === 'ok' ? buildSrcdoc(original.value.original) : ''))
 const frameTitle = computed(() => `Original receipt email from ${store.value || 'the store'}`)
+/** What a screen reader hears when the state changes: one live region that is always there (a node inserted with its text is announced unreliably). */
+const announce = computed(() => (loading.value ? 'Loading the original email…' : note.value))
 const imgAlt = computed(() => (store.value ? `Photo of the receipt from ${store.value}` : 'Photo of the receipt'))
 </script>
 
 <template>
   <LightboxPanel
+    ref="box"
     :open="!!current"
     :title="current?.label ?? 'Receipt'"
     :count="items.length"
@@ -102,6 +116,7 @@ const imgAlt = computed(() => (store.value ? `Photo of the receipt from ${store.
     @step="(d) => emit('update:index', index + d)"
   >
     <template v-if="current && link">
+      <div class="rl-live" role="status" aria-live="polite" data-testid="receipt-live">{{ announce }}</div>
       <img v-if="showImage" :key="itemKey" :src="photo" :alt="imgAlt" class="rl-img" data-testid="receipt-photo-img" @error="photoFailed = true" />
       <iframe
         v-else-if="showFrame"
@@ -114,10 +129,10 @@ const imgAlt = computed(() => (store.value ? `Photo of the receipt from ${store.
         class="rl-mail"
         data-testid="receipt-email-frame"
       ></iframe>
-      <p v-else-if="loading" class="rl-note" role="status" data-testid="receipt-loading">Loading the original email…</p>
+      <p v-else-if="loading" class="rl-note" data-testid="receipt-loading">Loading the original email…</p>
       <div v-if="note" class="rl-note-row">
-        <p class="rl-note" role="status" data-testid="receipt-note">{{ note }}</p>
-        <button v-if="original.s === 'error'" type="button" class="btn btn-ghost rl-btn" data-testid="receipt-retry" @click="loadOriginal">Retry</button>
+        <p class="rl-note" data-testid="receipt-note">{{ note }}</p>
+        <button v-if="original.s === 'error'" type="button" class="btn btn-ghost rl-btn" data-testid="receipt-retry" @click="retry">Retry</button>
       </div>
       <div v-if="showCard" class="rl-paper" data-testid="receipt-card">
         <ReceiptBlock :link="link" in-lightbox />
@@ -128,6 +143,14 @@ const imgAlt = computed(() => (store.value ? `Photo of the receipt from ${store.
 </template>
 
 <style scoped>
+.rl-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .rl-img {
   display: block;
   max-width: 100%;

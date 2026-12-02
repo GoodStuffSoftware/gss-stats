@@ -329,14 +329,15 @@ const ORIGINAL_CODES: ReadonlySet<string> = new Set(['pending', 'expired', 'gone
  * receipt and says why). A 502 (the reader is down), any other status, a malformed 200 or a network failure throws, so the
  * caller can offer Retry. A path that is not the server's own original path is never fetched.
  */
-export async function fetchOriginal(url: string): Promise<OriginalBody | OriginalMissing> {
+export async function fetchOriginal(url: string, signal?: AbortSignal): Promise<OriginalBody | OriginalMissing> {
   const path = originalUrlOf(url)
   if (!path) throw new ReceiptsApiError(404, 'not_found')
   let res: Response
   try {
-    res = await fetch(path, { cache: 'no-store', headers: { Accept: 'application/json' } })
+    res = await fetch(path, { cache: 'no-store', headers: { Accept: 'application/json' }, signal })
   } catch (e) {
-    if (isNetworkError(e)) await checkSessionExpired()
+    // An abort is the caller moving on (stepped away, closed): not a session problem.
+    if (!signal?.aborted && (isNetworkError(e) || isAuthError(e))) await checkSessionExpired()
     throw e
   }
   const j = (await res.json().catch(() => null)) as { kind?: unknown; body?: unknown; code?: unknown; error?: unknown } | null

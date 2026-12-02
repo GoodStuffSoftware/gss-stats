@@ -165,6 +165,16 @@ describe('fetchOriginal', () => {
     fetchMock.mockResolvedValue(new Response('{}', { status: 200 })) // the session probe
     await expect(fetchOriginal(URL_OK)).rejects.toBeInstanceOf(TypeError)
   })
+  it('passes the abort signal to fetch, and an aborted request does not probe the session', async () => {
+    const ac = new AbortController()
+    fetchMock.mockImplementationOnce((_u: string, init: RequestInit) => {
+      ac.abort()
+      return Promise.reject(Object.assign(new TypeError('Failed to fetch'), { signal: init.signal }))
+    })
+    await expect(fetchOriginal(URL_OK, ac.signal)).rejects.toBeInstanceOf(TypeError)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // no session probe after an abort
+    expect(fetchMock.mock.calls[0][1].signal).toBe(ac.signal)
+  })
   it('never fetches a path that is not the original route', async () => {
     await expect(fetchOriginal('https://evil.example.test/x')).rejects.toBeInstanceOf(ReceiptsApiError)
     expect(fetchMock).not.toHaveBeenCalled()

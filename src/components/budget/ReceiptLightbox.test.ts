@@ -2,6 +2,7 @@
 // The receipt lightbox: each case's content and every fallback line. Made-up stores, ids and mail.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import ReceiptLightbox from './ReceiptLightbox.vue'
 import src from './ReceiptLightbox.vue?raw'
 import type { ReceiptLink } from '../../lib/budget/receiptsClient'
@@ -123,12 +124,87 @@ describe('ReceiptLightbox: email with an original', () => {
     expect(text('receipt-note')).toBe("Couldn't load the original.")
     expect(q('receipt-retry')).not.toBeNull()
   })
-  it('an email without an original URL shows the card only and fetches nothing', async () => {
+  it('Retry keeps focus inside the dialog while it reloads and after, and Esc still closes', async () => {
+    reply({ code: 'unavailable' }, 502)
+    const w = await open([emailView()])
+    const retry = q('receipt-retry') as HTMLButtonElement
+    retry.focus()
+    expect(document.activeElement).toBe(retry)
+    const dialog = document.querySelector('[role="dialog"]')!
+    let done!: (r: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (done = r)))
+    retry.click()
+    await nextTick()
+    // loading: the Retry button is gone from the page, and focus is on Close, not dropped to <body>
+    expect(q('receipt-retry')).toBeNull()
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement).toBe(q('lightbox-close'))
+    // Esc from where focus is now reaches the dialog's handler
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(w.emitted('close')).toHaveLength(1)
+    // the reload ends (frame shown): focus is still inside the dialog
+    done(new Response(JSON.stringify({ kind: 'html', body: '<p>ok</p>' }), { status: 200 }))
+    await flushPromises()
+    expect(q('receipt-email-frame')).not.toBeNull()
+    expect(dialog.contains(document.activeElement)).toBe(true)
+  })
+  it('a second failure after Retry shows the line and a new Retry again', async () => {
+    reply({ code: 'unavailable' }, 502)
+    await open([emailView()])
+    reply({ code: 'unavailable' }, 502)
+    q('receipt-retry')!.click()
+    await flushPromises()
+    expect(text('receipt-note')).toBe("Couldn't load the original.")
+    expect(q('receipt-retry')).not.toBeNull()
+    expect(document.querySelector('[role="dialog"]')!.contains(document.activeElement)).toBe(true)
+  })
+  it('stepping away aborts the original still loading, and closing aborts it too', async () => {
+    let signal: AbortSignal | undefined
+    fetchMock.mockImplementationOnce((_u: string, init: RequestInit) => {
+      signal = init.signal as AbortSignal
+      return new Promise<Response>(() => {})
+    })
+    const w = await open([emailView(), view('b', { source: 'upload', hasImage: false })], 0)
+    expect(signal!.aborted).toBe(false)
+    await w.setProps({ index: 1 })
+    expect(signal!.aborted).toBe(true)
+    fetchMock.mockImplementationOnce((_u: string, init: RequestInit) => {
+      signal = init.signal as AbortSignal
+      return new Promise<Response>(() => {})
+    })
+    await w.setProps({ index: 0 })
+    expect(signal!.aborted).toBe(false)
+    w.unmount()
+    wrapper = null
+    expect(signal!.aborted).toBe(true)
+  })
+  it('announces loading and then the result in one live region that is always there', async () => {
+    let done!: (r: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (done = r)))
+    wrapper = mount(ReceiptLightbox as never, { props: { items: [emailView()], index: 0 }, attachTo: document.body } as never) as unknown as VueWrapper
+    await flushPromises()
+    const live = q('receipt-live')!
+    expect(live.getAttribute('aria-live')).toBe('polite')
+    expect(live.textContent).toBe('Loading the original email…')
+    // the visible lines are not live regions of their own
+    expect(q('receipt-loading')!.hasAttribute('role')).toBe(false)
+    done(new Response(JSON.stringify({ code: 'gone' }), { status: 404 }))
+    await flushPromises()
+    expect(q('receipt-live')).toBe(live)
+    expect(live.textContent).toBe('The original email is no longer in Gmail.')
+    expect(q('receipt-note')!.hasAttribute('role')).toBe(false)
+  })
+  it('an email with no original URL (the other person on the Budget: originals are owner-only) shows the card and no error', async () => {
     await open([emailView({ originalUrl: undefined })])
     expect(fetchMock).not.toHaveBeenCalled()
     expect(q('receipt-card')).not.toBeNull()
+    expect(q('receipt-card')!.textContent).toContain('Corner Shop')
     expect(q('receipt-note')).toBeNull()
+    expect(q('receipt-retry')).toBeNull()
+    expect(q('receipt-loading')).toBeNull()
     expect(q('receipt-email-frame')).toBeNull()
+    expect(q('receipt-live')!.textContent).toBe('')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   })
   it('does not fetch an original path that is not the server route', async () => {
     await open([emailView({ originalUrl: 'https://evil.example.test/original' })])

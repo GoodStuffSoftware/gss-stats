@@ -21,6 +21,12 @@ const props = withDefaults(
     openKey?: string | number | null
     /** An extra class for the panel itself (a wrapper component sizing it); the shell's own classes stay. */
     panelClass?: string
+    /**
+     * A tab stop after everything else that sends focus back to the first control. A panel that holds an iframe needs it: keys
+     * pressed inside a frame never reach `onKeydown`, so without it a Tab out of the frame, when it is the last stop, leaves the dialog.
+     * (The same trick as the sentinels in MUI's Modal and focus-trap-react.)
+     */
+    sentinel?: boolean
   }>(),
   { titleId: 'mp-title' },
 )
@@ -35,13 +41,17 @@ let lockedBody = false
 const FOCUSABLE = 'input:not([disabled]), button:not([disabled]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
 function focusables(): HTMLElement[] {
   if (!panel.value) return []
-  const all = Array.from(panel.value.querySelectorAll<HTMLElement>(FOCUSABLE))
+  const all = Array.from(panel.value.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => !el.hasAttribute('data-mp-sentinel'))
   return all.filter((el) => {
     if (!(el instanceof HTMLInputElement) || el.type !== 'radio' || !el.name) return true
     const group = all.filter((o) => o instanceof HTMLInputElement && o.type === 'radio' && o.name === el.name && o.form === el.form) as HTMLInputElement[]
     const checked = group.find((o) => o.checked)
     return checked ? el === checked : el === group[0]
   })
+}
+
+function focusFirst() {
+  focusables()[0]?.focus()
 }
 
 function unlock() {
@@ -120,6 +130,7 @@ function onKeydown(e: KeyboardEvent) {
         <h2 :id="titleId" class="mp-title"><slot name="title">{{ title }}</slot></h2>
         <slot />
         <div v-if="$slots.actions" class="mp-actions"><slot name="actions" /></div>
+        <span v-if="sentinel" tabindex="0" data-mp-sentinel class="mp-sentinel" @focus="focusFirst"></span>
       </div>
     </template>
   </Teleport>
@@ -155,6 +166,13 @@ function onKeydown(e: KeyboardEvent) {
   max-height: 80vh;
   display: flex;
   flex-direction: column;
+}
+.mp-sentinel {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  outline: none;
 }
 .mp-title {
   display: flex;

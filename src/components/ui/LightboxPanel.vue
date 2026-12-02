@@ -4,7 +4,7 @@
 // "3 of 17" counter. It holds no content: the item goes in the default slot and the host owns `index`, moving it on `step`.
 // ArrowLeft / ArrowRight step too, while focus is in this page (a frame the item holds keeps its own keys). Pinch zoom is the
 // page's own: nothing here restricts touch gestures or blocks scaling.
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import ModalPanel from './ModalPanel.vue'
 
 const props = defineProps<{
@@ -45,6 +45,13 @@ watch(
   { immediate: true },
 )
 onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
+
+const closeBtn = ref<HTMLButtonElement | null>(null)
+/** For content that is about to remove the control that has focus (Retry): park focus on Close so Esc and the Tab trap keep working. */
+function focusClose() {
+  closeBtn.value?.focus()
+}
+defineExpose({ focusClose })
 </script>
 
 <template>
@@ -54,12 +61,13 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
     wide
     sheet
     panel-class="lb-panel"
+    sentinel
     :open-key="index"
     :return-to="returnTo ?? null"
     @close="emit('close')"
   >
     <template #title><span class="lb-title" data-testid="lightbox-title">{{ title }}</span></template>
-    <button type="button" class="btn btn-ghost lb-btn lb-close" aria-label="Close" data-testid="lightbox-close" @click="emit('close')">
+    <button ref="closeBtn" type="button" class="btn btn-ghost lb-btn lb-close" aria-label="Close" data-testid="lightbox-close" @click="emit('close')">
       <span aria-hidden="true">&times;</span>
     </button>
     <div class="lb-body" data-testid="lightbox-body"><slot /></div>
@@ -77,9 +85,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
   </ModalPanel>
 </template>
 
-<!-- The panel is ModalPanel's element, so its size is set here without `scoped`; the extra element name outranks the shell's own rules. -->
+<!-- The panel is ModalPanel's element, so its size is set here without `scoped`. ModalPanel's own rules are scoped, so `.mp-panel.mp-wide`
+     and `.mp-panel.mp-sheet` compile to three-part selectors (0,3,0); the `body` name on top of the same parts (0,3,1) outranks them,
+     including the sheet's 85vh max-height under 600px. -->
 <style>
-body .mp-panel.lb-panel {
+body .mp-panel.mp-wide.lb-panel {
   display: flex;
   flex-direction: column;
   height: min(92dvh, 1000px);
@@ -87,11 +97,11 @@ body .mp-panel.lb-panel {
   overflow: hidden;
 }
 @media (min-width: 600px) {
-  body .mp-panel.lb-panel {
+  body .mp-panel.mp-wide.lb-panel {
     width: min(calc(100vw - 16px), 960px);
   }
 }
-body .mp-panel.lb-panel .mp-actions {
+body .mp-panel.mp-wide.lb-panel .mp-actions {
   flex: 0 0 auto;
 }
 </style>
