@@ -2913,6 +2913,8 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   which drops EXIF and GPS; `src/lib/budget/receiptImage.ts`), sends it to `POST /api/budget/uploads`, then polls
   `GET /api/budget/uploads/<id>` every 2 s for up to 40 s. The review list tags each row Photo or Email, has a "My photos" tab with every photo in any state; "View photo"
   shows only when the server sends `imageUrl`, and Delete (after a confirm) only on the viewer's own photo receipts. Images only (no PDF).
+  The photos are kept in a private Workers KV namespace (`RECEIPT_IMAGES_KV`, bound to the receipts Worker only) and expire
+  after 90 days; storage and retention are in [ADR 0010](docs/adr/0010-receipt-photo-uploads.md).
 
 ## Security / hardening
 

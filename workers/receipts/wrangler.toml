@@ -82,11 +82,12 @@ RECEIPTS_AUTO_MIN_SCORE = "90"
 RECEIPTS_UPLOAD_DAILY_CAP = "20" # receipt photos per person per UTC day
 RECEIPTS_IMAGE_KEEP_DAYS = "90" # stored photos older than this are deleted by the daily sweep
 
-# Receipt photo storage: the landing turns ONE of these on (R2 preferred, KV the fallback). Neither bound = uploads answer 503.
+# Receipt photo storage: a private Workers KV namespace (R2 is not enabled on the account). Images expire by
+# TTL after RECEIPTS_IMAGE_KEEP_DAYS; only this Worker is bound to it; Pages reaches the photos through the RECEIPTS service binding (ADR 0010).
+# To use R2 instead, uncomment the bucket below and remove the KV binding (the R2 binding wins if both are bound).
 # [[r2_buckets]]
 # binding = "RECEIPT_IMAGES"
 # bucket_name = "gss-budget-receipt-images"
-#
-# [[kv_namespaces]]
-# binding = "RECEIPT_IMAGES_KV"
-# id = "<namespace id, filled in at the landing>"
+[[kv_namespaces]]
+binding = "RECEIPT_IMAGES_KV"
+id = "0fcfe92f5bd946e9948e1e5d96a8049b"
