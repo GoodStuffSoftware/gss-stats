@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Receipt button and viewer** — a transaction with a matched receipt now has a button that opens the receipt, the photo or the saved email, with Previous and Next to step through the other receipts in the list.
+
 ## [0.89.0] — 2026-12-02
 
 ### Added

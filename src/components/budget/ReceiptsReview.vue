@@ -10,10 +10,11 @@ import { computed, onMounted, ref } from 'vue'
 import EditableTable, { type EditableColumn, type RowStatus } from '../table/EditableTable.vue'
 import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
-import ReceiptPhotoModal from './ReceiptPhotoModal.vue'
+import ReceiptLightbox from './ReceiptLightbox.vue'
 import CategorySelect from './CategorySelect.vue'
 import { formatCents } from '../../lib/budget/money'
 import { receiptText } from '../../lib/budget/tableModel'
+import { receiptLabel, type ReceiptView } from '../../lib/budget/receiptView'
 import {
   applyReceipts,
   deleteUpload,
@@ -23,6 +24,7 @@ import {
   ReceiptsApiError,
   photoUrlOf,
   type ApplyItem,
+  type ReceiptLink,
   type ReceiptMatch,
   type ReceiptRow,
   type ReceiptsListStatus,
@@ -299,11 +301,24 @@ function askDelete(r: ReceiptRow, ev: Event) {
   confirmReturn.value = ev.currentTarget as HTMLElement
   confirmRow.value = r
 }
-/** The photo viewer: one at a time, opened from a row's View photo. */
-const viewing = ref<{ url: string; returnTo: HTMLElement | null } | null>(null)
+/** The viewer (the shared receipt lightbox): one photo at a time, opened from a row's View photo; closed when `index` is -1. */
+const viewing = ref<{ items: ReceiptView[]; index: number; returnTo: HTMLElement | null }>({ items: [], index: -1, returnTo: null })
 function viewPhoto(r: ReceiptRow, ev: Event) {
-  const url = photoUrlOf(r.imageUrl)
-  if (url) viewing.value = { url, returnTo: ev.currentTarget as HTMLElement }
+  if (!photoUrlOf(r.imageUrl)) return
+  const link: ReceiptLink = {
+    merchant: r.merchant,
+    date: r.receiptDate,
+    totalCents: r.totalCents,
+    taxCents: r.taxCents,
+    currency: r.currency,
+    orderRef: r.orderRef,
+    cardLast4: r.cardLast4,
+    items: r.items.map((it) => ({ description: it.description, quantity: it.quantity, amountCents: it.amountCents, categoryId: null, category: null })),
+    source: r.source,
+    hasImage: r.hasImage,
+    imageUrl: r.imageUrl,
+  }
+  viewing.value = { items: [{ txnId: r.id, label: receiptLabel(link), link }], index: 0, returnTo: ev.currentTarget as HTMLElement }
 }
 
 /** Deletes the viewer's own photo receipt (and its photo) for good; the server refuses anyone else. */
@@ -427,7 +442,7 @@ const emptyText = computed(() =>
         <button type="button" class="btn btn-primary rr-btn" :disabled="busy" data-testid="rr-delete-confirm" @click="confirmRow && deletePhoto(confirmRow)">Delete</button>
       </template>
     </ModalPanel>
-    <ReceiptPhotoModal :url="viewing?.url ?? null" :return-to="viewing?.returnTo ?? null" @close="viewing = null" />
+    <ReceiptLightbox :items="viewing.items" :index="viewing.index" :return-to="viewing.returnTo" @close="viewing = { ...viewing, index: -1 }" />
   </section>
 </template>
 

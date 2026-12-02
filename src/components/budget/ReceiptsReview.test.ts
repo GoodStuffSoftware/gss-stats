@@ -198,4 +198,29 @@ describe('My photos tab and delete', () => {
     expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'DELETE')).toBe(true)
     expect(all('rr-delete')).toHaveLength(0)
   })
+  it('View photo opens the shared lightbox with that one photo (no stepper), and Close returns focus to the button', async () => {
+    await mountList([], null)
+    routes['GET /api/budget/email/receipts?status=photos'] = [{ body: { receipts: [photo()], nextCursor: null } }]
+    await byId('rr-tab-photos').trigger('click')
+    await flushPromises()
+    const btn = byId('rr-view-photo').element as HTMLElement
+    btn.focus()
+    await byId('rr-view-photo').trigger('click')
+    await flushPromises()
+    const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
+    expect(q('lightbox-title')!.textContent).toBe('Store 1 · $42.50')
+    expect((q('receipt-photo-img') as HTMLImageElement).getAttribute('src')).toBe('/api/budget/uploads/r1/image')
+    expect(q('lightbox-next')).toBeNull()
+    q('lightbox-close')!.click()
+    await flushPromises()
+    expect(q('lightbox-title')).toBeNull()
+    expect(document.activeElement).toBe(btn)
+  })
+  it('a photo the viewer may not see has no View photo button', async () => {
+    await mountList([], null)
+    routes['GET /api/budget/email/receipts?status=photos'] = [{ body: { receipts: [photo({ imageUrl: undefined })], nextCursor: null } }]
+    await byId('rr-tab-photos').trigger('click')
+    await flushPromises()
+    expect(byId('rr-view-photo').exists()).toBe(false)
+  })
 })

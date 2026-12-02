@@ -117,24 +117,20 @@ describe('Open in Gmail link', () => {
   }
 })
 
-describe('View photo', () => {
-  it('shows only when imageUrl is set, and asks the host to open the photo', async () => {
-    const none = mountBlock(link({ source: 'upload', hasImage: true }))
-    expect(none.find('[data-testid="receipt-photo-btn"]').exists()).toBe(false)
-    const w = mountBlock(link({ source: 'upload', hasImage: true, imageUrl: '/api/budget/uploads/r1/image' }))
-    const btn = w.get('[data-testid="receipt-photo-btn"]')
-    expect(btn.text()).toBe('View photo')
-    await btn.trigger('click')
-    expect(w.emitted('view-photo')).toEqual([['/api/budget/uploads/r1/image']])
+describe('View receipt', () => {
+  it('shows for every receipt and asks the host to open the viewer', async () => {
+    for (const l of [link({}), link({ source: 'upload', hasImage: true, imageUrl: '/api/budget/uploads/r1/image' }), link({ source: 'email', originalUrl: '/api/budget/email/receipts/r0123456789abcdef/original' })]) {
+      const w = mountBlock(l)
+      const btn = w.get('[data-testid="receipt-view-btn"]')
+      expect(btn.text()).toBe('View receipt')
+      await btn.trigger('click')
+      expect(w.emitted('view')).toEqual([[]])
+    }
   })
-  it('inLightbox hides the View photo button (the lightbox is the viewer) but keeps the card', () => {
+  it('inLightbox hides the View receipt button (the lightbox is the viewer) but keeps the card', () => {
     const w = mount(ReceiptBlock, { props: { link: link({ source: 'upload', hasImage: true, imageUrl: '/api/budget/uploads/r1/image' }), inLightbox: true } })
-    expect(w.find('[data-testid="receipt-photo-btn"]').exists()).toBe(false)
+    expect(w.find('[data-testid="receipt-view-btn"]').exists()).toBe(false)
     expect(w.find('[data-testid="receipt-block"]').exists()).toBe(true)
-  })
-  it('ignores an imageUrl that is not an uploads path', () => {
-    const w = mountBlock(link({ imageUrl: 'https://evil.example.com/x.jpg' }))
-    expect(w.find('[data-testid="receipt-photo-btn"]').exists()).toBe(false)
   })
 })
 

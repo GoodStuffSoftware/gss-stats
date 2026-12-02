@@ -22,11 +22,12 @@ import EditableTable from '../table/EditableTable.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
 import CategorySelect from './CategorySelect.vue'
 import ReceiptBlock from './ReceiptBlock.vue'
-import ReceiptPhotoModal from './ReceiptPhotoModal.vue'
+import ReceiptLightbox from './ReceiptLightbox.vue'
 import SimilarDialog from './SimilarDialog.vue'
 import TxnToolbar from './TxnToolbar.vue'
 import { applySimilar, createCategory, createRule, fetchSimilar, fetchTxnPage, patchTxn } from '../../lib/budget/clientEdit'
 import { fetchReceiptLinks, type ReceiptLink } from '../../lib/budget/receiptsClient'
+import { buildReceiptViews, type ReceiptView } from '../../lib/budget/receiptView'
 import { PHONE_TABLE_MIN_WIDTH, budgetColumns, categoryOptions, createTxnTable, loadTxnView, saveTxnView, type TxnView, receiptSummary, reviewReasonText, rowDotColor, selectValueFor, type TableDeps } from '../../lib/budget/tableModel'
 import { createFillRunner } from '../../lib/budget/txnFill'
 import { applyTxnView, anythingActive, defaultTxnViewPrefs, fitPrefs, samePrefs, withSameAmount, type TxnViewPrefs } from '../../lib/budget/txnView'
@@ -252,16 +253,19 @@ function onAction(rowKey: string, id: string) {
 
 // The merchant tip and the note tip (toggletips: they open on tap or click, so touch has what hover gives a mouse). One
 // implementation (useToggletip); each trigger names its own key.
-type TipData = { kind: 'merchant'; name: string; description: string; note: string; receipt: ReceiptLink | null } | { kind: 'note'; note: string; receipt: ReceiptLink | null }
+type TipData = { kind: 'merchant'; txnId: string; name: string; description: string; note: string; receipt: ReceiptLink | null } | { kind: 'note'; txnId: string; note: string; receipt: ReceiptLink | null }
 const { tip, close: closeTip, toggle, openOnKeyboardFocus } = useToggletip<TipData>('.bt-merchant, .et-hold, .bt-tip')
-const merchantTip = (row: Txn): TipData => ({ kind: 'merchant', name: row.merchantName || row.description, description: row.description, note: row.note ?? '', receipt: receiptOf(row.id) })
+const merchantTip = (row: Txn): TipData => ({ kind: 'merchant', txnId: row.id, name: row.merchantName || row.description, description: row.description, note: row.note ?? '', receipt: receiptOf(row.id) })
 const merchantKey = (row: Txn) => `merchant:${row.id}`
-// The receipt photo opens here, outside the tip: the tip closes on any touch or scroll outside it, which would take the photo
-// with it. Focus returns to the trigger that opened the tip.
-const photo = ref<{ url: string; returnTo: HTMLElement | null } | null>(null)
+// The receipt viewer opens here, outside the tip: the tip closes on any touch or scroll outside it, which would take the viewer
+// with it. It steps through the applied receipts of the rows loaded when it opened (a snapshot, so rows arriving or changing
+// under it cannot swap the receipt at the open index); it is closed when `index` is -1. Focus returns to what opened it.
+const lightbox = ref<{ items: ReceiptView[]; index: number; returnTo: HTMLElement | null }>({ items: [], index: -1, returnTo: null })
 let tipTrigger: HTMLElement | null = null
-function viewPhoto(url: string) {
-  photo.value = { url, returnTo: tipTrigger }
+function openReceipt(txnId: string, returnTo: HTMLElement | null) {
+  const { items, index } = buildReceiptViews(rows.value, receiptOf, txnId)
+  if (index < 0) return
+  lightbox.value = { items, index, returnTo }
   closeTip()
 }
 function toggleTip(row: Txn, e: Event) {
@@ -281,7 +285,7 @@ function onPeek(rowKey: string, field: string, el: HTMLElement, source: 'click' 
   if (!row || (!row.note && !receipt)) return
   tipTrigger = el
   const key = `note:${rowKey}`
-  const data: TipData = { kind: 'note', note: row.note ?? '', receipt }
+  const data: TipData = { kind: 'note', txnId: rowKey, note: row.note ?? '', receipt }
   if (source === 'focus') openOnKeyboardFocus(key, data, el)
   else toggle(key, data, el)
 }
@@ -436,7 +440,18 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
              opens the editor. -->
         <span v-if="row.note" class="bt-note" :class="{ 'bt-note-card': cardLayout }" data-testid="row-note"><MarkdownText :text="row.note" inline /></span>
         <!-- The receipt line is clamped like the note; a click or tap opens the tip, which shows the whole Receipt block. -->
-        <span v-if="receiptOf(row.id)" class="bt-receipt" :class="{ 'bt-receipt-card': cardLayout }" data-testid="row-receipt">{{ receiptSummary(receiptOf(row.id)!) }}</span>
+        <button
+          v-if="receiptOf(row.id)"
+          type="button"
+          class="bt-receipt"
+          :class="{ 'bt-receipt-card': cardLayout }"
+          aria-haspopup="dialog"
+          :aria-label="`View receipt: ${receiptSummary(receiptOf(row.id)!)}`"
+          data-testid="row-receipt"
+          @click.stop="openReceipt(row.id, $event.currentTarget as HTMLElement)"
+          @pointerdown.stop
+          @keydown.enter.f2.stop
+        >{{ receiptSummary(receiptOf(row.id)!) }}</button>
         <!-- A row with a receipt and no note keeps the faint prompt, under the receipt line (touch has no other way in). -->
         <span v-if="!row.note" class="bt-note-empty">Add note</span>
       </template>
@@ -508,14 +523,20 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
         <span class="bt-tip-name">{{ tip.data.name }}</span>
         <span v-if="tip.data.description && tip.data.description !== tip.data.name" class="bt-tip-desc" data-testid="merchant-tip-desc">{{ tip.data.description }}</span>
         <span v-if="tip.data.note" class="bt-tip-note" data-testid="merchant-tip-note"><MarkdownText :text="tip.data.note" /></span>
-        <ReceiptBlock v-if="tip.data.receipt" :link="tip.data.receipt" @view-photo="viewPhoto" />
+        <ReceiptBlock v-if="tip.data.receipt" :link="tip.data.receipt" @view="openReceipt(tip.data.txnId, tipTrigger)" />
       </template>
       <template v-else>
         <span v-if="tip.data.note" class="bt-tip-fullnote" data-testid="note-tip"><MarkdownText :text="tip.data.note" /></span>
-        <ReceiptBlock v-if="tip.data.receipt" :link="tip.data.receipt" @view-photo="viewPhoto" />
+        <ReceiptBlock v-if="tip.data.receipt" :link="tip.data.receipt" @view="openReceipt(tip.data.txnId, tipTrigger)" />
       </template>
     </div>
-    <ReceiptPhotoModal :url="photo?.url ?? null" :return-to="photo?.returnTo ?? null" @close="photo = null" />
+    <ReceiptLightbox
+      :items="lightbox.items"
+      :index="lightbox.index"
+      :return-to="lightbox.returnTo"
+      @close="lightbox = { ...lightbox, index: -1 }"
+      @update:index="(n) => (lightbox = { ...lightbox, index: n })"
+    />
   </section>
 </template>
 
@@ -620,19 +641,38 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
   line-clamp: 3;
   font-size: 13px;
 }
-/* The receipt line under the note: one muted line, cut with an ellipsis. */
+/* The receipt line under the note: a button that opens the viewer; one muted line, cut with an ellipsis. */
 .bt-receipt {
   display: block;
   max-width: 60ch;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
+  font: inherit;
   font-size: 11px;
   line-height: 1.35;
   color: rgb(var(--ink-2));
+  cursor: pointer;
+}
+.bt-receipt:hover {
+  color: rgb(var(--ink));
+  text-decoration: underline;
+}
+.bt-receipt:focus-visible {
+  outline: 2px solid rgb(var(--amber));
+  outline-offset: 2px;
 }
 .bt-receipt-card {
   font-size: 12px;
+  /* A 44px touch target on the phone cards (one nowrap line, so the line height is the height). */
+  max-width: 100%;
+  min-height: 44px;
+  line-height: 44px;
 }
 .bt-note-empty {
   font-size: 12px;
