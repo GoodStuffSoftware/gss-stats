@@ -277,7 +277,7 @@ describe('what it costs', () => {
   })
 
   it('RECAT_MAX_QUERIES is small next to the tick reserve: sync budget + this pass + the other steps stay inside the 1,000-query invocation', () => {
-    expect(RECAT_MAX_QUERIES).toBe(1 + 2 + 1 + RECAT_MAX_WRITES / RECAT_BATCH)
+    expect(RECAT_MAX_QUERIES).toBe(1 + 2 + 1 + 1 + RECAT_MAX_WRITES / RECAT_BATCH)
     expect(RECAT_MAX_QUERIES).toBeLessThanOrEqual(10)
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThan(1000)
     expect(RECAT_BATCH).toBeLessThanOrEqual(100) // D1 batches this size comfortably; each statement has 10 params (limit 100)

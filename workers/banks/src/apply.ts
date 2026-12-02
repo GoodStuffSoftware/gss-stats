@@ -11,7 +11,8 @@ import { daysBetween } from '../../../src/lib/budget/dates'
 import { dedupeKey } from '../../../src/lib/budget/dedupe'
 import { pairTransfers } from '../../../src/lib/budget/pairing'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
-import { buildHistory, emptyHistory, historyKeysFor, type History } from '../../../src/lib/budget/history'
+import { buildHistory, emptyHistory, historyKeysFor, historyNamesFor, type History } from '../../../src/lib/budget/history'
+import { pfcCategoryName, resolvePfcCategory, type Pfc } from '../../../src/lib/budget/plaidCategory'
 import { sameDayKey } from '../../../src/lib/budget/review'
 import { pairUpdateSql } from '../../../src/lib/budget/sqlFile'
 import { log } from './log'
@@ -32,6 +33,8 @@ export interface BankAcct { id: string; plaidAccountId: string; accountId: strin
 export interface MapRow {
   plaidTxnId: string; bankAccountId: string; txnId: string; role: 'inserted' | 'matched'; state: 'live' | 'dropped' | 'kept'
   updatedAt: string; postedDate: string; txnDate: string | null; amountCents: number; description: string; pending: number; bankRef: string | null
+  /** Plaid's category as stored on the mapping (bank_txns.pfc_*), null when none is stored. */
+  pfc: Pfc | null
 }
 export interface Candidate { id: string; postedDate: string; amountCents: number }
 export interface Normalized { added: BankTxn[]; modified: BankTxn[]; removed: string[]; skipped: number }
@@ -47,6 +50,8 @@ export interface State {
   removedFacts: Map<string, { touched: boolean; pairId: string | null }>
   /** What a person or a rule filed this update's merchants under before (history.ts); empty when the update inserts nothing. */
   history: History
+  /** The active Budget categories (id, label), read only when a row this update inserts has a Plaid category the classifier may use; else empty. */
+  categories: Array<{ id: string; label: string }>
   /** D1 queries loadState issued (for the per-invocation budget). */
   queries: number
 }
@@ -57,15 +62,20 @@ export interface NewRow extends Fields {
   merchantKey: string; merchantName: string; storeNo: string | null; counterpartyLast4: string | null
   kind: TxnKind; kindSource: string; categoryId: string | null; categorySource: string; ruleId: string | null; confidence: number
   needsReview: boolean; reviewReason: ReviewReason | null; debtAccountId: string | null; dupOf: string | null
+  /** Plaid's category on the transaction, stored on its mapping. */
+  pfc: Pfc | null
 }
 export interface Counts {
   added: number; modified: number; removed: number; inserted: number; matched: number; flagged: number; posted: number; dropped: number; skipped: number
 }
 export interface Plan {
   inserts: NewRow[]
-  matches: Array<{ plaidTxnId: string; bankAccountId: string; txnId: string }>
-  inPlace: Array<{ oldPlaidId: string; newPlaidId: string; bankAccountId: string; txnId: string; bankRef: string; updatedAt: string } & Fields>
+  matches: Array<{ plaidTxnId: string; bankAccountId: string; txnId: string; pfc?: Pfc | null }>
+  /** pfc: Plaid's category on the posted transaction (stored on the mapping as it moves to the new id); null leaves the stored one. */
+  inPlace: Array<{ oldPlaidId: string; newPlaidId: string; bankAccountId: string; txnId: string; bankRef: string; updatedAt: string; pfc: Pfc | null } & Fields>
   updates: Array<{ txnId: string; updatedAt: string } & Fields>
+  /** Mapped rows whose Plaid category changed (or was first stored): bank_txns.pfc_* only, whatever the row's role or state. */
+  pfcUpdates: Array<{ plaidTxnId: string; pfc: Pfc }>
   unmap: string[]
   dropped: string[]
   deletes: Array<{ txnId: string; pairId: string | null }>
@@ -110,13 +120,18 @@ export function nextStamp(prev: string | null, now: number): string {
 
 // ---- reads (all indexed lookups, one set per run) -------------------------------------------------------------------
 
+// `+kind`: the unary plus keeps SQLite from choosing idx_txn_kind (a seven-value IN over most rows) instead of the merchant indexes.
+const HISTORY_GUARD = `category_source IN ('manual','rule') AND category_id IS NOT NULL AND +kind IN (${SPENDING_KINDS.map((k) => `'${k}'`).join(',')})`
+
 export const SQL = {
   bankAccounts: `SELECT id, plaid_account_id, account_id, sync, sync_from FROM bank_accounts WHERE item_id = ?1`,
   accounts: `SELECT id, label, kind, person_id, last4, is_debt, in_spending, credit_limit_cents, apr_bp FROM accounts`,
   rules: `SELECT id, merchant_key, store_no, account_id, amount_min_cents, amount_max_cents, set_category_id, set_kind, debt_account_id,
     display_name, confidence, review, review_reason, source, active FROM merchant_rules WHERE active = 1`,
   mapped: (n: number) => `SELECT b.plaid_txn_id, b.bank_account_id, b.txn_id, b.role, b.state, t.updated_at, t.posted_date, t.txn_date,
-    t.amount_cents, t.description, t.pending, t.bank_ref FROM bank_txns b JOIN transactions t ON t.id = b.txn_id WHERE b.plaid_txn_id IN (${marks(n)})`,
+    t.amount_cents, t.description, t.pending, t.bank_ref, b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version FROM bank_txns b JOIN transactions t ON t.id = b.txn_id WHERE b.plaid_txn_id IN (${marks(n)})`,
+  // The category names Plaid's category resolves against (plaidCategory.ts resolvePfcCategory); read only when a row needs it.
+  categories: `SELECT id, label FROM categories WHERE archived = 0`,
   candidates: `SELECT t.id, t.posted_date, t.amount_cents FROM transactions t WHERE t.account_id = ?1
     AND t.posted_date BETWEEN date(?2,'-3 days') AND date(?2,'+3 days') AND NOT EXISTS (SELECT 1 FROM bank_txns b WHERE b.txn_id = t.id)`,
   touched: (n: number) => `SELECT t.id, t.pair_id, (instr(t.updated_by,'@') > 0 OR t.category_source = 'manual' OR t.kind_source = 'manual'
@@ -126,12 +141,19 @@ export const SQL = {
     WHERE posted_date BETWEEN ?1 AND ?2 AND pair_id IS NULL AND pending = 0 AND kind_source NOT IN ('manual','rule')
     AND category_source <> 'manual' AND instr(updated_by,'@') = 0`,
   // The history evidence (history.ts): the person- and rule-categorized spending rows of the merchant keys given as one JSON array
-  // in ?1 (idx_txn_merchant), grouped, so the read returns a few rows per merchant, not every purchase. Used by the sync's decide
-  // and by the re-categorize pass. 'auto' rows are never evidence; the kinds are the spending kinds (SPENDING_KINDS).
-  history: `SELECT merchant_key, merchant_name, category_id, category_source, COUNT(*) AS n FROM transactions
-    WHERE merchant_key IN (SELECT value FROM json_each(?1)) AND category_source IN ('manual','rule') AND category_id IS NOT NULL
-    AND kind IN (${SPENDING_KINDS.map((k) => `'${k}'`).join(',')})
-    GROUP BY merchant_key, merchant_name, category_id, category_source`,
+  // in ?1 (idx_txn_merchant) OR whose shown name, as lower(merchant_name), is one of the names in the JSON array ?2 (idx_txn_mname,
+  // migration 0007; the expression must be spelled exactly so for the index to apply), grouped, so the read returns a few rows per
+  // merchant, not every purchase. by_key = the row was reached by its key (else by name only: it feeds the name tier only).
+  // Used by the sync's decide and by the re-categorize pass. 'auto' rows are never evidence; the kinds are the spending kinds.
+  // Two disjoint branches (an OR of the two lookups makes SQLite fall back to the kind index, so each lookup is its own branch,
+  // the second excluding the keys the first already read, so no row counts twice).
+  history: `SELECT merchant_key, merchant_name, category_id, category_source, by_key, COUNT(*) AS n FROM (
+      SELECT merchant_key, merchant_name, category_id, category_source, 1 AS by_key FROM transactions
+        WHERE merchant_key IN (SELECT value FROM json_each(?1)) AND ${HISTORY_GUARD}
+      UNION ALL
+      SELECT merchant_key, merchant_name, category_id, category_source, 0 AS by_key FROM transactions
+        WHERE lower(merchant_name) IN (SELECT value FROM json_each(?2)) AND merchant_key NOT IN (SELECT value FROM json_each(?1)) AND ${HISTORY_GUARD}
+    ) GROUP BY merchant_key, merchant_name, category_id, category_source, by_key`,
   // The pending rows that post in this update: still pending in D1 when the read above runs, so they get their own read. Same guards.
   postedFacts: (n: number) => `SELECT id, account_id, kind, counterparty_last4 FROM transactions WHERE id IN (${marks(n)})
     AND pair_id IS NULL AND kind_source NOT IN ('manual','rule') AND category_source <> 'manual' AND instr(updated_by,'@') = 0`,
@@ -141,6 +163,15 @@ type Row = Record<string, unknown>
 const s = (v: unknown): string => String(v)
 const sn = (v: unknown): string | null => (v === null || v === undefined ? null : String(v))
 const nn = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v))
+
+/** The stored Plaid category of a bank_txns row (the pfc_* columns, as selected by SQL.mapped and the re-categorize candidates), null when none. */
+export const pfcOf = (r: Row): Pfc | null => {
+  const pfc: Pfc = { primary: sn(r.pfc_primary), detailed: sn(r.pfc_detailed), confidence: sn(r.pfc_confidence), version: sn(r.pfc_version) }
+  return pfc.primary || pfc.detailed || pfc.confidence || pfc.version ? pfc : null
+}
+const samePfc = (a: Pfc | null, b: Pfc | null): boolean =>
+  (a?.primary ?? null) === (b?.primary ?? null) && (a?.detailed ?? null) === (b?.detailed ?? null)
+  && (a?.confidence ?? null) === (b?.confidence ?? null) && (a?.version ?? null) === (b?.version ?? null)
 
 /** The rows of SQL.accounts and SQL.rules as the classifier's types (shared with the re-categorize pass). */
 export const accountsOf = (rows: Row[]): Account[] => rows.map((r) => ({
@@ -155,17 +186,19 @@ export const rulesOf = (rows: Row[]): MerchantRule[] => rows.map((r) => ({
 }))
 
 /**
- * The history evidence for these texts (descriptions and Plaid merchant names): ONE indexed read by merchant_key (see SQL.history),
- * and none at all when there is no text. The name tier of the lookup is fed from the rows that read returns; a name whose key
- * is not among them is not reached until a name index exists (stage 2, migration 0007).
+ * The history evidence for these texts (descriptions and Plaid merchant names): ONE read, by merchant_key (idx_txn_merchant) and by
+ * shown name (idx_txn_mname, migration 0007) together (see SQL.history), and none at all when there is no text. A name-only hit
+ * feeds the name tier; the lookup still lets the key tier decide first (history.ts lookupHistory).
  */
 export async function loadHistory(db: D1Database, texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): Promise<{ history: History; queries: number }> {
-  const keys = historyKeysFor(texts, rules)
+  const list = [...texts]
+  const keys = historyKeysFor(list, rules)
   if (keys.length === 0) return { history: emptyHistory(), queries: 0 }
-  const r = await db.prepare(SQL.history).bind(JSON.stringify(keys)).all<Row>()
+  const r = await db.prepare(SQL.history).bind(JSON.stringify(keys), JSON.stringify(historyNamesFor(list))).all<Row>()
   return {
     history: buildHistory((r.results ?? []).map((x) => ({
       merchantKey: s(x.merchant_key), merchantName: s(x.merchant_name), categoryId: s(x.category_id), source: s(x.category_source), count: Number(x.n),
+      viaKey: Number(x.by_key) === 1,
     }))),
     queries: 1,
   }
@@ -199,7 +232,7 @@ export async function loadState(db: D1Database, itemId: string, norm: Normalized
       mapped.set(s(x.plaid_txn_id), {
         plaidTxnId: s(x.plaid_txn_id), bankAccountId: s(x.bank_account_id), txnId: s(x.txn_id), role: s(x.role) as MapRow['role'],
         state: s(x.state) as MapRow['state'], updatedAt: s(x.updated_at), postedDate: s(x.posted_date), txnDate: sn(x.txn_date),
-        amountCents: Number(x.amount_cents), description: s(x.description), pending: Number(x.pending), bankRef: sn(x.bank_ref),
+        amountCents: Number(x.amount_cents), description: s(x.description), pending: Number(x.pending), bankRef: sn(x.bank_ref), pfc: pfcOf(x),
       })
     }
   }
@@ -228,7 +261,14 @@ export async function loadState(db: D1Database, itemId: string, norm: Normalized
   const fresh = [...norm.added, ...norm.modified].filter((t) => !mapped.has(t.plaidTxnId) && !(t.pendingTransactionId && mapped.has(t.pendingTransactionId)))
   const h = await loadHistory(db, fresh.flatMap((t) => [t.description, t.merchantName]), rules)
   queries += h.queries
-  return { now, accounts, budgetAccounts, rules, mapped, candidates, removedFacts, history: h.history, queries }
+  // The categories Plaid's category resolves against: one read, and only when a new row has a category worth resolving.
+  let categories: State['categories'] = []
+  if (fresh.some((t) => pfcCategoryName(t.pfc) !== null)) {
+    const c = await db.prepare(SQL.categories).all<Row>()
+    queries++
+    categories = (c.results ?? []).map((x) => ({ id: s(x.id), label: s(x.label) }))
+  }
+  return { now, accounts, budgetAccounts, rules, mapped, candidates, removedFacts, history: h.history, categories, queries }
 }
 
 // ---- decide (no D1 access) ------------------------------------------------------------------------------------------
@@ -239,7 +279,7 @@ const fieldsOf = (t: BankTxn): Fields => ({ postedDate: t.postedDate, txnDate: t
 
 export async function decide(norm: Normalized, st: State): Promise<Plan> {
   const plan: Plan = {
-    inserts: [], matches: [], inPlace: [], updates: [], unmap: [], dropped: [], deletes: [], pairs: [],
+    inserts: [], matches: [], inPlace: [], updates: [], pfcUpdates: [], unmap: [], dropped: [], deletes: [], pairs: [],
     counts: { added: norm.added.length, modified: norm.modified.length, removed: norm.removed.length, inserted: 0, matched: 0, flagged: 0, posted: 0, dropped: 0, skipped: norm.skipped },
   }
   const nowMs = st.now.getTime()
@@ -250,7 +290,10 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
 
   const modify = (t: BankTxn, m: MapRow): void => {
     const f = fieldsOf(t)
-    if (m.role !== 'inserted' || m.state !== 'live') return // matched, dropped, kept: nothing
+    // Plaid's category is Plaid's own data, not a person's: it is kept current on every mapped row, whatever its role or state.
+    // Only a category Plaid sent replaces the stored one (a missing one never erases it). It never changes a category already saved.
+    if (t.pfc && !samePfc(m.pfc, t.pfc)) plan.pfcUpdates.push({ plaidTxnId: m.plaidTxnId, pfc: t.pfc })
+    if (m.role !== 'inserted' || m.state !== 'live') return // matched, dropped, kept: nothing else
     if (sameFields(m, f)) return
     plan.updates.push({ txnId: m.txnId, updatedAt: nextStamp(m.updatedAt, nowMs), ...f })
   }
@@ -262,7 +305,7 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
     if (!budget) { plan.counts.skipped++; return }
 
     const plan0 = planned.get(t.plaidTxnId)
-    if (plan0) { Object.assign(plan0, fieldsOf(t)); return } // the same id twice in one update: last wins
+    if (plan0) { Object.assign(plan0, fieldsOf(t)); plan0.pfc = t.pfc ?? plan0.pfc; return } // the same id twice in one update: last wins
     const m = st.mapped.get(t.plaidTxnId)
     if (m) { if (!consumed.has(m.plaidTxnId)) modify(t, m); return }
 
@@ -271,7 +314,7 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
     if (p && p.role === 'inserted' && (p.state === 'live' || p.state === 'dropped') && !consumed.has(p.plaidTxnId)) {
       consumed.add(p.plaidTxnId)
       plan.inPlace.push({ oldPlaidId: p.plaidTxnId, newPlaidId: t.plaidTxnId, bankAccountId: p.bankAccountId, txnId: p.txnId, bankRef: t.bankRef,
-        updatedAt: nextStamp(p.updatedAt, nowMs), ...fieldsOf(t) })
+        updatedAt: nextStamp(p.updatedAt, nowMs), pfc: t.pfc ?? null, ...fieldsOf(t) })
       plan.counts.posted++
       return
     }
@@ -283,7 +326,7 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
         !claimed.has(c.id) && c.amountCents === t.amountCents && Math.abs(daysBetween(c.postedDate, t.postedDate)) <= BOUNDARY_DAYS)
       if (near.length === 1) {
         claimed.add(near[0].id)
-        plan.matches.push({ plaidTxnId: t.plaidTxnId, bankAccountId: acct.id, txnId: near[0].id })
+        plan.matches.push({ plaidTxnId: t.plaidTxnId, bankAccountId: acct.id, txnId: near[0].id, pfc: t.pfc ?? null })
         plan.counts.matched++
         return
       }
@@ -297,13 +340,14 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
     const id = await dedupeKey({ accountId: acct.accountId, postedDate: t.postedDate, amountCents: t.amountCents, clean: '', occurrence: 0, bankRef: t.bankRef })
     const { n, mk, cat, confidence, flags } = classifyRow(
       { description: t.description, amountCents: t.amountCents, postedDate: t.postedDate, merchantHint: t.merchantName },
-      budget, st.budgetAccounts, st.rules, seenSameDay, { history: st.history })
+      budget, st.budgetAccounts, st.rules, seenSameDay, { history: st.history, plaidCategoryId: resolvePfcCategory(t.pfc, st.categories) })
     seenSameDay.add(sameDayKey(acct.accountId, t.postedDate, t.amountCents))
     const row: NewRow = {
       id, accountId: acct.accountId, bankAccountId: acct.id, plaidTxnId: t.plaidTxnId, bankRef: t.bankRef, ...fieldsOf(t),
       merchantKey: mk.key, merchantName: cat.displayName ?? mk.name, storeNo: n.storeNo, counterpartyLast4: n.counterpartyLast4,
       kind: cat.kind, kindSource: cat.kindSource, categoryId: cat.categoryId, categorySource: cat.categorySource, ruleId: cat.ruleId, confidence,
       needsReview: dupOf ? true : flags.needsReview, reviewReason: dupOf ? 'possible_duplicate' : flags.reason, debtAccountId: cat.debtAccountId, dupOf,
+      pfc: t.pfc ?? null,
     }
     plan.inserts.push(row)
     planned.set(t.plaidTxnId, row)
@@ -392,8 +436,15 @@ const INSERT_TXN = `INSERT INTO transactions (id, account_id, statement_end, imp
   review_reason, pair_id, debt_account_id, principal_cents, interest_cents, note, updated_at, updated_by, included, pending)
   VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, NULL, ?21, NULL, NULL, NULL, ?22, '${WRITER}', 1, ?23)
   ON CONFLICT(id) DO NOTHING`
-const INSERT_MAP = (role: 'inserted' | 'matched') => `INSERT OR IGNORE INTO bank_txns (plaid_txn_id, bank_account_id, txn_id, role, state, dup_of, seen_at, updated_at)
-  VALUES (?1, ?2, ?3, '${role}', 'live', ?4, ?5, ?5)`
+const INSERT_MAP = (role: 'inserted' | 'matched') => `INSERT OR IGNORE INTO bank_txns (plaid_txn_id, bank_account_id, txn_id, role, state, dup_of, seen_at, updated_at,
+  pfc_primary, pfc_detailed, pfc_confidence, pfc_version) VALUES (?1, ?2, ?3, '${role}', 'live', ?4, ?5, ?5, ?6, ?7, ?8, ?9)`
+/** Plaid's category on a mapping row, as the four trailing INSERT_MAP parameters (NULLs when none). */
+const pfcParams = (p: Pfc | null | undefined): [string | null, string | null, string | null, string | null] => [p?.primary ?? null, p?.detailed ?? null, p?.confidence ?? null, p?.version ?? null]
+const UPDATE_PFC = `UPDATE bank_txns SET pfc_primary = ?2, pfc_detailed = ?3, pfc_confidence = ?4, pfc_version = ?5 WHERE plaid_txn_id = ?1`
+// The in-place move of the mapping to the new Plaid id; ?4 = 1 also stores the posted transaction's Plaid category (pfc_* ?5-?8), 0 keeps the stored one.
+const MOVE_MAP = `UPDATE bank_txns SET plaid_txn_id = ?2, state = 'live', updated_at = ?3,
+  pfc_primary = CASE WHEN ?4 = 1 THEN ?5 ELSE pfc_primary END, pfc_detailed = CASE WHEN ?4 = 1 THEN ?6 ELSE pfc_detailed END,
+  pfc_confidence = CASE WHEN ?4 = 1 THEN ?7 ELSE pfc_confidence END, pfc_version = CASE WHEN ?4 = 1 THEN ?8 ELSE pfc_version END WHERE plaid_txn_id = ?1`
 /** The ONLY update of an existing transactions row: the bank's own fields. No category, kind, included, note or updated_by. */
 export const UPDATE_BANK_FIELDS = `UPDATE transactions SET posted_date = ?2, txn_date = ?3, amount_cents = ?4, description = ?5, pending = ?6, updated_at = ?7 WHERE id = ?1`
 export const UPDATE_BANK_FIELDS_REF = `UPDATE transactions SET posted_date = ?2, txn_date = ?3, amount_cents = ?4, description = ?5, pending = ?6, bank_ref = ?8, updated_at = ?7 WHERE id = ?1`
@@ -429,17 +480,18 @@ export function planStatements(db: D1Database, plan: Plan, c: RunCtx): { body: D
       db.prepare(INSERT_TXN).bind(r.id, r.accountId, importId, r.postedDate, r.txnDate, r.amountCents, r.description, r.merchantKey, r.merchantName, r.storeNo,
         r.counterpartyLast4, r.bankRef, r.kind, r.kindSource, r.categoryId, r.categorySource, r.ruleId, r.confidence, r.needsReview ? 1 : 0, r.reviewReason,
         r.debtAccountId, at, r.pending),
-      db.prepare(INSERT_MAP('inserted')).bind(r.plaidTxnId, r.bankAccountId, r.id, r.dupOf, at),
+      db.prepare(INSERT_MAP('inserted')).bind(r.plaidTxnId, r.bankAccountId, r.id, r.dupOf, at, ...pfcParams(r.pfc)),
     )
   }
-  for (const m of plan.matches) unit(db.prepare(INSERT_MAP('matched')).bind(m.plaidTxnId, m.bankAccountId, m.txnId, null, at))
+  for (const m of plan.matches) unit(db.prepare(INSERT_MAP('matched')).bind(m.plaidTxnId, m.bankAccountId, m.txnId, null, at, ...pfcParams(m.pfc)))
   for (const p of plan.inPlace) {
     // The row's bank fields, then the mapping moves to the new id in ONE update (no delete + insert that a batch boundary could split).
     unit(
       db.prepare(UPDATE_BANK_FIELDS_REF).bind(p.txnId, p.postedDate, p.txnDate, p.amountCents, p.description, p.pending, p.updatedAt, p.bankRef),
-      db.prepare(`UPDATE bank_txns SET plaid_txn_id = ?2, state = 'live', updated_at = ?3 WHERE plaid_txn_id = ?1`).bind(p.oldPlaidId, p.newPlaidId, at),
+      db.prepare(MOVE_MAP).bind(p.oldPlaidId, p.newPlaidId, at, p.pfc ? 1 : 0, ...pfcParams(p.pfc)),
     )
   }
+  for (const u of plan.pfcUpdates) unit(db.prepare(UPDATE_PFC).bind(u.plaidTxnId, ...pfcParams(u.pfc)))
   for (const u of plan.updates) unit(db.prepare(UPDATE_BANK_FIELDS).bind(u.txnId, u.postedDate, u.txnDate, u.amountCents, u.description, u.pending, u.updatedAt))
   for (const id of plan.unmap) unit(db.prepare('DELETE FROM bank_txns WHERE plaid_txn_id = ?1').bind(id))
   for (const id of plan.dropped) unit(db.prepare(`UPDATE bank_txns SET state = 'dropped', updated_at = ?2 WHERE plaid_txn_id = ?1 AND role = 'inserted'`).bind(id, at))

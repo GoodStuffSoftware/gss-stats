@@ -35,10 +35,11 @@ export const TICK_QUERY_BUDGET = 600
  * an existing row: 2 ids to look up, 1 posted-facts id, 4 statements (in-place unit 2 + pair unit 2). Removals (1 id, 1 touched
  * id, 2 statements) and plain inserts (1-2 ids, 4 statements) cost less. So, per chunk:
  *   loadState  3 config + ceil(6,000/90) = 67 mapped + 1 boundary read per synced account (50 at link, exchange.ts MAX_ACCOUNTS)
- *              + 1 merchant history read (categorized rows for the update's merchant keys, one indexed read)               = 121
+ *              + 1 merchant history read (categorized rows for the update's merchant keys and names, one indexed read)
+ *              + 1 categories read (only when a new row has a Plaid category the classifier may use)                          = 122
  *   planPairs  ceil(3,000/90) = 34 posted-facts + 1 range read                                                                  =  35
  *   applyPlan  12,000 statements, 50 two-statement units per batch = 120 (+1 for an import row) + 1 tail batch                 = 122
- * 278 in all, rounded up to 280. An Item that gains accounts past 50 later adds one read per account; the 250 margin below covers it.
+ * 279 in all, rounded up to 280. (A modified row's Plaid category is one more one-statement unit, cheaper than the units above.) An Item that gains accounts past 50 later adds one read per account; the 250 margin below covers it.
  */
 export const WORST_CHUNK_QUERIES = 280
 /** Reserved for the reconnect check and the liabilities tick that run after the sync half in the same invocation. */

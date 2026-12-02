@@ -343,7 +343,7 @@ describe('a manual edit is never overwritten', () => {
     const id = txnOf('plaid-a')!
     personEdit(id) // lands after the plan was read as "untouched"
     const zero = { added: 0, modified: 0, removed: 1, inserted: 0, matched: 0, flagged: 0, posted: 0, dropped: 0, skipped: 0 }
-    const plan = { inserts: [], matches: [], inPlace: [], updates: [], unmap: [], dropped: [], deletes: [{ txnId: id, pairId: null }], pairs: [], counts: zero }
+    const plan = { inserts: [], matches: [], inPlace: [], updates: [], pfcUpdates: [], unmap: [], dropped: [], deletes: [{ txnId: id, pairId: null }], pairs: [], counts: zero }
     const runId = one<{ id: number }>('SELECT id FROM bank_sync_runs ORDER BY id DESC LIMIT 1')!.id
     await applyPlan(db.d1, plan, { itemId: ITEM, runId, now: t, runStart: t.toISOString(), pages: 1, nextCursor: 'cur-9' })
     expect(txn(id)).toBeTruthy()
@@ -1051,7 +1051,7 @@ describe('fix A3: cursor base, historical gate, unpair, in-place pairing, chunk 
       const { c, d } = await pairUp()
       personEdit(c)
       const zero = { added: 0, modified: 0, removed: 1, inserted: 0, matched: 0, flagged: 0, posted: 0, dropped: 0, skipped: 0 }
-      const plan = { inserts: [], matches: [], inPlace: [], updates: [], unmap: [], dropped: [], deletes: [{ txnId: c, pairId: d }], pairs: [], counts: zero }
+      const plan = { inserts: [], matches: [], inPlace: [], updates: [], pfcUpdates: [], unmap: [], dropped: [], deletes: [{ txnId: c, pairId: d }], pairs: [], counts: zero }
       const runId = lastRun().id as number
       await applyPlan(db.d1, plan, { itemId: ITEM, runId, now: t, runStart: t.toISOString(), pages: 1, nextCursor: 'cur-9' })
       expect(txn(c)).toBeTruthy()

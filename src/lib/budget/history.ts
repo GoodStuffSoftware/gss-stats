@@ -31,6 +31,8 @@ export interface HistoryRow {
   source: string
   /** How many rows this entry stands for (a grouped read); default 1. */
   count?: number
+  /** False when the read returned this row only because its shown name matched (not its merchant key): it then feeds the name tier only. Default true. */
+  viaKey?: boolean
 }
 
 export interface Tally { total: number; manual: number; byCategory: Map<string, number> }
@@ -53,7 +55,7 @@ export function buildHistory(rows: Iterable<HistoryRow>): History {
     if (r.source !== 'manual' && r.source !== 'rule') continue // 'auto' and 'none' are never evidence
     if (!r.categoryId) continue
     const n = r.count ?? 1
-    add(h.byKey, r.merchantKey, r.categoryId, r.source === 'manual', n)
+    if (r.viaKey !== false) add(h.byKey, r.merchantKey, r.categoryId, r.source === 'manual', n)
     add(h.byName, storeNameKey(r.merchantName), r.categoryId, r.source === 'manual', n)
   }
   return h
@@ -108,4 +110,21 @@ export function historyKeysFor(texts: Iterable<string | null | undefined>, rules
     if (keys.size >= cap) break
   }
   return [...keys]
+}
+
+/**
+ * The shown names (storeNameKey form, which is what SQL.history compares to lower(merchant_name)) the name tier of the history read
+ * must cover: the same texts and the same derivation as historyKeysFor, so every name classifyRow will look up has its rows in the read.
+ */
+export function historyNamesFor(texts: Iterable<string | null | undefined>, cap = 2000): string[] {
+  const names = new Set<string>()
+  for (const text of texts) {
+    if (!text) continue
+    const mk = merchantKey(normalizeDescription(text).clean)
+    if (mk.aggregator) continue
+    const n = storeNameKey(mk.name)
+    if (n !== '') names.add(n)
+    if (names.size >= cap) break
+  }
+  return [...names]
 }
