@@ -41,11 +41,13 @@
     "chart.js": "^4.4.7",
     "chrono-node": "2.10.3",
     "grid-layout-plus": "^1.0.5",
+    "sanitize-html": "^2.18.2",
     "vue": "^3.5.13"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260928.1",
     "@types/node": "^24.19.0",
+    "@types/sanitize-html": "^2.16.2",
     "@vitejs/plugin-vue": "^5.2.1",
     "@vue/test-utils": "^2.5.1",
     "happy-dom": "^20.14.5",
