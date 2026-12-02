@@ -29,6 +29,7 @@ keywords = ["@"]
 regexes = [
   '''(?i)@(?:[a-z0-9-]+\.)*example(?:\.[a-z]+)*$''',   # example.com and its test variants
   '''(?i)^[a-z]@[a-z]\.com$''',                         # a@x.com style fixtures
+  '''(?i)^[a-z]@[a-z]\.test$''',                        # a@b.test fixtures (RFC 2606 reserved test domain)
   '''(?i)^(?:stranger|x)@gmail\.com$''',                # the auth tests' outsiders
   '''(?i)\.iam\.gserviceaccount\.com$''',               # service-account identifiers, not people
   '''^noreply@anthropic\.com$''',                       # the commit trailer in CLAUDE.md

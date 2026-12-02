@@ -6,6 +6,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.92.2] — 2026-12-02
+
+### Fixed
+- **Secret scan passes again.** Made-up test addresses on the reserved .test domain are no longer flagged.
+
 ## [0.92.1] — 2026-12-02
 
 ### Added
