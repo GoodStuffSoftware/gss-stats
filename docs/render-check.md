@@ -35,6 +35,8 @@ The layout to look at is the saved layout: export it once (`wrangler kv key get 
     npx wrangler d1 execute gss-stats-ads --local --file "<S>/d1/gss-stats-ads.sql" -y
     npx wrangler kv key put dashboard:default --path "<S>/layout-prod.json" --binding STATS_CONFIG --local
 
+Budget pages render locally only when that `.dev.vars` also sets `BUDGET_ALLOWED_EMAILS` to the dev-bypass identity.
+
 `.dev.vars` is gitignored; delete it when finished.
 
 ## 4. Serve
