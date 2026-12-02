@@ -117,17 +117,18 @@ export const VIEW_ACCESS_SQL = `SELECT r.status AS status, r.image_key AS image_
 
 /**
  * Who may fetch a receipt's stored content (an email's kept original, or an upload's photo): the owner (the mailbox owner, or the
- * uploader), or (RECEIPTS_SHARE not none, RECEIPTS_IMAGE_SHARE both) another listed person once the receipt is applied. One read.
+ * uploader), or another listed person once the receipt is applied, RECEIPTS_SHARE is not none and `shareBoth` is set (the caller passes
+ * RECEIPTS_ORIGINAL_SHARE=both for an email original, which is owner-only by default; RECEIPTS_IMAGE_SHARE=both for a photo). One read.
  * A photo also needs its `image_key` (the retention sweep clears it); the default `source` is an email's original.
  */
 export async function mayViewOriginal(
-  db: D1Database, id: string, email: string, shareFields: boolean, imageShareBoth: boolean, source: 'email' | 'upload' = 'email',
+  db: D1Database, id: string, email: string, shareFields: boolean, shareBoth: boolean, source: 'email' | 'upload' = 'email',
 ): Promise<boolean> {
   const r = await db.prepare(VIEW_ACCESS_SQL).bind(id, source).first<Row>()
   if (!r) return false
   if (source === 'upload' && (r.image_key === null || r.image_key === undefined)) return false
   if (r.owner === email) return true
-  return shareFields && imageShareBoth && r.status === 'applied'
+  return shareFields && shareBoth && r.status === 'applied'
 }
 
 /** Who may fetch an upload's photo: the uploader, or (RECEIPTS_SHARE not none, RECEIPTS_IMAGE_SHARE both) another listed person once the receipt is applied. */

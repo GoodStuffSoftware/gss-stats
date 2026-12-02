@@ -1,4 +1,4 @@
-// GET /api/budget/email/receipts/<id>/original: 403 off the allowlist, the owner, the other person (applied + RECEIPTS_SHARE + IMAGE_SHARE),
+// GET /api/budget/email/receipts/<id>/original: 403 off the allowlist, the owner, the other person (owner-only by default; applied + RECEIPTS_SHARE + RECEIPTS_ORIGINAL_SHARE=both),
 // one 404 for bad/missing/not allowed, Worker 200/404 passthrough and 502 otherwise, the exact headers, the links' originalUrl,
 // mayViewOriginal's query plan and mayViewImage unchanged. Made-up data (example.com, fake hex ids); the RECEIPTS binding is a mock.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -88,16 +88,43 @@ describe('GET /email/receipts/<id>/original', () => {
     expect(new Headers(init.headers).get('X-Budget-Email')).toBe(A)
   })
 
-  it('the other person gets 200 only when applied, RECEIPTS_SHARE is not none and RECEIPTS_IMAGE_SHARE is both (the default)', async () => {
+  it('the other person gets 404 by default (unset), with owner, and with an unknown or empty value, even when the photo var is both', async () => {
     const applied = mail(1, CONN_A, 'applied')
-    expect((await get(applied, B, { RECEIPTS_SHARE: 'fields' })).status).toBe(200)
-    expect((await get(applied, B, { RECEIPTS_SHARE: 'fields_and_link', RECEIPTS_IMAGE_SHARE: 'both' })).status).toBe(200)
-    expect((await get(applied, B, { RECEIPTS_SHARE: 'fields', RECEIPTS_IMAGE_SHARE: 'owner' })).status).toBe(404)
-    expect((await get(applied, B, { RECEIPTS_SHARE: 'none' })).status).toBe(404)
-    expect((await get(applied, B)).status).toBe(404)
+    for (const share of ['fields', 'fields_and_link']) {
+      expect((await get(applied, B, { RECEIPTS_SHARE: share })).status, `${share} default`).toBe(404)
+      expect((await get(applied, B, { RECEIPTS_SHARE: share, RECEIPTS_IMAGE_SHARE: 'both' })).status, `${share} image both`).toBe(404)
+      for (const value of ['owner', 'OWNER', '', 'bogus', 'true', 'all', 'fields']) {
+        expect((await get(applied, B, { RECEIPTS_SHARE: share, RECEIPTS_ORIGINAL_SHARE: value, RECEIPTS_IMAGE_SHARE: 'both' })).status, `${share} [${value}]`).toBe(404)
+      }
+    }
+    expect(worker).not.toHaveBeenCalled()
+  })
+
+  it('the other person gets 200 only with RECEIPTS_ORIGINAL_SHARE both, the receipt applied and RECEIPTS_SHARE not none', async () => {
+    const applied = mail(1, CONN_A, 'applied')
+    expect((await get(applied, B, { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'both' })).status).toBe(200)
+    expect((await get(applied, B, { RECEIPTS_SHARE: 'fields_and_link', RECEIPTS_ORIGINAL_SHARE: ' Both ' })).status).toBe(200)
+    // the photo var plays no part for an email original
+    expect((await get(applied, B, { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'both', RECEIPTS_IMAGE_SHARE: 'owner' })).status).toBe(200)
+    expect((await get(applied, B, { RECEIPTS_SHARE: 'none', RECEIPTS_ORIGINAL_SHARE: 'both' })).status).toBe(404)
+    expect((await get(applied, B, { RECEIPTS_ORIGINAL_SHARE: 'both' })).status).toBe(404) // RECEIPTS_SHARE unset = none
     for (const [n, status] of ['suggested', 'unmatched', 'dismissed'].entries()) {
       const other = mail(n + 10, CONN_A, status)
-      expect((await get(other, B, { RECEIPTS_SHARE: 'fields' })).status, status).toBe(404)
+      expect((await get(other, B, { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'both' })).status, status).toBe(404)
+    }
+  })
+
+  it('the owner gets 200 in every case, applied or not, whatever the three share vars say', async () => {
+    for (const [n, status] of ['applied', 'suggested', 'unmatched', 'dismissed'].entries()) {
+      const id = mail(n + 1, CONN_A, status)
+      for (const share of [undefined, 'none', 'fields', 'fields_and_link']) {
+        for (const original of [undefined, 'owner', 'both', 'bogus']) {
+          const extra: Record<string, string> = {}
+          if (share !== undefined) extra.RECEIPTS_SHARE = share
+          if (original !== undefined) extra.RECEIPTS_ORIGINAL_SHARE = original
+          expect((await get(id, A, extra)).status, `${status} ${share} ${original}`).toBe(200)
+        }
+      }
     }
   })
 
@@ -251,17 +278,49 @@ describe('links: originalUrl', () => {
     return { text: await res.clone().text(), links: ((await res.json()) as { links: Record<string, Record<string, unknown>> }).links }
   }
 
-  it('an email receipt gets originalUrl for its owner, and for the other person only when share is not none and image share is both', async () => {
+  it('an email receipt gets originalUrl for its owner always, and for the other person only with RECEIPTS_ORIGINAL_SHARE both and share not none', async () => {
     const ta = insertTxn(db)
     const id = mail(1, CONN_A)
     apply(id, ta)
     const url = `/api/budget/email/receipts/${id}/original`
     expect((await post(A, [ta], { RECEIPTS_SHARE: 'none' })).links[ta].originalUrl).toBe(url)
-    expect((await post(A, [ta], { RECEIPTS_SHARE: 'fields', RECEIPTS_IMAGE_SHARE: 'owner' })).links[ta].originalUrl).toBe(url)
-    expect((await post(B, [ta], { RECEIPTS_SHARE: 'fields' })).links[ta].originalUrl).toBe(url)
-    expect((await post(B, [ta], { RECEIPTS_SHARE: 'fields', RECEIPTS_IMAGE_SHARE: 'both' })).links[ta].originalUrl).toBe(url)
-    expect('originalUrl' in (await post(B, [ta], { RECEIPTS_SHARE: 'fields', RECEIPTS_IMAGE_SHARE: 'owner' })).links[ta]).toBe(false)
-    expect((await post(B, [ta], { RECEIPTS_SHARE: 'none' })).links[ta]).toBeUndefined()
+    expect((await post(A, [ta], { RECEIPTS_SHARE: 'fields' })).links[ta].originalUrl).toBe(url)
+    expect((await post(A, [ta], { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'owner', RECEIPTS_IMAGE_SHARE: 'owner' })).links[ta].originalUrl).toBe(url)
+    expect((await post(B, [ta], { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'both' })).links[ta].originalUrl).toBe(url)
+    expect((await post(B, [ta], { RECEIPTS_SHARE: 'fields_and_link', RECEIPTS_ORIGINAL_SHARE: 'both', RECEIPTS_IMAGE_SHARE: 'owner' })).links[ta].originalUrl).toBe(url)
+    expect((await post(B, [ta], { RECEIPTS_SHARE: 'none', RECEIPTS_ORIGINAL_SHARE: 'both' })).links[ta]).toBeUndefined()
+  })
+
+  it('the other person gets the fields but no originalUrl by default, with owner, with an unknown value, and when only the photo var is both', async () => {
+    const ta = insertTxn(db)
+    const id = mail(1, CONN_A)
+    apply(id, ta)
+    for (const extra of [
+      { RECEIPTS_SHARE: 'fields' },
+      { RECEIPTS_SHARE: 'fields_and_link' },
+      { RECEIPTS_SHARE: 'fields', RECEIPTS_IMAGE_SHARE: 'both' },
+      { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'owner' },
+      { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: '' },
+      { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'bogus', RECEIPTS_IMAGE_SHARE: 'both' },
+    ] as Record<string, string>[]) {
+      const link = (await post(B, [ta], extra)).links[ta]
+      expect(link.merchant, JSON.stringify(extra)).toBe('Invented Shop')
+      expect('originalUrl' in link, JSON.stringify(extra)).toBe(false)
+      // and the route agrees: what links withholds, the route 404s
+      expect((await get(id, B, extra)).status, JSON.stringify(extra)).toBe(404)
+    }
+  })
+
+  it('originalUrl is offered exactly when the route would answer (the other person, both settings)', async () => {
+    const ta = insertTxn(db)
+    const id = mail(1, CONN_A)
+    apply(id, ta)
+    for (const original of [undefined, 'owner', 'both']) {
+      const extra: Record<string, string> = { RECEIPTS_SHARE: 'fields' }
+      if (original) extra.RECEIPTS_ORIGINAL_SHARE = original
+      const offered = 'originalUrl' in (await post(B, [ta], extra)).links[ta]
+      expect(offered, String(original)).toBe((await get(id, B, extra)).status === 200)
+    }
   })
 
   it('the URL is the opaque receipt id only: no email address, gmail id or connection id', async () => {
@@ -274,17 +333,25 @@ describe('links: originalUrl', () => {
     const url = String(own.links[ta].originalUrl)
     expect(url).toMatch(/^\/api\/budget\/email\/receipts\/r[0-9a-f]{16}\/original$/)
     for (const secret of ['@', 'example.com', gmailId, CONN_A, CONN_B]) expect(url).not.toContain(secret)
-    const other = await post(B, [ta], { RECEIPTS_SHARE: 'fields' })
+    const other = await post(B, [ta], { RECEIPTS_SHARE: 'fields', RECEIPTS_ORIGINAL_SHARE: 'both' })
     expect(other.links[ta].originalUrl).toBe(url)
     for (const secret of ['example.com', gmailId, CONN_A]) expect(other.text).not.toContain(secret)
   })
 
-  it('an upload gets imageUrl and never originalUrl', async () => {
+  it('an upload gets imageUrl and never originalUrl; the other person keeps the photo rule, whatever RECEIPTS_ORIGINAL_SHARE says', async () => {
     const ta = insertTxn(db)
     const id = upload(1, A)
     apply(id, ta)
     const link = (await post(A, [ta], { RECEIPTS_SHARE: 'fields' })).links[ta]
     expect(link.imageUrl).toBe(`/api/budget/uploads/${id}/image`)
     expect('originalUrl' in link).toBe(false)
+    for (const original of [undefined, 'owner', 'both']) {
+      const extra: Record<string, string> = { RECEIPTS_SHARE: 'fields' }
+      if (original) extra.RECEIPTS_ORIGINAL_SHARE = original
+      const other = (await post(B, [ta], extra)).links[ta]
+      expect(other.imageUrl, String(original)).toBe(`/api/budget/uploads/${id}/image`) // IMAGE_SHARE default both
+      expect('originalUrl' in other).toBe(false)
+      expect('imageUrl' in (await post(B, [ta], { ...extra, RECEIPTS_IMAGE_SHARE: 'owner' })).links[ta], String(original)).toBe(false)
+    }
   })
 })

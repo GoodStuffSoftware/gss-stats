@@ -2,7 +2,8 @@
 //
 // GET /api/budget/email/receipts/<id>/original: the kept, sanitized copy of a receipt email, as JSON for the lightbox to render
 // in a sandboxed frame (plan: receipts-lightbox section 2). Who may: the mailbox owner, or (RECEIPTS_SHARE not `none`,
-// RECEIPTS_IMAGE_SHARE `both`) another listed person once the receipt is applied (`mayViewOriginal`, the photo rule). A bad id, a
+// RECEIPTS_ORIGINAL_SHARE `both`, off by default: the copy is the owner's mail) another listed person once the receipt is applied
+// (`mayViewOriginal`). The photo var RECEIPTS_IMAGE_SHARE does not apply. A bad id, a
 // missing receipt and a receipt the caller may not see are the same 404. A caller off the allowlist is 403 (the budget middleware
 // and `defineRoute`). The answer is JSON with `nosniff`, so it never renders as a page if opened directly.
 //
@@ -14,7 +15,7 @@
 
 import { defineRoute } from '../../../../../_lib/budgetDb'
 import { RECEIPT_ID_RE, mayViewOriginal } from '../../../../../_lib/receiptsDb'
-import { callWorker, imageShareBoth, readCapped, type UploadsEnv } from '../../../../../_lib/receiptUploads'
+import { callWorker, originalShareBoth, readCapped, type UploadsEnv } from '../../../../../_lib/receiptUploads'
 import { shareMode } from '../../links'
 
 export const ORIGINAL_HEADERS = {
@@ -40,7 +41,7 @@ export const onRequest = defineRoute({
     const id = String((ctx.params as Record<string, unknown>).id ?? '')
     if (!RECEIPT_ID_RE.test(id)) return notFoundReply()
     const email = ctx.data.budgetEmail!
-    if (!(await mayViewOriginal(env.BUDGET_DB!, id, email, shareMode(env.RECEIPTS_SHARE) !== 'none', imageShareBoth(env.RECEIPTS_IMAGE_SHARE)))) return notFoundReply()
+    if (!(await mayViewOriginal(env.BUDGET_DB!, id, email, shareMode(env.RECEIPTS_SHARE) !== 'none', originalShareBoth(env.RECEIPTS_ORIGINAL_SHARE)))) return notFoundReply()
     try {
       const res = await callWorker(env, `/original?id=${id}`, { method: 'GET' }, email)
       if (res.status === 200 || res.status === 404) {
