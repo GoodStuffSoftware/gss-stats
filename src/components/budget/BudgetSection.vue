@@ -21,6 +21,7 @@ import { sameSavedView, type SavedView } from '../../lib/budget/savedView'
 import { createPrefsSaver, fetchServerView, putServerView, VIEW_SAVE_DELAY_MS } from '../../lib/budget/txnPrefsStore'
 import BudgetFilters from './BudgetFilters.vue'
 import BudgetTable from './BudgetTable.vue'
+import AssetsPage from './AssetsPage.vue'
 import LoansPage from './LoansPage.vue'
 import ReceiptsPage from './ReceiptsPage.vue'
 import BanksPage from './BanksPage.vue'
@@ -438,8 +439,15 @@ onBeforeUnmount(() => {
           @person="setPerson"
         />
 
+        <AssetsPage
+          v-if="state.page === 'assets'"
+          :person="state.person === 'all' ? null : state.person"
+          :people="meta.people"
+          :dark="dark"
+        />
+
         <LoansPage
-          v-if="state.page === 'loans'"
+          v-else-if="state.page === 'loans'"
           :person="state.person === 'all' ? null : state.person"
           :loan-id="state.loan"
           :from="loanFrom"

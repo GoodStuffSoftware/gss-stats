@@ -225,6 +225,8 @@ const budgetLoanFromOverview = ref(false)
 const budgetCrumbs = computed(() =>
   budgetPage.value === 'banks'
     ? [{ key: 'budget', label: 'Budget' }, { key: 'banks', label: 'Banks' }]
+    : budgetPage.value === 'assets'
+    ? [{ key: 'budget', label: 'Budget' }, { key: 'assets', label: 'Assets' }]
     : budgetPage.value === 'receipts'
     ? [{ key: 'budget', label: 'Budget' }, { key: 'receipts', label: 'Receipts' }]
     : budgetPage.value === 'loans' && !budgetLoanFromOverview.value ? [{ key: 'budget', label: 'Budget' }, { key: 'loans', label: 'Loans' }] : [{ key: 'budget', label: 'Budget' }],

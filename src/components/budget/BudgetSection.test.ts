@@ -16,6 +16,7 @@ import DebtDetail from './DebtDetail.vue'
 import DrillPie from '../charts/DrillPie.vue'
 import DebtPanel from './DebtPanel.vue'
 import LoansList from './LoansList.vue'
+import AssetsPage from './AssetsPage.vue'
 import LoansPage from './LoansPage.vue'
 import ReceiptsPage from './ReceiptsPage.vue'
 import SpendingPanel from './SpendingPanel.vue'
@@ -41,6 +42,8 @@ const DEBTS: DebtSlice[] = [
   { accountId: 'acct-1', label: 'Card A', kind: 'card', last4: '0001', personId: 'p1', balanceCents: 90000, asOf: '2026-10-31', source: 'statement', aprBp: 1999, creditLimitCents: 500000 },
 ]
 
+const EMPTY_ASSETS = { assetsCents: 0, debtsCents: 0, netWorthCents: 0, cosignedCents: 0, byType: [], byTax: { taxable: 0, retirement: 0, property: 0 }, assets: [], debts: [], firstDay: null }
+
 interface Routes {
   access?: () => Response
   meta?: () => Response
@@ -49,6 +52,7 @@ interface Routes {
   transactions?: (u: URL) => Response
   debtDetail?: (id: string) => Response
   loans?: (u: URL) => Response
+  assets?: (u: URL) => Response
   prefs?: (init: RequestInit | undefined) => Response | Promise<Response>
 }
 let fetchMock: ReturnType<typeof vi.fn>
@@ -63,6 +67,7 @@ function route(r: Routes = {}) {
       case '/api/budget/meta': return r.meta ? r.meta() : json(META)
       case '/api/budget/summary': return r.summary ? r.summary(u) : json(SUMMARY)
       case '/api/budget/debts': return r.debts ? r.debts(u) : json({ debts: DEBTS })
+      case '/api/budget/assets': return r.assets ? r.assets(u) : json(EMPTY_ASSETS)
       case '/api/budget/loans': return r.loans ? r.loans(u) : json({ debts: [], months: [] })
       case '/api/budget/transactions': return r.transactions ? r.transactions(u) : json(EMPTY_PAGE)
       default:
@@ -327,6 +332,18 @@ describe('BudgetSection: data', () => {
     expect(w.findComponent(SpendingPanel).exists()).toBe(false)
     expect(w.findComponent(BudgetTable).exists()).toBe(false)
     expect(w.emitted('page')?.[0]).toEqual(['loans'])
+  })
+
+  it('opens on the Assets page from b_page=assets: person picker, no range, no overview panels; person is passed', async () => {
+    route()
+    const w = await mountSection('/?section=budget&b_page=assets&b_person=p1')
+    expect(w.findComponent(AssetsPage).props('person')).toBe('p1')
+    expect(w.find('[data-testid="budget-date-input"]').exists()).toBe(false)
+    expect(w.findComponent(SpendingPanel).exists()).toBe(false)
+    expect(w.findComponent(BudgetTable).exists()).toBe(false)
+    expect(w.findComponent(LoansPage).exists()).toBe(false)
+    expect(callsTo('/api/budget/assets')[0][0]).toBe('/api/budget/assets?person=p1')
+    expect(w.emitted('page')?.[0]).toEqual(['assets'])
   })
 
   it('opens on the Receipts page from a deep link with email: no range, no overview table; page reported', async () => {
