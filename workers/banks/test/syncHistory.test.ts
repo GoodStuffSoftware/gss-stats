@@ -2,7 +2,7 @@
 // what a person or a rule filed the same merchant under before; the history read is skipped when nothing is inserted; the re-categorize
 // gate and the receipts rematch call hang off the same insert count. Plaid is a stub, D1 is the fake over the real migrations, every
 // value is made up. (The re-categorize pass itself: recategorize.test.ts; the sync's other rules: apply.test.ts.)
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
 import { merchantKey } from '../../../src/lib/budget/merchant'
 import { normalizeDescription } from '../../../src/lib/budget/normalize'
@@ -143,10 +143,10 @@ describe('a sync that inserts a row uses history', () => {
 describe('the cron: re-categorize gate and receipts rematch', () => {
   const REMATCH = ['https://receipts/rematch', { method: 'POST' }]
   const deps = () => ({ fetch: stubFetch, now: () => t })
-  let ctx: { waitUntil: ReturnType<typeof vi.fn> }
+  let ctx: { waitUntil: Mock<(p: Promise<any>) => void> }
   beforeEach(async () => {
     await seedWorld()
-    ctx = { waitUntil: vi.fn() }
+    ctx = { waitUntil: vi.fn<(p: Promise<any>) => void>() }
   })
 
   it('an insert: runs the re-categorize pass and fires the rematch once, through ctx.waitUntil', async () => {
