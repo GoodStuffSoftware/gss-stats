@@ -6,6 +6,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Synced bank rows pick their category from your past purchases** — a new bank transaction takes the category you (or a rule) gave the same merchant before, and rows already waiting in Needs review for lack of a category are re-checked automatically.
+- **Receipts are matched right after a bank sync** — new bank rows are offered to your open receipts as soon as they arrive.
+
 ## [0.92.1] — 2026-12-02
 
 ### Added
