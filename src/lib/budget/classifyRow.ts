@@ -9,6 +9,7 @@ import { lookupHistory, type History, type HistoryTier } from './history'
 import { SPENDING_KINDS } from './types'
 import { storeSplitReview } from './storeSplit'
 import { reviewFlags } from './review'
+import { PFC_CONFIDENCE } from './plaidCategory'
 
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)))
 
@@ -26,8 +27,8 @@ export interface ClassifyExtras {
   /** The evidence of earlier person- or rule-made categories (history.ts). */
   history?: History | null
   /**
-   * STAGE 2 SLOT, empty in stage 1 (no caller sets it): the bank's own category already mapped to one of our category ids.
-   * It is used after the rules and the history, before the keyword map, so a person's own past choices always beat it.
+   * The bank's own category already mapped to one of our category ids (plaidCategory.ts resolvePfcCategory; null = none or not trusted).
+   * Used after the rules and the history, before the keyword map, so a person's own past choices always beat it. Saved 'auto' at PFC_CONFIDENCE.
    */
   plaidCategoryId?: string | null
 }
@@ -70,12 +71,14 @@ export function classifyRow(
     if (r2) { input = hinted; rule = r2 }
   }
   // 2. History (a spending kind only; transfers, card payments and the like carry no category; a hidden merchant has no identity to look up).
-  // 3. STAGE 2 SLOT: extras.plaidCategoryId. 4. The keyword map. Whichever comes first becomes the 'auto' guess; a rule's category beats it in categorize().
+  // 3. The bank's own category: extras.plaidCategoryId. 4. The keyword map. Whichever comes first becomes the 'auto' guess; a rule's category beats it in categorize().
   const hit = !rule?.setCategoryId && SPENDING_KINDS.includes(guess.kind) && !mk.aggregator
     ? lookupHistory(extras.history, [mk.key, ...(hintKey ? [hintKey.key] : [])], [mk.name, ...(hintKey ? [hintKey.name] : [])])
     : null
-  const autoCat = hit?.categoryId ?? extras.plaidCategoryId ?? autoCategory(n.clean) ?? (guess.kind === 'fee' ? 'fees' : null)
-  const cat = categorize(input, rules, { kind: guess.kind, kindSource: guess.source, kindConfidence: guess.confidence, categoryId: autoCat })
+  const plaidId = !hit && extras.plaidCategoryId ? extras.plaidCategoryId : null
+  const autoCat = hit?.categoryId ?? plaidId ?? autoCategory(n.clean) ?? (guess.kind === 'fee' ? 'fees' : null)
+  const cat = categorize(input, rules, { kind: guess.kind, kindSource: guess.source, kindConfidence: guess.confidence, categoryId: autoCat,
+    ...(plaidId && autoCat === plaidId ? { categoryConfidence: PFC_CONFIDENCE } : {}) })
   const split = storeSplitReview(input, cat.rule, rules)
   const confidence = clamp(cat.confidence + split.confidenceDelta)
   const flags = reviewFlags({ ...cat, ...input, confidence, split, aggregator: mk.aggregator, counterpartyLast4: n.counterpartyLast4,

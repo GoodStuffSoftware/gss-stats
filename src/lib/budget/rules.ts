@@ -34,6 +34,8 @@ export interface AutoGuess {
   kindSource: 'hint' | 'auto'
   kindConfidence: number
   categoryId: string | null
+  /** Confidence of `categoryId` when it is not the keyword map's (a Plaid-hinted category, plaidCategory.ts PFC_CONFIDENCE); default 55. */
+  categoryConfidence?: number
 }
 
 export interface Categorized {
@@ -124,7 +126,7 @@ export function categorize(t: RuleInput, rules: readonly MerchantRule[], auto: A
   const debtAccountId = cur?.kindSource === 'manual' ? cur.debtAccountId : (rule?.debtAccountId ?? null)
   let confidence: number
   if (ruleApplied && (kindSource === 'rule' || categorySource === 'rule')) confidence = ruleApplied.confidence
-  else if (spendingKind(kind)) confidence = categoryId ? 55 : 30
+  else if (spendingKind(kind)) confidence = categoryId ? (categorySource === 'auto' ? auto.categoryConfidence ?? 55 : 55) : 30
   else confidence = kindSource === 'hint' ? 100 : auto.kindConfidence
   return { kind, kindSource, categoryId, categorySource, ruleId: rule?.id ?? cur?.ruleId ?? null,
     debtAccountId, confidence, displayName: rule?.displayName ?? null, rule }

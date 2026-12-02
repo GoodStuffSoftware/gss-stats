@@ -2,6 +2,7 @@
 // /transactions/sync update in memory, and turning a Plaid transaction into our fields. Nothing here writes except
 // the claim, the run row and its finish. The apply half (D1 writes) is apply.ts. Logs: counts and codes only.
 import { maskDigits } from '../../../src/lib/budget/mask'
+import { parsePfc, type Pfc } from '../../../src/lib/budget/plaidCategory'
 import { PlaidError, PlaidTimeoutError, type PlaidClient } from './plaid'
 
 // Bank-row classification is src/lib/budget/classifyRow.ts (the statement load's own call); apply.ts imports it from there.
@@ -143,6 +144,8 @@ export interface PlaidTxn {
   merchant_name?: unknown
   pending?: unknown
   pending_transaction_id?: unknown
+  /** { primary, detailed, confidence_level, version }; absent or null for some rows. No version option is sent: the account's default applies and `version` says which. */
+  personal_finance_category?: unknown
 }
 export interface PlaidRemoved {
   transaction_id?: unknown
@@ -276,13 +279,15 @@ export interface BankTxn {
   pending: 0 | 1
   pendingTransactionId: string | null
   bankRef: string
-  /** Digits masked, whitespace collapsed, at most 300. The classifier input; Plaid's own category is not stored. */
+  /** Digits masked, whitespace collapsed, at most 300. The classifier input. */
   description: string
   /**
    * Plaid's cleaned merchant name when it differs from the description (masked like it), else null. Only a second wording for the
    * classifier's rule and history lookups (classifyRow merchantHint); never stored, so the description stays what it was.
    */
   merchantName: string | null
+  /** Plaid's own category (stored in bank_txns.pfc_*; a category hint for the classifier), null when Plaid sent none. */
+  pfc?: Pfc | null
 }
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -319,5 +324,6 @@ export function normalize(t: PlaidTxn): BankTxn | null {
     bankRef: `plaid:${id}`,
     description,
     merchantName: mn !== '' && mn !== description ? mn : null,
+    pfc: parsePfc(t.personal_finance_category),
   }
 }
