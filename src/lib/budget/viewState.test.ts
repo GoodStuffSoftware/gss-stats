@@ -1050,8 +1050,11 @@ describe('saved view: build and restore patch', () => {
     const state: BudgetViewState = { ...defaultViewState(TODAY), tab: 'debts', person: 'pat', debt: 'acct-1', path: [{ level: 'category', key: 'fun', label: 'Fun' }], reviewOnly: true }
     expect(savedViewOfState({ ...state, tab: 'both' }, TODAY).tab).toBe('both')
     expect(savedViewOfState(state, TODAY)).toEqual({
-      tab: 'debts', page: 'overview', path: [{ level: 'category', key: 'fun', label: 'Fun' }], groupBy: 'merchant', review: true, debt: 'acct-1', range: { preset: 'this-month' }, person: 'pat',
+      tab: 'debts', page: 'overview', path: [{ level: 'category', key: 'fun', label: 'Fun' }], groupBy: 'merchant', review: false, debt: 'acct-1', range: { preset: 'this-month' }, person: 'pat',
     })
+  })
+  it('savedViewOfState never saves Needs review (the toggle starts off on every open)', () => {
+    expect(savedViewOfState({ ...defaultViewState(TODAY), reviewOnly: true }, TODAY).review).toBe(false)
   })
   it('savedViewOfState keeps a custom range with its dates, trims long labels and drops a path it cannot save', () => {
     const r = { ...defaultViewState(TODAY), from: '2026-01-05', to: '2026-02-09', path: [{ level: 'category' as const, key: 'fun', label: 'L'.repeat(100) }] }
@@ -1062,9 +1065,15 @@ describe('saved view: build and restore patch', () => {
     expect(savedViewOfState(long, TODAY).path).toEqual([])
     expect(parseSavedView(savedViewOfState(r, TODAY), true)).not.toBeNull()
   })
+  it('restorePatch never restores Needs review, even from an older block that saved it; the other saved keys still restore', () => {
+    expect(saved.review).toBe(true)
+    const p = restorePatch(saved, ctx)
+    expect(p.reviewOnly).toBe(false)
+    expect(p).toMatchObject({ person: 'pat', groupBy: 'account', tab: 'debts', debt: 'acct-1' })
+  })
   it('restorePatch: preset recomputed on today, the first step now and the second held back', () => {
     expect(restorePatch(saved, ctx)).toEqual({
-      from: '2026-10-01', to: '2026-10-31', person: 'pat', groupBy: 'account', reviewOnly: true, tab: 'debts', page: 'overview',
+      from: '2026-10-01', to: '2026-10-31', person: 'pat', groupBy: 'account', reviewOnly: false, tab: 'debts', page: 'overview',
       path: [{ level: 'category', key: 'fun', label: 'Fun' }], pendingStep: { level: 'merchant', key: 'acme', label: 'Acme' }, debt: 'acct-1',
     })
   })

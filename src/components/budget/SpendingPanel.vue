@@ -24,6 +24,7 @@
 //   group-by(g)            the second-level grouping switch.
 //   review-only(on)        the "Needs review (n)" toggle.
 //   select-purchase(id)    a purchase slice was picked: the table scrolls to and highlights that row.
+//   jump-to-list           the "Transactions ↓" link under the Total (shown while `jump` is on).
 import { computed, ref, watch } from 'vue'
 import { donutSizeKey, readLegendSide, writeLegendSide, type LegendSide } from '../../lib/budget/panelVisibility'
 import { spendingSlices } from '../../lib/budget/pieModel'
@@ -51,6 +52,8 @@ const props = defineProps<{
   reviewOnly: boolean
   dark: boolean
   refreshing: boolean
+  /** The list starts below the first screen: offer a jump to it under the Total. */
+  jump?: boolean
 }>()
 const emit = defineEmits<{
   drill: [step: DrillStep]
@@ -58,6 +61,7 @@ const emit = defineEmits<{
   'group-by': [g: GroupBy]
   'review-only': [on: boolean]
   'select-purchase': [txnId: string]
+  'jump-to-list': []
 }>()
 
 // Which side of the donut the legend takes in the wide layout: remembered on this device.
@@ -133,6 +137,7 @@ watch(
       <p class="sp-total" data-testid="spending-total">
         <span class="sp-total-label">Total</span>
         <strong class="sp-total-value">{{ formatAmount(summary.totalCents) }}</strong>
+        <button v-if="jump" type="button" class="sp-jump" data-testid="jump-to-list" @click="emit('jump-to-list')">Transactions ↓</button>
       </p>
     </div>
 
@@ -225,6 +230,23 @@ watch(
 .sp-total-value {
   font-size: 22px;
   font-variant-numeric: tabular-nums;
+}
+.sp-jump {
+  flex-basis: 100%;
+  text-align: left;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--ink-2));
+  font: inherit;
+  font-size: 14px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.sp-jump:focus-visible {
+  outline: 2px solid rgb(var(--amber));
+  outline-offset: -2px;
 }
 .sp-body {
   min-width: 0;

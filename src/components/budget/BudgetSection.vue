@@ -11,7 +11,7 @@
 // Edit controls follow the access probe, NOT the site's view-only flag (a listed site viewer has full
 // Budget rights); the server is the real check on every write.
 // Props: `dark` (site theme), `today` (YYYY-MM-DD, tests only).
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchDebtDetail, fetchDebts, fetchMeta, fetchSummary, probeAccess, resetAccessProbe } from '../../lib/budget/clientRead'
 import { migrateLegacyTab, type LegacyChoice } from '../../lib/budget/panelVisibility'
 import type { Account, Category, DebtDetail, DebtSlice, IsoDate, MetaResponse, SummaryResponse } from '../../lib/budget/types'
@@ -298,6 +298,49 @@ function onDebtSaved() {
   debtsRefresh.value++
 }
 
+// ── The transactions list: its heading, the empty state, the jump to it ──────────────────────────────────────
+// The heading names the view the rows are for (the live drill, the same one the table queries). With Needs review on and
+// no review rows in the drill, the list says so and offers the one way back; the other filters (Filters, search) are the
+// table toolbar's own and keep its Clear.
+const listHeading = computed(() => {
+  const where = state.path.length ? state.path.map((s) => s.label).join(' › ') : 'All spending'
+  return `Transactions · ${where}${state.reviewOnly ? ' · needs review' : ''}`
+})
+const reviewEmpty = computed(() => state.reviewOnly && !!summary.value && !summaryLoading.value && !pieIsStale.value && summary.value.reviewCount === 0)
+const tableEl = ref<HTMLElement | null>(null)
+const headingEl = ref<HTMLElement | null>(null)
+// The list starts below the first screen (a phone, the chart and its legend above it): the Total offers a jump to it.
+const listBelowFold = ref(false)
+function measureList() {
+  const el = tableEl.value
+  if (!el || state.page !== 'overview' || !showSpending.value) {
+    listBelowFold.value = false
+    return
+  }
+  listBelowFold.value = el.getBoundingClientRect().top + window.scrollY > window.innerHeight
+}
+function jumpToList() {
+  const el = tableEl.value
+  if (!el) return
+  const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  el.scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
+  headingEl.value?.focus({ preventScroll: true })
+}
+watch([summary, () => state.tab, () => state.page, narrow, () => state.path.length], () => void nextTick(measureList), { flush: 'post' })
+let sectionObserver: ResizeObserver | null = null
+const sectionEl = ref<HTMLElement | null>(null)
+onMounted(() => {
+  window.addEventListener('resize', measureList)
+  if (typeof ResizeObserver !== 'undefined' && sectionEl.value) {
+    sectionObserver = new ResizeObserver(measureList)
+    sectionObserver.observe(sectionEl.value)
+  }
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', measureList)
+  sectionObserver?.disconnect()
+})
+
 // ── Table / edits ─────────────────────────────────────────────────────────────────────────────────────────
 function onEdited() {
   refreshKey.value++
@@ -348,7 +391,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="budget-section" :class="{ 'is-both': isBoth }" aria-label="Budget" data-testid="budget-section">
+  <section ref="sectionEl" class="budget-section" :class="{ 'is-both': isBoth }" aria-label="Budget" data-testid="budget-section">
     <p v-if="access === 'checking'" class="b-note" role="status">Loading Budget…</p>
     <p v-else-if="access === 'denied'" class="b-note" data-testid="budget-unavailable">Budget isn't available for this account</p>
     <p v-else-if="access === 'expired'" class="b-note" role="alert">Your sign-in session expired. Sign in again to open Budget.</p>
@@ -441,6 +484,8 @@ onBeforeUnmount(() => {
               :solo="solo"
               :both="isBoth"
               :refreshing="summaryLoading"
+              :jump="listBelowFold"
+              @jump-to-list="jumpToList"
               @drill="onDrill"
               @crumb="popTo"
               @group-by="setGroupBy"
@@ -481,9 +526,14 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="b-table" :class="{ active: showSpending }" data-pane="table">
-          <h2 class="b-h2">Transactions</h2>
+        <div ref="tableEl" class="b-table" :class="{ active: showSpending }" data-pane="table">
+          <h2 id="b-txn-heading" ref="headingEl" class="b-h2" tabindex="-1" data-testid="txn-heading">{{ listHeading }}</h2>
+          <div v-if="reviewEmpty" class="b-note b-empty" data-testid="txn-empty">
+            <span>No transactions need review here. The list is filtered by Needs review.</span>
+            <button type="button" class="btn" data-testid="txn-empty-clear" @click="setReviewOnly(false)">Show all transactions</button>
+          </div>
           <BudgetTable
+            v-else
             :query="txnQuery"
             :categories="meta.categories"
             :accounts="meta.accounts"
@@ -524,6 +574,12 @@ onBeforeUnmount(() => {
   font-size: 14px;
   font-weight: 600;
 }
+.b-h2:focus {
+  outline: none; /* a programmatic focus target for the jump link, not a control */
+}
+.b-empty {
+  margin: 8px 0;
+}
 .b-tabs {
   display: flex;
   border-bottom: 1px solid rgb(var(--line));
@@ -560,6 +616,22 @@ onBeforeUnmount(() => {
 .b-pane:not(.active),
 .b-table:not(.active) {
   display: none;
+}
+@media (max-width: 1023.98px) {
+  /* Both stacked: the list follows the spending pane, the debts pane comes after it (the grid dissolves so the three
+   * can be ordered). The other tabs show one pane, so nothing there changes. */
+  .is-both .b-grid {
+    display: contents;
+  }
+  .is-both .b-pane[data-pane='spending'] {
+    order: 1;
+  }
+  .is-both .b-table {
+    order: 2;
+  }
+  .is-both .b-pane[data-pane='debts'] {
+    order: 3;
+  }
 }
 @media (min-width: 1024px) {
   /* Both side by side. The grid has shared rows and each panel takes them as a subgrid, so the same part of each panel
