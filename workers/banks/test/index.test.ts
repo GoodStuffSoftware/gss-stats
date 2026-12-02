@@ -146,13 +146,13 @@ describe('the re-categorize pass: when statement rows ride along', () => {
   const passes = () => vi.mocked(recategorize).mock.calls
   const optsOf = (i = 0) => passes()[i]![4]
   // The sync step is told what it "did"; the rest of the tick (backfill, reconnect, liabilities) runs against an empty fake and is harmless.
-  const syncInserts = (n: number) => vi.mocked(syncTick).mockImplementation(async (_e, _f, _k, _n, budget) => { if (budget) budget.inserted = n })
+  const syncInserts = (n: number) => vi.mocked(syncTick).mockImplementation(async (_e, _f, _k, _n, budget) => { if (budget) budget.inserted = n; return n })
   const mocked = (fn: unknown) => fn as ReturnType<typeof vi.fn>
 
   beforeEach(() => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
     mocked(recategorize).mockReset().mockResolvedValue(0)
-    mocked(syncTick).mockReset().mockResolvedValue(undefined)
+    mocked(syncTick).mockReset().mockResolvedValue(0)
     mocked(pfcBackfillTick).mockReset().mockResolvedValue(0)
   })
 
@@ -213,7 +213,7 @@ describe('a pass with 2,500 statement candidates (production, minute 5)', () => 
     fdb = await createBudgetDb({ seed: false })
     vi.spyOn(console, 'log').mockImplementation(() => undefined)
     vi.mocked(recategorize).mockReset().mockImplementation(((await vi.importActual<typeof import('../src/recategorize')>('../src/recategorize')).recategorize) as never)
-    vi.mocked(syncTick).mockReset().mockResolvedValue(undefined)
+    vi.mocked(syncTick).mockReset().mockResolvedValue(0)
     vi.mocked(pfcBackfillTick).mockReset().mockResolvedValue(0)
     run(`INSERT INTO accounts (id, label, kind) VALUES ('chk', 'Everyday Checking', 'checking')`)
     run(`INSERT INTO imports (id, source_label, created_at, created_by, rows_in) VALUES ('imp-stmt', 'Statements', '2026-11-05T00:00:00Z', 'seed@example.com', 1)`)
