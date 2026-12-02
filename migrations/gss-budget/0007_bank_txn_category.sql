@@ -1,16 +1,17 @@
 -- Database gss-budget, binding BUDGET_DB. Plaid's own category on synced rows (docs/adr/0009-bank-links-plaid.md, stage 2 of the
--- bank-sync categorization fix), plus the index the history read needs to match a synced row to past purchases by shown name.
+-- bank-sync categorization fix), plus two indexes: one for the history read (match a synced row to past purchases by shown name),
+-- one for the re-categorize pass (find the rows still waiting for a category without reading the whole table).
 --
 -- APPLY RULE: by the Budget lead, by hand (never an agent or CI), AFTER a Time Travel bookmark
 -- (npx wrangler d1 time-travel info gss-budget), and while nobody edits Budget. gss-budget is shared by Preview and Production,
 -- so applying this for the preview touches production's file.
 --
--- Additive only: five new nullable columns (four on bank_txns, one on bank_items) and one index. No table is rebuilt, no
+-- Additive only: five new nullable columns (four on bank_txns, one on bank_items) and two indexes. No table is rebuilt, no
 -- row changes, no existing constraint, index or trigger changes. Code from before 0007 never names the new columns, so it runs
 -- unchanged against either state; the 0.93.0 Worker names them on every bank_txns read and write, so apply 0007 BEFORE
 -- the Worker deploys (a merge to main deploys it).
--- D1 budget: ADD COLUMN touches no rows (SQLite stores the NULL default in the schema). The index build reads every transactions
--- row once and writes one index entry per row: take one `SELECT COUNT(*) FROM transactions` first and go ahead only when that
+-- D1 budget: ADD COLUMN touches no rows (SQLite stores the NULL default in the schema). The index builds read every transactions
+-- row (once per index) and write one entry per row for idx_txn_mname, only one per unsettled row for the partial idx_txn_recat: take one `SELECT COUNT(*) FROM transactions` first and go ahead only when that
 -- count is well under what is left of the day's 100,000 row writes. Never a probe sweep over production.
 --
 -- bank_txns.pfc_*: Plaid's personal_finance_category for the transaction, as Plaid sent it (the Worker stores nothing it
@@ -29,10 +30,18 @@ ALTER TABLE bank_items ADD COLUMN pfc_backfilled_at TEXT;
 -- by the shown name, as lower(merchant_name), so a synced row finds purchases filed under the same name with a different key.
 -- The query must spell the expression exactly as below for SQLite to use this index.
 CREATE INDEX IF NOT EXISTS idx_txn_mname ON transactions (lower(merchant_name));
+
+-- The re-categorize pass (workers/banks/src/recategorize.ts CANDIDATES) reads the rows still waiting for a category: spending kinds
+-- with no category, or in review for low_confidence or hidden_merchant. This partial index holds exactly those, so the pass reads
+-- rows in proportion to them, not to the whole table (without it the planner scans every spending-kind row, every pass; D1 bills
+-- rows read). The query spells the same WHERE terms and names the index (INDEXED BY): change one, change both.
+CREATE INDEX IF NOT EXISTS idx_txn_recat ON transactions (posted_date)
+  WHERE kind IN ('spend','refund','fee') AND (category_id IS NULL OR (needs_review = 1 AND review_reason IN ('low_confidence','hidden_merchant')));
 --
 -- ROLLBACK (not a second .sql file: wrangler applies every .sql in this directory). Additive, so code from before 0007 runs
 -- unchanged against either state; roll back only after the code that names these objects is reverted (it would answer 500).
 -- Run as ONE batch, in this order (the last statement un-records the migration):
+--   DROP INDEX idx_txn_recat;
 --   DROP INDEX idx_txn_mname;
 --   ALTER TABLE bank_items DROP COLUMN pfc_backfilled_at;
 --   ALTER TABLE bank_txns DROP COLUMN pfc_version;

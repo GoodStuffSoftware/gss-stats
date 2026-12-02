@@ -8,21 +8,26 @@
 // Never: possible_duplicate, transfer_to_unknown_account or any other review reason (those wait for a person), and never a row a
 // person touched (CANDIDATES below, repeated in the UPDATE). A person's manual edit always wins: the write is compare-and-set on
 // updated_at with every guard repeated, so an edit made after the read makes the UPDATE match 0 rows.
+// Review: a row leaves Needs review only when the fresh classification no longer raises one (a history, rule or Plaid hit lifts the
+// confidence past the low_confidence line, or a rule names a hidden merchant). While the fresh classification still raises a review
+// the row keeps it, with that reason. The pass never invents a reason it is not resolving: it skips a row whose fresh reason is a
+// person-only one. Nothing here can set possible_duplicate: the same-day set is empty, because the candidates are only a slice of
+// the day's rows (two genuine identical purchases synced apart must not be flagged by the order they happen to be read in).
 //
 // Plaid's category (stage 2): CANDIDATES also reads the stored pfc_* of the mapping (the join it already makes, no extra read). It is
 // the hint after the rules and the history, before the keyword map; a row it categorizes is saved 'auto' (PFC_CONFIDENCE), so it is
 // never history evidence. All the guards, the compare-and-set and the caps below are unchanged by it.
 //
-// Cost: ONE read when there is nothing to do (the candidate read). With candidates: accounts + rules (parallel), one history read,
+// Cost: ONE read when there is nothing to do (the candidate read). That read is driven by the partial index idx_txn_recat
+// (migration 0007), so it reads rows in proportion to the UNSETTLED rows, not to the size of the transactions table. With candidates: accounts + rules (parallel), one history read,
 // one categories read (only when a candidate has a usable Plaid category), and one batch per RECAT_BATCH writes, at most RECAT_MAX_WRITES writes per pass (the rest wait for the next pass). RECAT_MAX_QUERIES
 // is the worst case and is pinned by a test against the tick's reserve. Idempotent: a row whose new classification equals its
 // stored one is not written, and a written row leaves the candidate set (or is re-read and left alone).
-// Stuck rows (no category from rules or history) cost only the read, so the read is bounded: at most RECAT_READ_LIMIT newest rows.
+// Stuck rows (no category from rules or history) stay candidates, so the read is bounded: at most RECAT_READ_LIMIT newest rows.
 import type { Account, MerchantRule } from '../../../src/lib/budget/types'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import { classifyRow } from '../../../src/lib/budget/classifyRow'
 import { pfcCategoryName, resolvePfcCategory } from '../../../src/lib/budget/plaidCategory'
-import { sameDayKey } from '../../../src/lib/budget/review'
 import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, rulesOf, type QueryBudget } from './apply'
 import { log } from './log'
 
@@ -44,17 +49,28 @@ export const RECAT_GUARD = (t: string, p: string): string => `${t}category_sourc
   AND NOT EXISTS (SELECT 1 FROM category_edits e WHERE e.txn_id = ${p})
   AND NOT EXISTS (SELECT 1 FROM receipt_matches m WHERE m.txn_id = ${p})`
 
+/**
+ * The unsettled rows. The partial index idx_txn_recat (migration 0007) holds exactly the rows the first two WHERE terms select (same
+ * kinds, same expression), so the read is proportional to them, not to the table. `INDEXED BY` + `CROSS JOIN` pin the plan:
+ * transactions is the outer table, driven by that index, then one keyed lookup of bank_txns by txn_id; the environment's accounts
+ * (a few rows) are read once as a list, not once per candidate. Whatever the planner statistics say. A database without the index fails
+ * the read loudly (the pass is wrapped in its own try/catch: the sync is not affected).
+ */
 export const CANDIDATES = `SELECT t.id, t.account_id, t.posted_date, t.amount_cents, t.description, t.kind, t.category_id, t.category_source,
     t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at, b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version
-  FROM bank_txns b JOIN bank_accounts a ON a.id = b.bank_account_id JOIN bank_items i ON i.id = a.item_id JOIN transactions t ON t.id = b.txn_id
-  WHERE b.role = 'inserted' AND b.state = 'live' AND i.environment = ?1
-    AND (t.category_id IS NULL OR (t.needs_review = 1 AND t.review_reason IN (${REASONS})))
+  FROM transactions t INDEXED BY idx_txn_recat CROSS JOIN bank_txns b ON b.txn_id = t.id
+  WHERE t.kind IN (${KINDS}) AND (t.category_id IS NULL OR (t.needs_review = 1 AND t.review_reason IN (${REASONS})))
+    AND b.role = 'inserted' AND b.state = 'live'
+    AND b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)
     AND ${RECAT_GUARD('t.', 't.id')}
   ORDER BY t.posted_date DESC, t.id LIMIT ${RECAT_READ_LIMIT}`
 
-/** Compare-and-set: ?2 = the updated_at read. Sets only the category and its review fields, never a person-owned column. */
+/** Who the pass stamps on a row it wrote (no '@', so RECAT_GUARD still treats the row as nobody's edit). */
+export const RECAT_WRITER = 'sync:recategorize'
+
+/** Compare-and-set: ?2 = the updated_at read. Sets only the category, its review fields and the stamp, never a person-owned column. */
 export const RECAT_UPDATE = `UPDATE transactions SET category_id = ?3, category_source = ?4, rule_id = ?5, confidence = ?6, needs_review = ?7,
-    review_reason = ?8, updated_at = ?9
+    review_reason = ?8, updated_at = ?9, updated_by = '${RECAT_WRITER}'
   WHERE id = ?1 AND updated_at = ?2 AND kind = ?10 AND ${RECAT_GUARD('', '?1')}`
 
 type Row = Record<string, unknown>
@@ -79,24 +95,27 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
   }
   const byId = new Map(accounts.map((a) => [a.id, a]))
   const stmts: D1PreparedStatement[] = []
-  const seen = new Set<string>()
   const at = now.getTime()
   for (const r of cand) {
     if (stmts.length >= RECAT_MAX_WRITES) break
     const acct = byId.get(str(r.account_id))
     if (!acct) continue
+    // An empty same-day set: the candidates are a slice of the day's rows, so a "duplicate" found among them would be an artifact of
+    // the read order, and possible_duplicate is a reason only a person clears.
     const c = classifyRow({ description: str(r.description), amountCents: Number(r.amount_cents), postedDate: str(r.posted_date) },
-      acct, accounts, rules, seen, { history: h.history, plaidCategoryId: resolvePfcCategory(pfcOf(r), categories) })
-    seen.add(sameDayKey(acct.id, str(r.posted_date), Number(r.amount_cents)))
+      acct, accounts, rules, new Set<string>(), { history: h.history, plaidCategoryId: resolvePfcCategory(pfcOf(r), categories) })
     // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
     if (c.cat.kind !== str(r.kind) || !c.cat.categoryId) continue
-    const stillReview = c.flags.needsReview && !SETTLED_BY_CATEGORY.includes(c.flags.reason ?? '')
-    const reason = stillReview ? c.flags.reason : null
+    // The review follows the fresh classification: kept, with its reason, while it still raises one; cleared only when it no longer does.
+    const reason = c.flags.needsReview ? c.flags.reason : null
+    const stored = r.review_reason === null || r.review_reason === undefined ? null : str(r.review_reason)
+    if (reason !== null && !SETTLED_BY_CATEGORY.includes(reason) && reason !== stored) continue // a reason this pass does not resolve: leave the row
+    const review = reason !== null
     const unchanged = c.cat.categoryId === (r.category_id === null ? null : str(r.category_id)) && c.cat.categorySource === str(r.category_source)
-      && Number(r.needs_review) === (stillReview ? 1 : 0) && (r.review_reason === null ? null : str(r.review_reason)) === reason
+      && Number(r.needs_review) === (review ? 1 : 0) && stored === reason
     if (unchanged) continue
     stmts.push(db.prepare(RECAT_UPDATE).bind(str(r.id), str(r.updated_at), c.cat.categoryId, c.cat.categorySource, c.cat.ruleId, c.confidence,
-      stillReview ? 1 : 0, reason, nextStamp(str(r.updated_at), at), str(r.kind)))
+      review ? 1 : 0, reason, nextStamp(str(r.updated_at), at), str(r.kind)))
   }
   let written = 0
   for (let i = 0; i < stmts.length; i += RECAT_BATCH) {
