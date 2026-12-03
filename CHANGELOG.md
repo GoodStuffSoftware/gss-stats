@@ -11,6 +11,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Interest by debt** — each bar in the yearly interest chart is split by debt, and tapping a segment names the debt and its share.
 - **One count per account** — when a bank-fed account looks like the same account as a statement account, Assets shows a note and a button that counts it once.
 
+### Changed
+- **What-if fills itself** — the payment per month, the amount to withdraw, the penalty and the tax rates start filled from your pulled data, each with its source, and stay editable.
+
 ## [0.96.0] — 2026-12-02
 
 ### Changed

@@ -106,6 +106,8 @@ export function mapLiability(kind: Liability['kind'], e: Record<string, unknown>
   } else if (kind === 'mortgage') {
     l.apr_bp = isObj(e.interest_rate) ? bp(e.interest_rate.percentage) : null
     l.next_monthly_payment_cents = cents(e.next_monthly_payment)
+    l.last_payment_cents = cents(e.last_payment_amount)
+    l.last_payment_date = day(e.last_payment_date)
     l.escrow_cents = cents(e.escrow_balance)
     l.past_due_cents = cents(e.past_due_amount)
     l.origination_date = day(e.origination_date)
@@ -118,6 +120,8 @@ export function mapLiability(kind: Liability['kind'], e: Record<string, unknown>
     l.apr_bp = bp(e.interest_rate_percentage)
     l.min_due_cents = cents(e.minimum_payment_amount)
     l.next_due_date = day(e.next_payment_due_date)
+    l.last_payment_cents = cents(e.last_payment_amount)
+    l.last_payment_date = day(e.last_payment_date)
     l.expected_payoff_date = day(e.expected_payoff_date)
     l.origination_date = day(e.origination_date)
     l.origination_cents = cents(e.origination_principal_amount)

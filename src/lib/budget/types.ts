@@ -204,11 +204,17 @@ export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label:
   /** Linked: balance older than 3 days, or the Item needs reconnecting. */
   stale: boolean
   counted: boolean; canEdit: boolean; overridden: boolean }
+/** Where a debt's what-if payment came from, in the order the server tries them (budgetDb.ts mapMinPayment). */
+export type MinPaymentSource = 'payments' | 'bank_min' | 'bank_monthly' | 'statement' | 'terms' | 'bank_last'
 export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number
   byType: Array<{ type: AssetType; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
   assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null
-    /** The monthly minimum payment, when known: the bank's, else a monthly loan-terms payment. */
-    minPaymentCents?: number | null; minPaymentSource?: 'bank' | 'terms' | null }>; firstDay: string | null
+    /**
+     * The monthly payment the what-if starts from, when known. First source with a value above 0: the median of the last 3 full
+     * months' payments (all 3 above 0), the bank's min due, the bank's next monthly payment, the chosen statement's min due, a
+     * monthly loan-terms payment, the bank's last payment.
+     */
+    minPaymentCents?: number | null; minPaymentSource?: MinPaymentSource | null }>; firstDay: string | null
   /** Debts that look like one real account counted twice: keep = the statement side, copy = the bank-fed side (debtType.ts findDebtDuplicates). */
   possibleDuplicates: Array<{ keepId: string; copyId: string }> }
 export interface AssetTrendResponse { from: string; to: string; firstDay: string | null

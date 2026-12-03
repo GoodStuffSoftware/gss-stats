@@ -102,7 +102,7 @@ function liabilitiesAnswer(cardCurrent = 1234.56) {
         servicer_address: { street: 'Sentinel Servicer Road', city: 'Nowhere', region: 'ZZ', postal_code: '00000', country: 'US' },
         interest_rate_percentage: 4.5, minimum_payment_amount: 120, next_payment_due_date: '2026-12-05', expected_payoff_date: '2031-06-30',
         origination_date: '2018-09-01', origination_principal_amount: 18000, last_statement_issue_date: '2026-11-05', last_statement_balance: 9800.25,
-        ytd_interest_paid: 300.1, ytd_principal_paid: 700.2, is_overdue: true,
+        ytd_interest_paid: 300.1, ytd_principal_paid: 700.2, is_overdue: true, last_payment_amount: 1234.5, last_payment_date: '2026-11-01',
       }],
     },
     item: { item_id: 'item-plaid-001' },
@@ -137,15 +137,16 @@ describe('typed mapping', () => {
     expect(liab(MTG)).toMatchObject({
       kind: 'mortgage', apr_bp: 388, next_monthly_payment_cents: 184012, escrow_cents: 41050, past_due_cents: 0, origination_date: '2019-04-01',
       origination_cents: 25000000, maturity_date: '2049-04-01', ytd_interest_cents: 610040, ytd_principal_cents: 250075, next_due_date: '2026-12-01',
-      min_due_cents: null,
+      min_due_cents: null, last_payment_cents: 184012, last_payment_date: '2026-11-01',
     })
   })
 
-  it('student: rate, minimum, due, payoff, origination, last statement, year-to-date, overdue', async () => {
+  it('student: rate, minimum, due, payoff, origination, last statement, year-to-date, overdue, last payment', async () => {
     await refresh(json(liabilitiesAnswer()))
     expect(liab(STU)).toMatchObject({
       kind: 'student', apr_bp: 450, min_due_cents: 12000, next_due_date: '2026-12-05', expected_payoff_date: '2031-06-30', origination_date: '2018-09-01',
       origination_cents: 1800000, last_statement_date: '2026-11-05', last_statement_balance_cents: 980025, ytd_interest_cents: 30010, ytd_principal_cents: 70020, is_overdue: 1,
+      last_payment_cents: 123450, last_payment_date: '2026-11-01',
     })
   })
 

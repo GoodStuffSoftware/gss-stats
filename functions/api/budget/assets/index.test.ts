@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AssetsResponse } from '../../../../src/lib/budget/types'
 import { FIRST_DAY_SQL, LINKED_SQL, MANUAL_LATEST_SQL } from '../../../_lib/assetsDb'
-import { callRoute, createBudgetDb, json, type FakeBudgetDb } from '../../../_lib/testing/budgetDb'
+import { lastFullMonths } from '../../../_lib/budgetDb'
+import { callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb } from '../../../_lib/testing/budgetDb'
 import { seedBankAccount, seedBankItem } from '../../../_lib/testing/banksFake'
 import { onRequest } from './index'
 
@@ -224,19 +225,45 @@ describe('query plans', () => {
 })
 
 describe('minimum payment', () => {
-  it('bank min due, then the bank next monthly payment, then a monthly loan-terms payment; else null', async () => {
-    debt('d-min'); debt('d-next'); debt('d-terms', { kind: 'loan' }); debt('d-weekly', { kind: 'loan' }); debt('d-none')
+  it('payments, bank min, bank monthly, chosen statement min, monthly terms, bank last payment; else null', async () => {
+    const { months, to } = lastFullMonths(new Date())
+    const [m1, m2, m3] = months as [string, string, string]
+    debt('d-paid'); debt('d-gap'); debt('d-min'); debt('d-next'); debt('d-stmt'); debt('d-stmt-old'); debt('d-terms', { kind: 'loan' }); debt('d-weekly', { kind: 'loan' })
+    debt('d-last'); debt('d-none'); debt('d-ext', { kind: 'external_debt' })
     const at = '2026-12-01T00:00:00.000Z'
+    db.exec(`INSERT INTO imports (id, source_label, created_at, created_by, rows_in) VALUES ('imp-synth-1', 'test', '${at}', 'x@example.com', 0)`) // insertTxn's import
     const link = (n: number, accountId: string, col: string, cents: number) => {
       const acct = `b${n.toString(16).padStart(16, '0')}`
       seedBankAccount(db, { id: acct, itemId: 'i000000000000a001', accountId, type: 'credit', subtype: null, sync: 'on', syncFrom: '2026-12-01' })
       db.exec(`INSERT INTO bank_liabilities (bank_account_id, kind, fetched_at, ${col}) VALUES ('${acct}', 'credit', '${at}', ${cents})`)
     }
+    const paid = (id: string, month: string, cents: number) => insertTxn(db, { account_id: id, kind: 'card_payment', posted_date: `${month}-10`, amount_cents: cents })
+    // the median of three monthly totals, so the one large month does not move it
+    paid('d-paid', m1, 10_000); paid('d-paid', m2, 12_000); paid('d-paid', m3, 50_000)
+    // two of three months, plus a payment dated on the first day of the current month (outside the window): the bank minimum stands
+    paid('d-gap', m1, 9000); paid('d-gap', m3, 9000)
+    insertTxn(db, { account_id: 'd-gap', kind: 'card_payment', posted_date: to, amount_cents: 9000 })
     link(1, 'd-min', 'min_due_cents', 3500)
     link(2, 'd-next', 'next_monthly_payment_cents', 16_000)
+    link(3, 'd-gap', 'min_due_cents', 3500)
+    link(4, 'd-last', 'last_payment_cents', 4200)
+    db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents, min_due_cents) VALUES ('d-stmt', '2026-11-01', '${day(2)}', 100000, 6500)`)
+    // a typed balance newer than the statement wins the balance, so the statement's minimum is not used
+    db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents, min_due_cents) VALUES ('d-stmt-old', '2026-10-01', '${day(40)}', 100000, 6500)`)
+    db.exec(`INSERT INTO debt_balances VALUES ('d-stmt-old', '${day(1)}', 90000, NULL, '${at}', 'x@example.com')`)
     db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('d-terms', 25000, 'monthly', '${at}', 'x@example.com')`)
     db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('d-weekly', 9000, 'biweekly', '${at}', 'x@example.com')`)
+    // an external debt: its payments are linked by debt_account_id from a checking account
+    db.exec(`INSERT INTO accounts (id, label, kind, is_debt, sort) VALUES ('chk-ext', 'Example Checking', 'checking', 0, 1)`)
+    for (const [m, c] of [[m1, 20_000], [m2, 21_000], [m3, 22_000]] as const) {
+      const id = insertTxn(db, { account_id: 'chk-ext', kind: 'transfer', posted_date: `${m}-12`, amount_cents: -c, merchant_key: 'x' })
+      db.exec(`UPDATE transactions SET debt_account_id = 'd-ext' WHERE id = '${id}'`)
+    }
     const by = Object.fromEntries((await load()).debts.map((d) => [d.accountId, [d.minPaymentCents, d.minPaymentSource]]))
-    expect(by).toEqual({ 'd-min': [3500, 'bank'], 'd-next': [16_000, 'bank'], 'd-terms': [25_000, 'terms'], 'd-weekly': [null, null], 'd-none': [null, null] })
+    expect(by).toEqual({
+      'd-paid': [12_000, 'payments'], 'd-gap': [3500, 'bank_min'], 'd-min': [3500, 'bank_min'], 'd-next': [16_000, 'bank_monthly'],
+      'd-stmt': [6500, 'statement'], 'd-stmt-old': [null, null], 'd-terms': [25_000, 'terms'], 'd-weekly': [null, null],
+      'd-last': [4200, 'bank_last'], 'd-none': [null, null], 'd-ext': [21_000, 'payments'],
+    })
   })
 })

@@ -76,7 +76,7 @@ describe('ComparePanel', () => {
     expect((w.get('[data-testid=compare-taxlater]').element as HTMLInputElement).value).toBe('')
   })
 
-  it('the penalty defaults to 10 only for a retirement tax type, re-defaults on a new pick, and keeps what was typed', async () => {
+  it('the penalty defaults to 10 only for a retirement tax type, with its source, and re-defaults on every new pick (a typed value does not carry over)', async () => {
     const w = mountPanel()
     const pen = () => (w.get('[data-testid=compare-penalty]').element as HTMLInputElement).value
     expect(pen()).toBe('0')
@@ -84,26 +84,41 @@ describe('ComparePanel', () => {
     await w.setProps({ assetKey: 'bank:ira' })
     expect(pen()).toBe('10')
     expect(w.get('[data-testid=compare-penalty-note]').text()).toContain('Penalty exceptions exist')
+    expect(w.get('[data-testid=compare-penalty-source]').text()).toBe('retirement account: 10% early-withdrawal penalty')
     await w.setProps({ assetKey: 'bank:brk' })
     expect(pen()).toBe('0')
+    expect(w.get('[data-testid=compare-penalty-source]').text()).toBe('no penalty on a taxable account')
     await type(w, 'compare-penalty', '7')
+    expect(w.find('[data-testid=compare-penalty-source]').exists()).toBe(false)
+    // Changed with the autofill: a typed penalty used to survive a new pick; now a pick resets it.
     await w.setProps({ assetKey: 'bank:ira' })
-    expect(pen()).toBe('7')
+    expect(pen()).toBe('10')
+    expect(w.get('[data-testid=compare-penalty-source]').text()).toBe('retirement account: 10% early-withdrawal penalty')
   })
 
-  it('ticking a debt prefills its payment from the bank or the loan terms, editable, with a note; no minimum leaves it empty', async () => {
+  it('ticking a debt prefills its payment from the data the server picked, editable, with its source note; no source leaves it empty', async () => {
     const debts = [
-      debt({ accountId: 'd1', label: 'Card A', balanceCents: 100_000, aprBp: 1200, minPaymentCents: 3500, minPaymentSource: 'bank' }),
+      debt({ accountId: 'd1', label: 'Card A', balanceCents: 100_000, aprBp: 1200, minPaymentCents: 3500, minPaymentSource: 'bank_min' }),
       debt({ accountId: 'd3', label: 'Loan B', kind: 'loan', balanceCents: 300_000, aprBp: 650, minPaymentCents: 25_000, minPaymentSource: 'terms' }),
       debt({ accountId: 'd4', label: 'Card C', balanceCents: 50_000, aprBp: 2000 }),
+      debt({ accountId: 'd5', label: 'Card D', balanceCents: 50_000, aprBp: 2000, minPaymentCents: 18_000, minPaymentSource: 'payments' }),
+      debt({ accountId: 'd6', label: 'Card E', balanceCents: 50_000, aprBp: 2000, minPaymentCents: 6500, minPaymentSource: 'statement' }),
+      debt({ accountId: 'd7', label: 'Card F', balanceCents: 50_000, aprBp: 2000, minPaymentCents: 4200, minPaymentSource: 'bank_last' }),
+      debt({ accountId: 'd8', label: 'Loan G', kind: 'loan', balanceCents: 50_000, aprBp: 2000, minPaymentCents: 16_000, minPaymentSource: 'bank_monthly' }),
     ]
     const w = mountPanel({ debts })
     const val = (id: string) => (w.get(`[data-testid=compare-pay-${id}]`).element as HTMLInputElement).value
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     await w.get('[data-testid=compare-tick-d3]').setValue(true)
     await w.get('[data-testid=compare-tick-d4]').setValue(true)
+    for (const id of ['d5', 'd6', 'd7', 'd8']) await w.get(`[data-testid=compare-tick-${id}]`).setValue(true)
     expect(val('d1')).toBe('35.00')
-    expect(w.get('[data-testid=compare-pay-source-d1]').text()).toBe('from bank')
+    expect(w.get('[data-testid=compare-pay-source-d1]').text()).toBe('minimum payment from the bank')
+    expect(val('d5')).toBe('180.00')
+    expect(w.get('[data-testid=compare-pay-source-d5]').text()).toBe('from your last 3 months of payments')
+    expect(w.get('[data-testid=compare-pay-source-d6]').text()).toBe('minimum due on your last statement')
+    expect(w.get('[data-testid=compare-pay-source-d7]').text()).toBe('your last payment, from the bank')
+    expect(w.get('[data-testid=compare-pay-source-d8]').text()).toBe('monthly payment from the bank')
     expect(val('d3')).toBe('250.00')
     expect(w.get('[data-testid=compare-pay-source-d3]').text()).toBe('from loan terms')
     expect(val('d4')).toBe('')
@@ -176,8 +191,46 @@ describe('ComparePanel', () => {
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     await fill(w, { 'compare-penalty': '10', 'compare-federal': '20', 'compare-state': '5', 'compare-return': '0', 'compare-taxlater': '0' })
     // $1,000 / 0.65 = $1,538.47 (rounded up to the cent).
-    expect(w.get('[data-testid=compare-withdraw-default]').text()).toContain('$1,538.47')
+    expect((w.get('[data-testid=compare-withdraw]').element as HTMLInputElement).value).toBe('1,538.47')
+    expect(w.get('[data-testid=compare-withdraw-default]').text()).toBe('covers the ticked debts after tax and penalty, up to the balance')
     expect(w.get('[data-testid=compare-s2-text]').text()).toContain('Withdrawing $1,538.47')
+  })
+
+  it('the auto amount follows ticks while untouched, stays once typed, and returns to auto on a new asset', async () => {
+    const w = mountPanel({ debts: [...DEBTS, debt({ accountId: 'd9', label: 'Card Z', balanceCents: 50_000, aprBp: 1500 })] })
+    const box = () => (w.get('[data-testid=compare-withdraw]').element as HTMLInputElement).value
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, { 'compare-penalty': '10', 'compare-federal': '20', 'compare-state': '5' })
+    expect(box()).toBe('1,538.47')
+    await w.get('[data-testid=compare-tick-d9]').setValue(true)
+    expect(box()).toBe('2,307.70') // $1,500 / 0.65
+    await type(w, 'compare-withdraw', '2,000')
+    expect(w.find('[data-testid=compare-withdraw-default]').exists()).toBe(false)
+    await w.get('[data-testid=compare-tick-d9]').setValue(false)
+    expect(box()).toBe('2,000')
+    await w.setProps({ assetKey: 'bank:ira' })
+    await fill(w, { 'compare-federal': '20', 'compare-state': '5' })
+    expect(box()).toBe('1,538.47')
+    expect(w.find('[data-testid=compare-withdraw-default]').exists()).toBe(true)
+  })
+
+  it('a cash or savings asset starts with 0 tax and penalty, each with its source, and fills the amount from the ticked debts', async () => {
+    const sav = asset({ id: 'sav', label: 'Sample Savings', assetType: 'savings', taxType: 'taxable', balanceCents: 400_000 })
+    const w = mount(ComparePanel, { props: { assets: [sav], debts: [debt({ accountId: 'd1', label: 'Card A', balanceCents: 100_000, aprBp: 1200 })], assetKey: 'bank:sav', dark: false },
+      attachTo: document.body, global: { stubs: { BalanceChart: true } } })
+    mounted.push(w)
+    const v = (id: string) => (w.get(`[data-testid=${id}]`).element as HTMLInputElement).value
+    for (const f of ['federal', 'state', 'penalty', 'taxlater']) expect(v(`compare-${f}`)).toBe('0')
+    expect(w.get('[data-testid=compare-federal-source]').text()).toBe('cash or savings: no income tax to take it out')
+    expect(w.get('[data-testid=compare-state-source]').text()).toBe('cash or savings: no income tax to take it out')
+    expect(w.get('[data-testid=compare-penalty-source]').text()).toBe('no penalty on cash or savings')
+    expect(w.get('[data-testid=compare-taxlater-source]').text()).toBe('cash or savings: no tax later')
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await type(w, 'compare-pay-d1', '100')
+    expect(v('compare-withdraw')).toBe('1,000.00')
+    expect(w.find('[data-testid=compare-withdraw-default]').exists()).toBe(true)
+    expect(w.get('[data-testid=compare-s2-text]').text().replace(/\s+/g, ' ')).toBe('Withdrawing $1,000.00: about $0.00 federal tax, about $0.00 state tax, about $0.00 penalty; about $1,000.00 in hand.')
+    expect(w.text()).not.toMatch(/should|recommend|pay off|paid off|consider|better|makes sense|worth it|winner/i)
   })
 
   it('a wrong input shows a message instead of numbers', async () => {

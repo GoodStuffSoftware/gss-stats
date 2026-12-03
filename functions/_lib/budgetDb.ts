@@ -14,7 +14,7 @@
 
 import type {
   Account, AccountKind, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
-  Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
+  MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
@@ -875,7 +875,7 @@ export const DEBT_SCOPE_SQL = `SELECT id FROM accounts WHERE is_debt = 1 AND arc
  * account through the partial idx_bank_acct_on, then the snapshot by primary key) and the loan terms' payment (primary key).
  * One statement, two joins: no extra read. A debt with neither gets nulls.
  */
-const DEBT_PAY_COLUMNS = 'l.min_due_cents AS bank_min_due_cents, l.next_monthly_payment_cents AS bank_next_payment_cents, t.payment_cents AS terms_payment_cents, t.payment_every AS terms_payment_every'
+const DEBT_PAY_COLUMNS = 'l.min_due_cents AS bank_min_due_cents, l.next_monthly_payment_cents AS bank_next_payment_cents, l.last_payment_cents AS bank_last_payment_cents, t.payment_cents AS terms_payment_cents, t.payment_every AS terms_payment_every'
 /**
  * Debt-type inputs (0011 + the bank feed's type, subtype and liabilities kind, from the same two joins) and the duplicate check's
  * inputs: whether a feed is on and the account's statement count (a primary-key range). The plain read selects only debt_type.
@@ -887,12 +887,28 @@ const DEBT_PAY_JOINS = `LEFT JOIN bank_accounts ba ON ba.account_id = a.id AND b
        LEFT JOIN debt_terms t ON t.account_id = a.id`
 const DEBT_ACCOUNT_COLUMNS = ACCOUNT_COLUMNS.split(', ').map((c) => `a.${c}`).join(', ')
 
-/** A debt's minimum monthly payment and where it came from: the bank's min due, then its next monthly payment, then a monthly loan-terms payment. */
-export function mapMinPayment(r: Row): { minPaymentCents: number | null; minPaymentSource: 'bank' | 'terms' | null } {
-  const bank = numOrNull(r.bank_min_due_cents) ?? numOrNull(r.bank_next_payment_cents)
-  if (bank !== null) return { minPaymentCents: bank, minPaymentSource: 'bank' }
+/** The middle of three numbers: one lump month does not move it. */
+export const medianOf3 = (v: readonly [number, number, number]): number => [...v].sort((a, b) => a - b)[1]
+
+/**
+ * A debt's what-if payment and where it came from. The first source with a value above 0: (1) the median of the last 3 full
+ * months' payments, when all three months are above 0 (`paidMonths`, oldest first); (2) the bank's min due; (3) the bank's next
+ * monthly payment; (4) the latest statement's min due (`stmtMinDue`, passed only when that statement is the debt's chosen
+ * balance); (5) a monthly loan-terms payment; (6) the bank's last payment. None: null.
+ */
+export function mapMinPayment(r: Row, stmtMinDue: number | null = null, paidMonths: readonly number[] | null = null): { minPaymentCents: number | null; minPaymentSource: MinPaymentSource | null } {
+  if (paidMonths && paidMonths.length === 3 && paidMonths.every((c) => c > 0)) {
+    return { minPaymentCents: medianOf3([paidMonths[0], paidMonths[1], paidMonths[2]]), minPaymentSource: 'payments' }
+  }
   const terms = numOrNull(r.terms_payment_cents)
-  if (terms !== null && strOrNull(r.terms_payment_every) === 'monthly') return { minPaymentCents: terms, minPaymentSource: 'terms' }
+  const candidates: Array<[number | null, MinPaymentSource]> = [
+    [numOrNull(r.bank_min_due_cents), 'bank_min'],
+    [numOrNull(r.bank_next_payment_cents), 'bank_monthly'],
+    [stmtMinDue, 'statement'],
+    [strOrNull(r.terms_payment_every) === 'monthly' ? terms : null, 'terms'],
+    [numOrNull(r.bank_last_payment_cents), 'bank_last'],
+  ]
+  for (const [cents, source] of candidates) if (cents !== null && cents > 0) return { minPaymentCents: cents, minPaymentSource: source }
   return { minPaymentCents: null, minPaymentSource: null }
 }
 
@@ -906,7 +922,7 @@ export function debtsStatements(db: D1Database, person: string, withMinPayment =
        WHERE a.is_debt = 1 AND a.archived = 0 AND (?1 = 'all' OR a.person_id = ?1 OR a.person_id IS NULL) ORDER BY a.sort, a.id`).bind(person)
       : db.prepare(`SELECT ${ACCOUNT_COLUMNS}, debt_type FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL) ORDER BY sort, id`).bind(person),
     db.prepare(
-      `SELECT s.account_id, s.period_end, s.closing_balance_cents, s.apr_bp, s.credit_limit_cents FROM statements s
+      `SELECT s.account_id, s.period_end, s.closing_balance_cents, s.apr_bp, s.credit_limit_cents, s.min_due_cents FROM statements s
        WHERE s.account_id IN (${scope}) AND s.closing_balance_cents IS NOT NULL
          AND s.period_end = (SELECT MAX(s2.period_end) FROM statements s2 WHERE s2.account_id = s.account_id AND s2.closing_balance_cents IS NOT NULL)`,
     ).bind(person),
@@ -918,8 +934,11 @@ export function debtsStatements(db: D1Database, person: string, withMinPayment =
   ]
 }
 
-/** The debt rows from `debtsStatements`' four results (in that order), each with which candidate gave its rate. */
-export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<DebtSlice & { aprSource: AprSource | null; minPaymentCents: number | null; minPaymentSource: 'bank' | 'terms' | null; bankFed: boolean; stmtCount: number }> {
+/**
+ * The debt rows from `debtsStatements`' four results (in that order), each with which candidate gave its rate. `paid` is each
+ * debt account's payment totals for the last 3 full months, oldest first (0 for a month with none); the Assets read passes it.
+ */
+export function mapDebts(results: ReadonlyArray<{ results: Row[] }>, paid?: ReadonlyMap<string, readonly number[]>): Array<DebtSlice & { aprSource: AprSource | null; minPaymentCents: number | null; minPaymentSource: MinPaymentSource | null; bankFed: boolean; stmtCount: number }> {
   const [accounts, statements, manual, cosigned] = results
   const cosignedIds = new Set(cosigned.results.map((r) => str(r.account_id)))
   const stmtBy = new Map(statements.results.map((r) => [str(r.account_id), r]))
@@ -949,7 +968,7 @@ export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<Debt
       creditLimitCents: numOrNull(s?.credit_limit_cents) ?? a.creditLimitCents,
       cosigned: cosignedIds.has(a.id),
       aprSource: apr.source,
-      ...mapMinPayment(row),
+      ...mapMinPayment(row, s !== undefined && !useManual ? numOrNull(s.min_due_cents) : null, paid?.get(a.id) ?? null),
     }
   })
 }

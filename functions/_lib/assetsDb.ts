@@ -7,7 +7,7 @@ import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, resolvePer
 import type { AccountKind, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
 import { findDebtDuplicates } from '../../src/lib/budget/debtType'
 import { MAX_RANGE_DAYS } from '../../src/lib/budget/viewState'
-import { DEBT_SCOPE_SQL, assertPerson, debtsStatements, mapDebts } from './budgetDb'
+import { DEBT_SCOPE_SQL, LOAN_PAYMENTS_SQL, assertPerson, debtsStatements, lastFullMonths, mapDebts } from './budgetDb'
 
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
@@ -89,18 +89,32 @@ function mapManual(r: Row): AssetRow {
 /** The summary for `person` ('all' or a person id): assets (linked + manual), debts, totals and net worth. One batch. */
 export async function loadAssets(db: D1Database, email: string, person: string, now: Date = new Date()): Promise<AssetsResponse> {
   await assertPerson(db, person)
+  const { months, from, to } = lastFullMonths(now)
   const results = await db.batch<Row>([
     db.prepare(LINKED_SQL).bind(email.trim().toLowerCase()),
     db.prepare(MANUAL_LATEST_SQL),
     db.prepare(FIRST_DAY_SQL).bind(now.toISOString().slice(0, 10)),
     ...debtsStatements(db, person, true),
+    // The debts' payments in the last 3 full months (the what-if's first payment source); the same reads as /loans.
+    db.prepare(LOAN_PAYMENTS_SQL.external).bind(person, from, to),
+    db.prepare(LOAN_PAYMENTS_SQL.account).bind(person, from, to),
   ])
-  const [linked, manual, first, ...debtResults] = results
+  const [linked, manual, first, ...rest] = results
+  const debtResults = rest.slice(0, 4)
+  const paid = new Map<string, number[]>()
+  for (const r of [...rest[4].results, ...rest[5].results]) {
+    const i = months.indexOf(str(r.month))
+    if (i < 0) continue
+    const id = str(r.account_id)
+    const m = paid.get(id) ?? months.map(() => 0)
+    m[i] += Number(r.cents)
+    paid.set(id, m)
+  }
   const rows: AssetRow[] = []
   for (const r of linked.results) { const a = mapLinked(r, now); if (a) rows.push(a) }
   for (const r of manual.results) rows.push(mapManual(r))
   const assets = filterByPerson(rows, person === 'all' ? null : person)
-  const mapped = mapDebts(debtResults)
+  const mapped = mapDebts(debtResults, paid)
   const possibleDuplicates = findDebtDuplicates(mapped.map((d) => ({ accountId: d.accountId, last4: d.last4, debtType: d.debtType, cosigned: d.cosigned, bankFed: d.bankFed, stmtCount: d.stmtCount })))
   const debts = mapped.map(({ bankFed: _f, stmtCount: _c, ...d }) => d)
   return {
