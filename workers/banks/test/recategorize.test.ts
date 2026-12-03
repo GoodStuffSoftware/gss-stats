@@ -1036,7 +1036,7 @@ describe('the worst-case run', () => {
   })
 
   it("the evidence WHERE of both partial indexes in migration 0010 is EVIDENCE('') word for word", () => {
-    const sql = readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url)), 'utf8').replace(/\s+/g, ' ')
+    const sql = readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url).href), 'utf8').replace(/\s+/g, ' ')
     const where = EVIDENCE('').replace(/\s+/g, ' ')
     expect(sql.split(`WHERE ${where}`).length - 1).toBe(2) // idx_txn_evid_key and idx_txn_evid_name
   })
