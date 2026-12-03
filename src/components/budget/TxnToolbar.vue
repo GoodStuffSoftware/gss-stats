@@ -560,7 +560,7 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 .tt-smart :deep(.sdr-input) {
-  flex: 1 1 auto;
+  flex: 1 1 12em; /* the month buttons wrap under the field before the date text is cut */
   width: auto; /* the field fills the panel row */
 }
 /* The calendar opens in the panel's flow, not over it: the panel scrolls, so a floating calendar would be clipped. */

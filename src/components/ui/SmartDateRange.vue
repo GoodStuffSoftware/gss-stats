@@ -270,7 +270,9 @@ defineExpose({ focus: () => input.value?.focus() })
 }
 .sdr-field {
   display: flex;
+  flex-wrap: wrap; /* in a narrow container the month buttons drop under the field instead of squeezing the date text or running off screen */
   align-items: stretch;
+  row-gap: 4px;
 }
 .sdr-input {
   box-sizing: border-box;
@@ -396,7 +398,7 @@ defineExpose({ focus: () => input.value?.focus() })
     width: 100%;
   }
   .sdr-input {
-    flex: 1 1 auto;
+    flex: 1 1 12em; /* wide enough for a two-month range ("Jun 1 - Jul 31, 2026"); the buttons wrap before the text is cut */
     width: auto;
     min-height: 44px;
     font-size: 16px; /* no zoom-in on focus in iOS */
