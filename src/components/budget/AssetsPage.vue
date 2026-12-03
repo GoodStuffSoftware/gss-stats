@@ -422,7 +422,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               </tr>
               <tr v-for="p in dupNotes" :key="pairKey(p)" class="ap-dup" data-testid="debt-dup">
                 <td :colspan="COLS" class="ap-note">
-                  <span data-testid="debt-dup-text">{{ debtName(p.copyId) }} looks like the same account as {{ debtName(p.keepId) }}. {{ p.canMerge ? 'It is counted twice until you join them.' : 'It is counted twice. The bank link's owner can join them.' }}</span>
+                  <span data-testid="debt-dup-text">{{ debtName(p.copyId) }} looks like the same account as {{ debtName(p.keepId) }}. {{ p.canMerge ? 'It is counted twice until you join them.' : "It is counted twice. The bank link's owner can join them." }}</span>
                   <button v-if="p.canMerge" type="button" class="btn" :disabled="mergeBusy" :data-testid="`debt-dup-join-${p.copyId}`" @click="joinPair(p)">Same account, count once</button>
                   <button type="button" class="btn" :data-testid="`debt-dup-dismiss-${p.copyId}`" @click="dismissPair(p)">They are different</button>
                 </td>
