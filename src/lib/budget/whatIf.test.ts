@@ -199,7 +199,8 @@ describe('two debts, both payments empty, in the order given (the sentence 4 che
   //   Total $9,046.65.
   // Years table at year 5, with 1.07^5 x (1 - 0.15) = 1.192169:
   //   Keep both: 12,000 x 1.192169 - 18,000 = 14,306.03 - 18,000 = -$3,693.97
-  //   Use the asset: 2,000 x 1.192169 - (5,700 + 6,000) = 2,384.34 - 11,700 = -$9,315.66
+  //   Use the asset: 2,000 x 1.192169 - (5,700 + 6,000) = 2,384.34 - 11,700 = -$9,315.66, plus the interest Use does not pay
+  //   (kept as cash, no growth): 11,091.00 - 9,046.65 = $2,044.35, so -$7,271.31
   const auto = card({ label: 'Auto loan', balanceCents: 1_200_000, aprBp: 649, paymentCents: null })
   const cc = card({ label: 'Card', balanceCents: 600_000, aprBp: 2399, paymentCents: null })
   const mk = (debts: DebtInput[]) => base({ assetBalanceCents: 1_200_000, withdrawCents: 1_000_000, federalPct: 22, statePct: 5, penaltyPct: 10, returnPct: 7, taxLaterPct: 15, years: 5, debts })
@@ -214,10 +215,10 @@ describe('two debts, both payments empty, in the order given (the sentence 4 che
     expect(r.useInterestCents).toEqual([184_965, 719_700])
     expect(r.useInterestTotalCents).toBe(904_665)
   })
-  it('years table at year 5: Keep both -$3,693.97, Use the asset -$9,315.66', () => {
+  it('years table at year 5: Keep both -$3,693.97, Use the asset -$7,271.31', () => {
     const row = runWhatIf(mk([auto, cc])).table.find((t) => t.year === 5)!
     expect(Math.abs(row.keepCents - -369_397)).toBeLessThanOrEqual(1)
-    expect(Math.abs(row.useCents - -931_566)).toBeLessThanOrEqual(1)
+    expect(Math.abs(row.useCents - -727_131)).toBeLessThanOrEqual(1)
   })
   it('the order is the payoff order: the card first clears the card, and the auto loan keeps $11,700 level', () => {
     const r = runWhatIf(mk([cc, auto]))
@@ -233,6 +234,33 @@ describe('an empty payment is true on both paths', () => {
     expect(r.keepInterestCents).toEqual([1_200_000]) // 10,000 x 0.24 x 5
     expect(r.useInterestCents).toEqual([600_000]) // 5,000 x 0.24 x 5
     expect(r.keepZeroMonth).toEqual([null])
+  })
+})
+
+describe('the money each path pays out counts the same for typed and empty payments', () => {
+  const big = { assetBalanceCents: 2_000_000, withdrawCents: 500_000, federalPct: 0, statePct: 0, penaltyPct: 0, years: 5 }
+  it('empty payment: the interest Use does not pay is in Use value (about $6,000 over 5 years, no growth)', () => {
+    const r = runWhatIf(base({ ...big, debts: [card({ balanceCents: 1_000_000, aprBp: 2400, paymentCents: null })] }))
+    // Keep pays $200 a month, Use $100: $100 x 60 = $6,000 kept as cash. Asset -$5,000 on Use, debt $5,000 lower, so the rest of the gap is 0.
+    const gap = r.useByYear[5] - r.keepByYear[5]
+    expect(gap).toBe(600_000)
+    expect(gap).toBe(r.keepInterestTotalCents - r.useInterestTotalCents) // the interest sentence's difference
+    expect(r.table[r.table.length - 1].useCents - r.table[r.table.length - 1].keepCents).toBe(600_000)
+  })
+  it('typed payment: unchanged, the same payment every month on both paths', () => {
+    // $10,000 at 24%, $300 a month, $5,000 in hand, return 0, 1 year. Hand-run month by month with the same rule.
+    const sim = (bal: number, cash: number) => {
+      let b = bal - Math.min(cash, bal), s = cash - Math.min(cash, bal)
+      for (let m = 0; m < 12; m++) { if (b <= 0) { s += 30_000; continue } const owe = b * 1.02; const paid = Math.min(30_000, owe); b = owe - paid; s += 30_000 - paid }
+      return s - b
+    }
+    const r = runWhatIf(base({ ...big, years: 1, debts: [card({ balanceCents: 1_000_000, aprBp: 2400, paymentCents: 30_000 })] }))
+    expect(r.useByYear[1] - r.keepByYear[1]).toBe(Math.round(sim(1_000_000, 500_000) - sim(1_000_000, 0)) - 500_000)
+  })
+  it('equal at every return (tax + penalty 100%, tax later 100%): no break-even', () => {
+    const inp = base({ assetBalanceCents: 100_000, withdrawCents: 100_000, federalPct: 50, statePct: 25, penaltyPct: 25, taxLaterPct: 100, debts: [card()] })
+    expect(breakEvenReturnPct(inp)).toBeNull()
+    expect(runWhatIf(inp).breakEvenPct).toBeNull()
   })
 })
 

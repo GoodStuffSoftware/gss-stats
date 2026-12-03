@@ -55,7 +55,7 @@ const text = computed(() => draft.value ?? current.value)
 
 /** Why a range cannot be used, or ''. */
 function problem(from: string, to: string): string {
-  if (props.maxDays && daysBetween(from, to) + 1 > props.maxDays) return `Pick a range of at most ${props.maxDays} days.`
+  if (props.maxDays && daysBetween(from, to) + 1 > props.maxDays) return props.maxDays === 1 ? 'Pick a single day.' : `Pick a range of at most ${props.maxDays} days.`
   if ((props.min && from < props.min) || (props.max && to > props.max)) {
     const lo = props.min ? formatDate(props.min) : ''
     const hi = props.max ? formatDate(props.max) : ''

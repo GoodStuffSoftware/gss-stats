@@ -25,9 +25,11 @@ it and what the page may say have to be written down before the code lands.
    (`bank_account_assets`: type, tax treatment, person, counted flag) and read from the bank link directly, so they
    cannot leak into spending, transactions or the debt list.
 3. **Data kept** (migration `0009_assets.sql`, additive; the existing tables are unchanged):
-   - `bank_balance_days`: one balance per linked account per UTC day, written by the banks Worker from the calls its
-     daily refresh already makes (the accounts call, or the liabilities call for a link with an `on` credit or loan
-     account); no new Plaid product or call. Same-day writes replace the day. History starts the day the migration is applied;
+   - `bank_balance_days`: one balance per linked account per UTC day, written by the banks Worker from its daily
+     refresh: the liabilities call for a link with an `on` credit or loan account, otherwise `/accounts/get`, which the
+     code treats as free (cached balances; the same call the link and account flows already make). The refresh now also
+     picks links that hold only depository or investment accounts, so they get one `/accounts/get` about every 20 hours
+     they did not get before. No new Plaid product. Same-day writes replace the day. History starts the day the migration is applied;
      there is no backfill. It also fixes balances that looked frozen (an account whose latest balance stopped moving now
      has a dated row each day).
    - `manual_assets` and `manual_asset_values`: a thing a person types in (a home, a car, or a holding no link covers)
@@ -39,10 +41,12 @@ it and what the page may say have to be written down before the code lands.
    debts or assets, no pairing of a specific account with a specific debt, no colour that marks one outcome as good, and
    no "better", "makes sense" or "worth it". A test checks the page's wording for these words.
 5. **The Compare panel shows the person's own assumptions.** The person picks an asset and ticks debts; the amount, tax
-   and penalty rates, expected return and years are typed by them. The tax rates and return start blank. A few fields do start filled in, each overtypable: a ticked
+   and penalty rates and expected return are typed by them. The tax rates and return start blank. A few fields do start filled in, each overtypable: a ticked
    debt's payment (its minimum payment, bank's first, else a monthly loan-terms payment), the penalty (10 for a
-   retirement tax type, else 0), the amount (from the ticked debts' balances) and tax later (0 for a non-retirement
-   asset). An empty payment means interest only on each path's own balance, so the balance stays level. It prints four fixed-template sentences over Y years, a two-line what-if chart and a break-even return, each
+   retirement tax type, else 0), the amount (from the ticked debts' balances), years (5, range 1-30) and tax later (0 when the asset's tax type is not
+   Retirement). An empty payment means interest only on each path's own balance, so the balance stays level, and the
+   interest the cash in hand saves is kept as cash in the Use path's value, so the lines, years table, crossing and
+   break-even count the same money as the interest sentence. It prints four fixed-template sentences over Y years, a two-line what-if chart and a break-even return, each
    figure marked "about", with a note that returns and tax rates are guesses and that this is not advice. It runs
    entirely in the browser: no API, no database, nothing saved and no number in the URL.
 6. **Access.** Every route is under `/api/budget/assets/*`, behind the Budget allowlist middleware (403 for anyone

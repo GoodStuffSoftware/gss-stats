@@ -67,6 +67,14 @@ describe('SmartDateRange: typing', () => {
     expect(w.get('[data-testid="sd-hint"]').text()).toContain('at most 400 days')
   })
 
+  it('a one-day limit says "single day", not "1 days"', async () => {
+    const w = mountField({ maxDays: 1, from: '2026-11-27', to: '2026-11-27' })
+    await type(w, 'since 2024')
+    await input(w).trigger('keydown', { key: 'Enter' })
+    expect(w.emitted('change')).toBeUndefined()
+    expect(w.get('[data-testid="sd-hint"]').text()).toContain('single day')
+  })
+
   it('typing the dates already shown emits nothing, and blank text keeps the dates', async () => {
     const w = mountField()
     await type(w, 'this month')

@@ -218,8 +218,8 @@ at high confidence, and a person's edit or rule always wins.
 
 **Decision.** The banks Worker now keeps one balance per linked account per day (`bank_balance_days`, migration 0009), so
 the Assets page ([ADR 0012](0012-assets-net-worth.md)) can show investment, savings and retirement accounts and draw a
-trend. Investment and savings balances are read through the calls already in use (accounts, or liabilities for a link with an `on` debt), and the refresh's due pick
-now includes links that hold only depository or investment accounts. Still no new Plaid product or call: no Investments product,
+trend. Balances are read from the liabilities call for a link with an `on` debt, otherwise from `/accounts/get`, which the code treats as free (cached balances; already used by the link and account flows). The refresh's due pick
+now includes links that hold only depository or investment accounts, so those links get a `/accounts/get` about every 20 hours that they did not get before. Still no new Plaid product: no Investments product,
 no `/accounts/balance/get`, and no holdings, securities or investment transactions are stored.
 
 **Why.** Those accounts were linked but their balances were shown only as the latest number, and a link holding only such

@@ -5,11 +5,13 @@
 //   Keep both:      the asset stays at B and grows at i; each debt starts at its balance.
 //   Use the asset:  the asset is B - W and grows at i; N pays the debts in the order given, and any excess starts S.
 // Each month a debt adds balance x APR/12 interest and takes min(its payment, balance + interest). Whatever a payment
-// does not use (a debt that has reached $0, or the last part-month) goes into savings S, which grows at i. Both paths
-// spend the same payments every month, so they are compared like for like.
-// An empty payment (null) means "the balance stays the same": each month the debt pays exactly that month's interest on
-// its own current balance, so its balance stays level on both paths (a debt the cash has partly cleared pays interest on
-// what is left; a debt at $0 pays nothing).
+// does not use (a debt that has reached $0, or the last part-month) goes into savings S, which grows at i.
+// A typed payment is the same cash out every month on both paths. An empty payment (null) means "the balance stays the
+// same": each month the debt pays exactly that month's interest on its own current balance, so its balance stays level
+// (a debt the cash has partly cleared pays interest on what is left; a debt at $0 pays nothing). Each path pays that
+// interest out of pocket, and the interest Use-the-asset does not have to pay, against what Keep-both pays on the full
+// balance, is kept as cash in Use's value (not invested, no growth). So the lines, years table, crossing and break-even
+// count the same money the interest sentence does.
 // Shown value of a path at a month: asset x (1 - tax later) + S - the debts still owed.
 // Internal steps stay in unrounded cents; every figure that leaves this file is rounded to a whole cent.
 // No tax on S's growth, a fixed APR and return, monthly compounding, no new borrowing.
@@ -109,11 +111,12 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
     return d.balanceCents - used
   })
   let s = cash
+  let kept = 0 // empty-payment interest Use does not pay, as plain cash (no growth)
   const interest = inp.debts.map(() => 0)
   const zeroMonth: Array<number | null> = bal.map((b) => (b <= 0 ? 0 : null))
   const growing = inp.debts.map((d, k) => pay[k] !== null && (pay[k] as number) < d.balanceCents * monthlyRate(d.aprBp) - 1e-9)
   const owed = () => bal.reduce((a, b) => a + b, 0)
-  const value = [asset * later + s - owed()]
+  const value = [asset * later + s + kept - owed()]
   for (let m = 1; m <= months; m++) {
     asset *= 1 + i
     s *= 1 + i
@@ -122,14 +125,17 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
       if (bal[k] <= 0) { if (fixed !== null) s += fixed; continue }
       const add = bal[k] * monthlyRate(inp.debts[k].aprBp)
       interest[k] += add
-      if (fixed === null) continue // interest only: the balance stays level
+      if (fixed === null) { // interest only: the balance stays level
+        if (useAsset) kept += inp.debts[k].balanceCents * monthlyRate(inp.debts[k].aprBp) - add
+        continue
+      }
       const owe = bal[k] + add
       const paid = Math.min(fixed, owe)
       bal[k] = owe - paid
       s += fixed - paid
       if (bal[k] <= 0 && zeroMonth[k] === null) zeroMonth[k] = m
     }
-    value.push(asset * later + s - owed())
+    value.push(asset * later + s + kept - owed())
   }
   return { value, interest, zeroMonth, growing }
 }
@@ -146,9 +152,10 @@ function endGap(inp: CompareInput, returnPct: number): number {
 export function breakEvenReturnPct(inp: CompareInput): number | null {
   let lo = RETURN_MIN
   let hi = RETURN_MAX
+  if (inp.withdrawCents === 0 || inp.debts.length === 0) return null // nothing to compare: the paths are equal at every return
   const fLo = endGap(inp, lo)
   const fHi = endGap(inp, hi)
-  if (inp.withdrawCents === 0 || inp.debts.length === 0) return null // nothing to compare: the paths are equal at every return
+  if (Math.abs(fLo) < 0.5 && Math.abs(fHi) < 0.5) return null // equal at every return: no single break-even
   if (Math.abs(fLo) < 0.5) return lo
   if (Math.abs(fHi) < 0.5) return hi
   if (Math.sign(fLo) === Math.sign(fHi)) return null
