@@ -16,13 +16,13 @@
 import { computed, ref, watch } from 'vue'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { PALETTE } from '../../lib/charts'
-import { federalAuto, federalBasisCents, PAY_LABEL, penaltyAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
+import { federalAuto, federalBasisCents, isHsa, PAY_LABEL, penaltyAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
 import { householdFor } from '../../lib/budget/taxEstimate'
 import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
 import type { BalanceSeries } from '../../lib/budget/balanceChart'
 import { defaultWithdrawCents, MAX_YEARS, RETURN_MAX, RETURN_MIN, runWhatIf, validateInput, type CompareInput } from '../../lib/budget/whatIf'
-import type { AssetRow, AssetsResponse, TaxProfile } from '../../lib/budget/types'
+import type { AssetRow, AssetsResponse, MinPaymentSource, TaxProfile } from '../../lib/budget/types'
 import BalanceChart from './BalanceChart.vue'
 
 type DebtRow = AssetsResponse['debts'][number]
@@ -50,8 +50,8 @@ const taxLaterText = ref('')
 const yearsText = ref('5')
 const ticked = ref<string[]>([])
 const payText = ref<Record<string, string>>({})
-/** Each prefilled payment's text, kept so the source note shows only while the box still holds it. */
-const payPrefill = ref<Record<string, string>>({})
+/** Each prefilled payment's text and the source it came from when it was filled, kept so the note shows only while the box still holds it and names that source (a reload can change the debt's current source). */
+const payPrefill = ref<Record<string, { text: string; source: MinPaymentSource | null }>>({})
 
 const isRetirement = (a: AssetRow | null) => a !== null && a.taxType === 'retirement'
 
@@ -90,11 +90,13 @@ function toggle(d: DebtRow) {
   if (min != null && min > 0 && (payText.value[d.accountId] ?? '').trim() === '') {
     const text = (min / 100).toFixed(2)
     payText.value[d.accountId] = text
-    payPrefill.value[d.accountId] = text
+    payPrefill.value[d.accountId] = { text, source: d.minPaymentSource ?? null }
   }
 }
-const prefillNote = (d: DebtRow) => (payPrefill.value[d.accountId] !== undefined && (payText.value[d.accountId] ?? '').trim() === payPrefill.value[d.accountId]
-  ? (d.minPaymentSource ? PAY_LABEL[d.minPaymentSource] : null) : null)
+const prefillNote = (d: DebtRow) => {
+  const p = payPrefill.value[d.accountId]
+  return p !== undefined && (payText.value[d.accountId] ?? '').trim() === p.text && p.source ? PAY_LABEL[p.source] : null
+}
 
 /** Typed percent -> number; '' -> null (waiting); junk -> NaN. */
 const NUM = /^-?\d+(\.\d+)?$/
@@ -152,6 +154,15 @@ watch(() => (asset.value ? keyOf(asset.value) : null), () => {
   federalText.value = federalDefault.value?.text ?? ''
   withdrawText.value = withdrawBoxText(defaultWithdraw.value)
 }, { immediate: true })
+// Emptying an auto-filled box (and leaving it) returns it to its auto value and note, as the amount box did in 0.96.0. Typing
+// still keeps whatever is typed; only an empty box on leaving it goes back.
+function restoreIfEmpty(field: 'withdraw' | 'federal' | 'state' | 'penalty' | 'taxLater' | 'return') {
+  const t = { withdraw: withdrawText, federal: federalText, state: stateText, penalty: penaltyText, taxLater: taxLaterText, return: returnText }[field]
+  if (t.value.trim() !== '') return
+  const touched = { withdraw: withdrawTouched, federal: federalTouched, state: stateTouched, penalty: penaltyTouched, taxLater: taxLaterTouched, return: returnTouched }[field]
+  touched.value = false
+  t.value = field === 'withdraw' ? withdrawBoxText(defaultWithdraw.value) : ({ federal: federalDefault, state: stateDefault, penalty: penaltyDefault, taxLater: taxLaterDefault, return: returnDefault }[field].value?.text ?? '')
+}
 // An untouched field follows its auto value (the asset's type or tax type can change on a reload, a profile can be saved, ticks move the withdrawal).
 watch([federalDefault, stateDefault, penaltyDefault, taxLaterDefault, returnDefault], () => {
   if (!stateTouched.value) stateText.value = stateDefault.value?.text ?? ''
@@ -276,32 +287,32 @@ defineExpose({ root })
       <div class="cp-form">
         <label class="cp-field">
           <span>Amount to withdraw</span>
-          <input v-model="withdrawText" type="text" inputmode="decimal" autocomplete="off" placeholder="1,000.00" data-testid="compare-withdraw" @input="withdrawTouched = true" />
+          <input v-model="withdrawText" type="text" inputmode="decimal" autocomplete="off" placeholder="1,000.00" data-testid="compare-withdraw" @input="withdrawTouched = true" @change="restoreIfEmpty('withdraw')" />
           <span v-if="!withdrawTouched && defaultWithdraw !== null && withdrawText === withdrawBoxText(defaultWithdraw)" class="cp-note" data-testid="compare-withdraw-default">{{ withdrawAutoLabel() }}</span>
         </label>
         <label class="cp-field">
           <span>Federal tax %</span>
-          <input v-model="federalText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-federal" @input="federalTouched = true" />
+          <input v-model="federalText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-federal" @input="federalTouched = true" @change="restoreIfEmpty('federal')" />
           <span v-if="federalNote" class="cp-note" data-testid="compare-federal-source">{{ federalNote }}</span>
         </label>
         <label class="cp-field">
           <span>State tax %</span>
-          <input v-model="stateText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-state" @input="stateTouched = true" />
+          <input v-model="stateText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-state" @input="stateTouched = true" @change="restoreIfEmpty('state')" />
           <span v-if="stateNote" class="cp-note" data-testid="compare-state-source">{{ stateNote }}</span>
         </label>
         <label class="cp-field">
           <span>Penalty %</span>
-          <input v-model="penaltyText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-penalty" @input="penaltyTouched = true" />
+          <input v-model="penaltyText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-penalty" @input="penaltyTouched = true" @change="restoreIfEmpty('penalty')" />
           <span v-if="penaltyNote" class="cp-note" data-testid="compare-penalty-source">{{ penaltyNote }}</span>
         </label>
         <label class="cp-field">
           <span>Expected yearly return %</span>
-          <input v-model="returnText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-return" @input="returnTouched = true" />
+          <input v-model="returnText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-return" @input="returnTouched = true" @change="restoreIfEmpty('return')" />
           <span v-if="returnNote" class="cp-note" data-testid="compare-return-source">{{ returnNote }}</span>
         </label>
         <label class="cp-field">
           <span>Tax rate later %</span>
-          <input v-model="taxLaterText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-taxlater" @input="taxLaterTouched = true" />
+          <input v-model="taxLaterText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-taxlater" @input="taxLaterTouched = true" @change="restoreIfEmpty('taxLater')" />
           <span v-if="taxLaterNote" class="cp-note" data-testid="compare-taxlater-source">{{ taxLaterNote }}</span>
         </label>
         <label class="cp-field">
@@ -309,7 +320,8 @@ defineExpose({ root })
           <input v-model="yearsText" type="text" inputmode="numeric" autocomplete="off" data-testid="compare-years" />
         </label>
       </div>
-      <p v-if="isRetirement(asset)" class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist (for example age 55 separation), and a plan may hold back 20%.</p>
+      <p v-if="isHsa(asset)" class="cp-note" data-testid="compare-penalty-note">A withdrawal for qualified medical expenses has no penalty.</p>
+      <p v-else-if="isRetirement(asset)" class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist (for example age 55 separation), and a plan may hold back 20%.</p>
       <p v-if="showProfileHint" class="cp-note" data-testid="compare-taxprofile-hint">{{ TAX_PROFILE_HINT }}</p>
 
       <p v-if="inputError" class="cp-error" role="alert" data-testid="compare-error">{{ inputError }}</p>

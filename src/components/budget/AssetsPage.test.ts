@@ -177,6 +177,18 @@ describe('AssetsPage', () => {
     expect(fetchMock.mock.calls.at(-1)![0]).toBe('/api/budget/assets?person=p1')
   })
 
+  it('the Tax estimate details button shows only when editing is allowed; the tax profiles are fetched once, not per person', async () => {
+    const v = await mountPage()
+    expect(v.find('[data-testid=tax-profile-open]').exists()).toBe(false)
+    const w = await mountPage(DATA, null, { canEdit: true })
+    expect(w.find('[data-testid=tax-profile-open]').exists()).toBe(true)
+    const taxCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('tax-profile'))
+    expect(taxCalls().length).toBe(1)
+    await w.setProps({ person: 'p1' })
+    await flushPromises()
+    expect(taxCalls().length).toBe(1)
+  })
+
   it('a second investment account appears in the lists and the donut with no code change', async () => {
     const more: AssetsResponse = {
       ...DATA,
@@ -388,7 +400,7 @@ describe('AssetsPage', () => {
     const PAIR: AssetsResponse = { ...TYPED, debts: [
       ...TYPED.debts,
       debt({ accountId: 'bk-1', label: 'Sample Equity (bank)', kind: 'loan', last4: '0009', balanceCents: 395_000, aprBp: null, debtType: 'home_equity', debtTypeFrom: 'bank' }),
-    ], possibleDuplicates: [{ keepId: 'h1', copyId: 'bk-1' }] }
+    ], possibleDuplicates: [{ keepId: 'h1', copyId: 'bk-1', canMerge: true }] }
     const body = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid=${id}]`)
     const calls = () => fetchMock.mock.calls.filter((c) => (c[1] as { method?: string } | undefined)?.method)
     beforeEach(() => { localStorage.clear() })
@@ -438,16 +450,24 @@ describe('AssetsPage', () => {
       expect(body('debt-type-error')!.textContent).toContain('do not have access')
     })
 
-    it('names a possible duplicate pair; the owner gets "Same account, count once", others see the text only', async () => {
+    it('names a possible duplicate pair; "Same account, count once" shows when the server says canMerge, even for a viewer', async () => {
       const v = await mountPage(PAIR)
       expect(v.get('[data-testid=debt-dup-text]').text()).toBe('Sample Equity (bank) ••0009 looks like the same account as Sample Equity Line ••0009. It is counted twice until you join them.')
-      expect(v.find('[data-testid=debt-dup-join-bk-1]').exists()).toBe(false)
+      expect(v.find('[data-testid=debt-dup-join-bk-1]').exists()).toBe(true)
       const o = await mountPage(PAIR, null, { canEdit: true })
       await o.get('[data-testid=debt-dup-join-bk-1]').trigger('click')
       await flushPromises()
       const post = calls().find((c) => c[1].method === 'POST')!
       expect(post[0]).toBe('/api/budget/debts/bk-1/merge')
       expect(JSON.parse(post[1].body)).toEqual({ keepId: 'h1' })
+    })
+
+    it('without canMerge there is no join button, even for a Budget editor, and the note says the bank link owner can join them', async () => {
+      const NOT_OWNER: AssetsResponse = { ...PAIR, possibleDuplicates: [{ keepId: 'h1', copyId: 'bk-1', canMerge: false }] }
+      const w = await mountPage(NOT_OWNER, null, { canEdit: true })
+      expect(w.find('[data-testid=debt-dup-join-bk-1]').exists()).toBe(false)
+      expect(w.get('[data-testid=debt-dup-text]').text()).toBe("Sample Equity (bank) ••0009 looks like the same account as Sample Equity Line ••0009. It is counted twice. The bank link's owner can join them.")
+      expect(w.find('[data-testid=debt-dup-dismiss-bk-1]').exists()).toBe(true)
     })
 
     it('"They are different" hides the note and keeps the pair in localStorage; a storage error does not break the page', async () => {

@@ -144,7 +144,9 @@ describe('debt type and possible duplicates', () => {
   it('lists the pair: keep = the statement side, copy = the bank-fed side with no statements', async () => {
     real('stmt-loc', 'line_of_credit', '0009'); real('bk-heloc', 'loan', '0009'); stmt('stmt-loc')
     fed('b000000000000c009', 'bk-heloc')
-    expect((await load()).possibleDuplicates).toEqual([{ keepId: 'stmt-loc', copyId: 'bk-heloc' }])
+    expect((await load()).possibleDuplicates).toEqual([{ keepId: 'stmt-loc', copyId: 'bk-heloc', canMerge: true }])
+    // canMerge is the merge route's owner rule: only the user who owns the copy's bank link gets true
+    expect((await load({}, OTHER)).possibleDuplicates).toEqual([{ keepId: 'stmt-loc', copyId: 'bk-heloc', canMerge: false }])
   })
 
   it('no pair when the bank side has a statement, both are bank-fed, a third shares the last 4, or the types are unrelated', async () => {

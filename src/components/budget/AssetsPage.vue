@@ -422,8 +422,8 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               </tr>
               <tr v-for="p in dupNotes" :key="pairKey(p)" class="ap-dup" data-testid="debt-dup">
                 <td :colspan="COLS" class="ap-note">
-                  <span data-testid="debt-dup-text">{{ debtName(p.copyId) }} looks like the same account as {{ debtName(p.keepId) }}. It is counted twice until you join them.</span>
-                  <button v-if="canEdit" type="button" class="btn" :disabled="mergeBusy" :data-testid="`debt-dup-join-${p.copyId}`" @click="joinPair(p)">Same account, count once</button>
+                  <span data-testid="debt-dup-text">{{ debtName(p.copyId) }} looks like the same account as {{ debtName(p.keepId) }}. {{ p.canMerge ? 'It is counted twice until you join them.' : 'It is counted twice. The bank link's owner can join them.' }}</span>
+                  <button v-if="p.canMerge" type="button" class="btn" :disabled="mergeBusy" :data-testid="`debt-dup-join-${p.copyId}`" @click="joinPair(p)">Same account, count once</button>
                   <button type="button" class="btn" :data-testid="`debt-dup-dismiss-${p.copyId}`" @click="dismissPair(p)">They are different</button>
                 </td>
               </tr>
@@ -513,7 +513,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
         <label class="ap-type-field">
           <span>Type</span>
           <select v-model="typeChoice" data-testid="debt-type-select">
-            <option value="">Use the bank's or the account's type</option>
+            <option value="">Automatic (from the bank, the account or its name)</option>
             <option v-for="t in DEBT_TYPES" :key="t" :value="t">{{ DEBT_TYPE_LABEL[t] }}</option>
           </select>
         </label>

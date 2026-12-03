@@ -216,8 +216,8 @@ export interface AssetsResponse { assetsCents: number; debtsCents: number; netWo
      * monthly loan-terms payment, the bank's last payment.
      */
     minPaymentCents?: number | null; minPaymentSource?: MinPaymentSource | null }>; firstDay: string | null
-  /** Debts that look like one real account counted twice: keep = the statement side, copy = the bank-fed side (debtType.ts findDebtDuplicates). */
-  possibleDuplicates: Array<{ keepId: string; copyId: string }> }
+  /** Debts that look like one real account counted twice: keep = the statement side, copy = the bank-fed side (debtType.ts findDebtDuplicates). canMerge: the asking user owns the copy's bank link, the merge route's rule. */
+  possibleDuplicates: Array<{ keepId: string; copyId: string; canMerge: boolean }> }
 export interface AssetTrendResponse { from: string; to: string; firstDay: string | null
   points: Array<{ day: string; assetsCents: number; debtsCents: number; netWorthCents: number; byType: Record<AssetType, number> }> }
 /** A person's tax profile, typed in from last year's W-2 boxes (GET /api/budget/tax-profile; migrations/gss-budget/0012_tax_profiles.sql). */

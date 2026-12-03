@@ -31,6 +31,10 @@ FROM manual_assets m
 LEFT JOIN manual_asset_values v ON v.asset_id = m.id AND v.as_of = (SELECT MAX(v2.as_of) FROM manual_asset_values v2 WHERE v2.asset_id = m.id)
 WHERE m.archived = 0 ORDER BY m.sort, m.created_at, m.id`
 
+/** The Budget accounts a bank link feeds (sync on) whose link the asking user owns. ?1 = their email, lower-cased. */
+export const OWNED_SYNC_SQL = `SELECT a.account_id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id
+  WHERE a.sync = 'on' AND a.account_id IS NOT NULL AND i.owner_email = ?1`
+
 /** How far back the trend can reach: its longest range plus the carry-forward lookback. Every history read is bounded by this. */
 const WINDOW_DAYS = MAX_RANGE_DAYS + LOOKBACK_DAYS
 
@@ -98,6 +102,8 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
     // The debts' payments in the last 3 full months (the what-if's first payment source); the same reads as /loans.
     db.prepare(LOAN_PAYMENTS_SQL.external).bind(person, from, to),
     db.prepare(LOAN_PAYMENTS_SQL.account).bind(person, from, to),
+    // The bank-fed accounts the asking user owns the link of (the join button's rule; merge.ts OWNER_SQL checks the same thing).
+    db.prepare(OWNED_SYNC_SQL).bind(email.trim().toLowerCase()),
   ])
   const [linked, manual, first, ...rest] = results
   const debtResults = rest.slice(0, 4)
@@ -115,7 +121,9 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
   for (const r of manual.results) rows.push(mapManual(r))
   const assets = filterByPerson(rows, person === 'all' ? null : person)
   const mapped = mapDebts(debtResults, paid)
+  const owned = new Set(rest[6].results.map((r) => str(r.account_id)))
   const possibleDuplicates = findDebtDuplicates(mapped.map((d) => ({ accountId: d.accountId, last4: d.last4, debtType: d.debtType, cosigned: d.cosigned, bankFed: d.bankFed, hasStatements: d.hasStatements })))
+    .map((p) => ({ ...p, canMerge: owned.has(p.copyId) }))
   const debts = mapped.map(({ bankFed: _f, hasStatements: _c, ...d }) => d)
   return {
     ...computeTotals(assets, debts),

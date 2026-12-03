@@ -48,7 +48,7 @@ const untouched = (): void => {
 describe('POST /api/budget/debts/:id/merge', () => {
   it('the assets read lists the pair before the merge (both count)', async () => {
     const r = await assets()
-    expect(r.possibleDuplicates).toEqual([{ keepId: 'heloc-a', copyId: 'bk-copy' }])
+    expect(r.possibleDuplicates).toEqual([{ keepId: 'heloc-a', copyId: 'bk-copy', canMerge: true }])
     expect(r.debts.filter((d) => ['heloc-a', 'bk-copy'].includes(d.accountId)).length).toBe(2)
   })
 

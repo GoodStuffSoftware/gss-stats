@@ -12,9 +12,22 @@ export interface AutoValue { text: string; label: string }
 
 const isCashLike = (a: AssetRow) => a.assetType === 'cash' || a.assetType === 'savings'
 const isRetirement = (a: AssetRow) => a.taxType === 'retirement'
+/** A health savings account: a savings asset with the retirement tax type (assets.ts assetDefaults gives that pair to the bank's hsa subtype only). */
+export const isHsa = (a: AssetRow) => a.assetType === 'savings' && a.taxType === 'retirement'
 
-/** The early-withdrawal penalty: 10 for a retirement tax type, otherwise 0. With a birth year on file (and `now`), a retirement account follows the 59½ rule instead. */
+/**
+ * The early-withdrawal penalty: 10 for a retirement tax type, 20 for a health savings account (a non-medical withdrawal before 65), otherwise 0.
+ * With a birth year on file (and `now`), a retirement account follows the 59½ rule and an HSA the age-65 rule (by year, so 65 itself is "around now").
+ */
 export function penaltyAuto(a: AssetRow, hh?: Household | null, now?: Date): AutoValue {
+  if (isHsa(a)) {
+    if (hh && hh.birthYear !== null && now) {
+      const age = now.getFullYear() - hh.birthYear
+      if (age >= 66) return { text: '0', label: 'health savings account: no 20% penalty from age 65, from your birth year; an estimate, not tax advice' }
+      if (age === 65) return { text: '20', label: 'health savings account: 20% penalty on a non-medical withdrawal before 65; turns 65 around now, depends on the birth date; an estimate, not tax advice' }
+    }
+    return { text: '20', label: 'health savings account: 20% penalty on a non-medical withdrawal before 65; an estimate, not tax advice' }
+  }
   if (isRetirement(a) && hh && hh.birthYear !== null && now) {
     const p = penaltyFromBirthYear(hh.birthYear, now)
     return { text: String(p.pct), label: `${p.pct}% early-withdrawal penalty: ${p.label}; an estimate, not tax advice` }

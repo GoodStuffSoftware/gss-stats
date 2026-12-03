@@ -393,3 +393,76 @@ describe('ComparePanel: tax estimate and long-run return', () => {
     for (const id of ['compare-federal-source', 'compare-state-source', 'compare-penalty-source']) expect(note(w, id)).toContain('not tax advice')
   })
 })
+
+
+describe('ComparePanel: health savings account, payment source, emptied boxes', () => {
+  const v = (w: VueWrapper, id: string) => (w.get(`[data-testid=${id}]`).element as HTMLInputElement).value
+  const has = (w: VueWrapper, id: string) => w.find(`[data-testid=${id}]`).exists()
+  const hsa = asset({ id: 'hsa', label: 'Sample HSA', assetType: 'savings', taxType: 'retirement', balanceCents: 300_000 })
+  const leave = async (w: VueWrapper, id: string, text: string) => { await type(w, id, text); await w.get(`[data-testid=${id}]`).trigger('change') }
+
+  it('an HSA gets a 20% penalty with its own note and label', async () => {
+    const w = mountPanel({ assets: [...ASSETS, hsa], assetKey: 'bank:hsa' })
+    expect(v(w, 'compare-penalty')).toBe('20')
+    expect(w.get('[data-testid=compare-penalty-source]').text()).toBe('health savings account: 20% penalty on a non-medical withdrawal before 65; an estimate, not tax advice')
+    expect(w.get('[data-testid=compare-penalty-note]').text()).toBe('A withdrawal for qualified medical expenses has no penalty.')
+  })
+
+  it('the payment note names the source used when the value was filled, not the debt\'s current source after a reload', async () => {
+    const d = (src: 'bank_min' | 'terms') => [debt({ accountId: 'd1', label: 'Card A', balanceCents: 100_000, aprBp: 1200, minPaymentCents: 3500, minPaymentSource: src })]
+    const w = mountPanel({ debts: d('bank_min') })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    expect(w.get('[data-testid=compare-pay-source-d1]').text()).toBe('minimum payment from the bank')
+    await w.setProps({ debts: d('terms') })
+    expect(v(w, 'compare-pay-d1')).toBe('35.00')
+    expect(w.get('[data-testid=compare-pay-source-d1]').text()).toBe('minimum payment from the bank')
+    await type(w, 'compare-pay-d1', '40')
+    expect(has(w, 'compare-pay-source-d1')).toBe(false)
+  })
+
+  it('emptying an auto-filled box and leaving it returns the auto value and its note; the box stays empty while it is being typed', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
+    for (const [id, auto] of [['federal', '12'], ['state', '4'], ['penalty', '10'], ['return', '10.02']]) {
+      await type(w, `compare-${id}`, '7')
+      expect(has(w, `compare-${id}-source`)).toBe(false)
+      await type(w, `compare-${id}`, '')
+      expect(v(w, `compare-${id}`)).toBe('')
+      expect(has(w, `compare-${id}-source`)).toBe(false)
+      await w.get(`[data-testid=compare-${id}]`).trigger('change')
+      expect(v(w, `compare-${id}`)).toBe(auto)
+      expect(has(w, `compare-${id}-source`)).toBe(true)
+    }
+    // A typed value that is not empty stays on leaving the box.
+    await leave(w, 'compare-state', '6')
+    expect(v(w, 'compare-state')).toBe('6')
+    expect(has(w, 'compare-state-source')).toBe(false)
+  })
+
+  it('emptying tax rate later (taxable asset) and the amount to withdraw returns each to its auto value', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    const auto = v(w, 'compare-withdraw')
+    expect(auto).not.toBe('')
+    await type(w, 'compare-withdraw', '')
+    expect(has(w, 'compare-withdraw-default')).toBe(false)
+    expect(has(w, 'compare-s2-wait')).toBe(true)
+    await w.get('[data-testid=compare-withdraw]').trigger('change')
+    expect(v(w, 'compare-withdraw')).toBe(auto)
+    expect(has(w, 'compare-withdraw-default')).toBe(true)
+    const t = mountPanel({ assetKey: 'bank:brk' })
+    await leave(t, 'compare-taxlater', '15')
+    expect(v(t, 'compare-taxlater')).toBe('15')
+    await leave(t, 'compare-taxlater', '')
+    expect(v(t, 'compare-taxlater')).toBe('0')
+    expect(t.get('[data-testid=compare-taxlater-source]').text()).toBe('tax on gains is not counted')
+  })
+
+  it('a box with no auto value stays empty when it is emptied', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira' })
+    expect(v(w, 'compare-federal')).toBe('')
+    await leave(w, 'compare-federal', '9')
+    await leave(w, 'compare-federal', '')
+    expect(v(w, 'compare-federal')).toBe('')
+    expect(has(w, 'compare-federal-source')).toBe(false)
+  })
+})
