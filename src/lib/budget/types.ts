@@ -2,6 +2,7 @@
 // legs read it and never edit it. Money: integer cents. Dates: 'YYYY-MM-DD'.
 // Sign rule: from the household's side. Negative = money out or a charge (purchase, fee, a payment
 // leaving checking). Positive = money in or a credit (refund, income, a payment a card or loan receives).
+import type { DebtType, DebtTypeFrom } from './debtType'
 export type IsoDate = string
 export type Cents = number
 export const TXN_KINDS = ['spend', 'refund', 'fee', 'income', 'interest_earned', 'interest_charged', 'transfer',
@@ -136,7 +137,9 @@ export interface DebtSlice { accountId: string; label: string; kind: AccountKind
   personId: string | null; balanceCents: Cents | null; asOf: IsoDate | null; source: DebtSource | null
   aprBp: number | null; creditLimitCents: Cents | null
   /** Cosigned (debt_terms): shown, but kept out of the total owed and the pie. Absent = not cosigned. */
-  cosigned?: boolean }
+  cosigned?: boolean
+  /** What kind of debt this is and where that came from (debtType.ts). `kind` stays the account's own kind. */
+  debtType: DebtType; debtTypeFrom: DebtTypeFrom }
 export interface DebtsResponse { debts: DebtSlice[] }
 export interface DebtDetail { account: Account
   history: Array<{ asOf: IsoDate; balanceCents: Cents; source: DebtSource; aprBp?: number | null }>
@@ -205,6 +208,8 @@ export interface AssetsResponse { assetsCents: number; debtsCents: number; netWo
   byType: Array<{ type: AssetType; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
   assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null
     /** The monthly minimum payment, when known: the bank's, else a monthly loan-terms payment. */
-    minPaymentCents?: number | null; minPaymentSource?: 'bank' | 'terms' | null }>; firstDay: string | null }
+    minPaymentCents?: number | null; minPaymentSource?: 'bank' | 'terms' | null }>; firstDay: string | null
+  /** Debts that look like one real account counted twice: keep = the statement side, copy = the bank-fed side (debtType.ts findDebtDuplicates). */
+  possibleDuplicates: Array<{ keepId: string; copyId: string }> }
 export interface AssetTrendResponse { from: string; to: string; firstDay: string | null
   points: Array<{ day: string; assetsCents: number; debtsCents: number; netWorthCents: number; byType: Record<AssetType, number> }> }

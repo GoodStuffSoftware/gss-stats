@@ -1,4 +1,5 @@
 // Pure loan arithmetic for the Loans page: integer cents, APR in basis points (1999 = 19.99%). No I/O.
+import type { DebtType } from './debtType'
 import type { DebtSource } from './types'
 
 export type PayoffResult =
@@ -105,8 +106,10 @@ export function debtAprBp(balances: AprCandidate[], accountAprBp: number | null)
 export type AprSource = 'statement' | 'bank' | 'typed' | 'account'
 /** `debtAprBp`'s rule, also naming the winner. `source` is null when no rate is known. */
 export function debtAprChoice(balances: AprCandidate[], accountAprBp: number | null): { aprBp: number | null; source: AprSource | null } {
+  // The newest candidate that HAS a rate (a tie goes to the statement): a newer rateless bank row must not hide an older rate.
   let best: AprCandidate | null = null
   for (const b of balances) {
+    if (b.aprBp == null) continue
     if (!best || b.asOf > best.asOf || (b.asOf === best.asOf && b.source === 'statement' && best.source !== 'statement')) best = b
   }
   if (best?.aprBp != null) return { aprBp: best.aprBp, source: best.source === 'statement' ? 'statement' : best.source === 'bank' ? 'bank' : 'typed' }
@@ -123,23 +126,28 @@ export function loanMonthlyPayment(i: LoanPaymentInput): MonthlyPayment | null {
 }
 
 /** The debt fields the interest summary reads. */
-export interface InterestDebt { kind: string; balanceCents: number | null; aprBp: number | null; cosigned?: boolean }
+export interface InterestDebt { debtType: DebtType; accountId: string; label: string; last4: string | null; balanceCents: number | null; aprBp: number | null; cosigned?: boolean }
+/** One debt's share of a bar; `name` is `label ••last4` (as ComparePanel's debtName). */
+export interface InterestPart { accountId: string; name: string; cents: number }
+export interface InterestBar { kind: DebtType; cents: number; parts: InterestPart[] }
 
 /**
  * The Debts subtotal's interest: the yearly estimate summed over the debts that have a rate, the count of debts with no
  * rate or no balance (left out of the sum; `withoutRate` counts both), and the yearly sum per debt kind for the bar chart. Cosigned debts are in none of it.
  */
-export function debtInterestSummary(debts: InterestDebt[]): {
-  yearlyCents: number; withoutRate: number; byKind: Array<{ kind: string; cents: number }>
-} {
+export function debtInterestSummary(debts: InterestDebt[]): { yearlyCents: number; withoutRate: number; byKind: InterestBar[] } {
   let yearlyCents = 0, withoutRate = 0
-  const by = new Map<string, number>()
+  const by = new Map<DebtType, InterestBar>()
   for (const d of debts) {
     if (d.cosigned) continue
     const y = yearlyInterestCents(d.balanceCents, d.aprBp)
     if (y === null) { withoutRate++; continue } // no rate, or a rate with no balance: either way it is not in the sum
     yearlyCents += y
-    by.set(d.kind, (by.get(d.kind) ?? 0) + y)
+    const bar = by.get(d.debtType) ?? { kind: d.debtType, cents: 0, parts: [] }
+    bar.cents += y
+    bar.parts.push({ accountId: d.accountId, name: d.last4 ? `${d.label} ••${d.last4}` : d.label, cents: y })
+    by.set(d.debtType, bar)
   }
-  return { yearlyCents, withoutRate, byKind: [...by].map(([kind, cents]) => ({ kind, cents })).sort((a, b) => b.cents - a.cents) }
+  const byKind = [...by.values()].map((b) => ({ ...b, parts: [...b.parts].sort((p, q) => q.cents - p.cents || p.accountId.localeCompare(q.accountId)) }))
+  return { yearlyCents, withoutRate, byKind: byKind.sort((a, b) => b.cents - a.cents) }
 }
