@@ -2922,8 +2922,9 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     statement rows still uncategorized or in Needs review for low confidence or a hidden merchant, newest first, from where the last
     run stopped (a cursor in `recat_state`), and starts again from the newest when it runs out. Statement rows get the full order above
     whatever the merchant's size: past purchases are read from the first and last 30 of the merchant's manual or rule filings, so a
-    merchant whose past filings are split (more than 12 in other categories among 60 or more) stays in Needs review rather than being
-    filed on thin evidence. A full cycle over U statement rows still stuck takes about U/40 hours at best and U/12 at worst (formula in
+    merchant whose past filings are split (more than 12 in other categories among 60 or more) gets no answer from past purchases and goes on
+    to the keyword map, then Needs review; so does a merchant whose shown name an unusually spaced rule display name makes unreadable (it
+    is filed only by a rule or by its own past filings, never by a keyword guess). A full cycle over U statement rows still stuck takes about U/40 hours at best and U/12 at worst (formula in
     ADR 0009), not one run. One run reads at most 3,684 rows (about 2,940 in practice), so about 88,000 rows a day at most, 1.77% of the
     5 million daily read budget; the synced pass no longer walks statement rows at all. Either kind: it never changes a category set by
     hand, nor touches a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account).

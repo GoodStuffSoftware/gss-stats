@@ -278,3 +278,63 @@ describe('the bounded evidence read gives the exact answer, or none (the safe si
     expect(edgeS, 'the fixture reaches the safe side too (else the property proves less than it says)').toBeGreaterThan(0)
   }, 60000)
 })
+
+// ---- EDGE-N: what the shown-name range cannot read exactly (ADR 0009 "Amended 0.94.0") ------------------------------------------------------
+// HISTORY_SQL reaches the rows an active rule of ANOTHER key filed through that rule's key (historyKeysFor) and counts them under
+// storeNameKey(merchant_name), the rule's display name. The pass's name range (lower(merchant_name) = the shown name) finds them only when the
+// display name is already in the form SQLite's lower() gives. When it is not (a double space here), the pass must not name a category from a
+// subset: it files nothing from history, and no keyword guess the exact answer would have overridden.
+describe('EDGE-N: a rule of another key whose display name is not in the folded form', () => {
+  const SHOP = 'MADE UP CORNER SHOP' // no keyword knows it
+  const RULE_KEY = 'made-up-edge-n-rule-key'
+  const addRule = (display: string, key = RULE_KEY, cat = 'dining') => run(
+    `INSERT INTO merchant_rules (id, merchant_key, set_category_id, confidence, review, source, active, created_at, created_by, display_name)
+     VALUES (?, ?, ?, 90, 0, 'edit', 1, ?, 'owner@example.com', ?)`, `rule-edgen-${String(++seq).padStart(6, '0')}`, key, cat, OLD, display)
+  /** 20 purchases the rule filed (stored under its display name), and 2 a person filed under the same shown name with another key. */
+  function seed(desc: string, display: string): void {
+    run('BEGIN')
+    seedRows(desc, mkRows(20, { cat: 'dining', src: 'rule' }), { key: RULE_KEY, name: display })
+    seedRows(desc, manual('groceries', 2), { key: 'made-up-other-key' })
+    run('COMMIT')
+    addRule(display)
+  }
+  /** HISTORY_SQL with the rules, as the synced pass and the load tool read it. */
+  async function exactWithRules(desc: string): Promise<{ categoryId: string; tier: string } | null> {
+    const w = await world(desc)
+    const mk = lookupOf(desc)
+    return lookupHistory(w.history, [mk.key], [mk.name])
+  }
+  const doubled = (desc: string): string => lookupOf(desc).name.replace(' ', '  ')
+
+  it('a display name already in the folded form: the name range reaches the rule rows, the pass agrees with HISTORY_SQL', async () => {
+    seed(SHOP, lookupOf(SHOP).name)
+    expect(await exactWithRules(SHOP)).toEqual({ categoryId: 'dining', tier: 'name' }) // 20 of 22
+    expect((await viaPass(SHOP, -6001)).categoryId).toBe('dining')
+  })
+
+  it('a double-spaced display name: HISTORY_SQL says dining; the bare name range would say groceries from a subset; the pass says nothing', async () => {
+    const display = doubled(SHOP)
+    expect(storeNameKey(display)).toBe(storeNameKey(lookupOf(SHOP).name)) // the same shown name once folded
+    seed(SHOP, display)
+    expect(await exactWithRules(SHOP)).toEqual({ categoryId: 'dining', tier: 'name' })
+    // the hazard is real: the bare bounded read of the name range finds only the 2 manual rows
+    const bare = lookupHistory(historyFromEnds(await read(STMT_EVIDENCE_SQL, '[]', JSON.stringify([storeNameKey(lookupOf(SHOP).name)]))), [], [lookupOf(SHOP).name])
+    expect(bare?.categoryId).toBe('groceries')
+    expect((await viaPass(SHOP, -6002)).categoryId).toBeNull() // never groceries, and not a keyword either
+  })
+
+  it('a keyword the exact answer would have overridden is not said either', async () => {
+    seed(SUPERMARKET, doubled(SUPERMARKET)) // the keyword map says groceries; HISTORY_SQL says dining
+    expect((await exactWithRules(SUPERMARKET))?.categoryId).toBe('dining')
+    expect((await viaPass(SUPERMARKET, -6003)).categoryId).toBeNull()
+  })
+
+  it('the row\'s own key evidence is exact and still decides; so does a rule of its own key', async () => {
+    seed(SHOP, doubled(SHOP))
+    evidence(SHOP, 'fuel', 'manual', 2) // the key tier: stops the lookup before any name
+    expect((await exactWithRules(SHOP))?.categoryId).toBe('fuel')
+    expect((await viaPass(SHOP, -6004)).categoryId).toBe('fuel')
+    addRule('Own Rule Store', keyOf(SHOP).key, 'shopping') // rules come first
+    expect((await viaPass(SHOP, -6005)).categoryId).toBe('shopping')
+  })
+})

@@ -250,10 +250,23 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   80% of the ends, so it holds more than P of them, its block covers the middle, every other row is inside the ends, and c's share of the
   full history is at least its share of the ends): never a different category. (iii) the full history says c and the other categories hold at
   most 2P/5 = 12 rows: the ends say c. **EDGE-S** (the safe side): T at least 60, the full history says c, and the others hold more than 12
-  rows (so c has 52 or more): the ends say nothing, the row goes to keywords and then Needs review. **EDGE-N**: an evidence row whose stored
-  `merchant_name` is not in the folded form `storeNameKey` gives (double spaces, edge spaces, upper-case non-ASCII, over 120 characters) is
-  outside the name index's range; `HISTORY_SQL` is itself batch-dependent for such rows (counted only if reached by key), so this is rare and
-  no worse than today. `workers/banks/test/stmtParity.test.ts` runs both reads on real SQLite over 300 made-up merchants and pins both edges.
+  rows (so c has 52 or more): the ends say nothing, the row goes to keywords and then Needs review (the README says so too). A keyword
+  category can then replace what `HISTORY_SQL` would have said, which the 14a5174c guard used to stop; a backlog row already went through the
+  keyword map when it was imported, so usually nothing changes. **EDGE-N**: `HISTORY_SQL` also reaches the rows an active rule of another key
+  filed (`historyKeysFor` adds that rule's key for a text whose shown name is the rule's display name) and counts them under
+  `storeNameKey(merchant_name)`, the display name. The name range (`lower(merchant_name) = the shown name`) finds them only when SQLite's
+  `lower()` of the stored name equals its folded form; for a display name with a double or edge space or an upper-case non-ASCII letter it
+  misses them, tallies a subset, and could name another category (2 manual groceries rows in range and 20 rule-filed dining rows missed: groceries
+  where `HISTORY_SQL` says dining). The pass does not guess there. `nameUnreadable` (recategorize.ts) finds the case from the active rules it
+  already read (no extra read): such a rule of another key, or any such rule when the shown name has a non-ASCII letter or is 120 characters
+  long. The row is then looked up by name nowhere and may be filed only by a rule or by its own key's evidence (exact, and it stops the lookup
+  there); no history from the name range and no keyword guess, so it stays as it is. Not detectable from memory and accepted: a row of that
+  rule's key whose stored name is not the display name, differs from it only by extra spaces, and so folds to the same shown name (the sync and
+  the classifier both collapse spaces before storing, so none is expected). Separately `HISTORY_SQL` is batch-dependent (other rows' keys in the
+  same read); that is another effect, no worse than today, and a one-row read is the reference here. `workers/banks/test/stmtParity.test.ts`
+  runs both reads on real SQLite over 300 made-up merchants (the EDGE-S edge) and pins EDGE-N with a made-up rule whose display name is
+  double-spaced (the folded form agrees, the double-spaced form files nothing, a keyword is not said, the row's own key evidence and an own-key
+  rule still decide).
 - **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 3,684 rows read a run
   (`STMT_ROWS_READ_MAX`, computed from the caps by `stmtRowsReadMax`: index entry 1, table row 1, an empty probe 1): cursor 2, window 281,
   accounts 101, rules 802, evidence 12 x 63 per key lookup (1 + 2 x 31, covering) and 12 x 125 per name lookup (twice that, in case the

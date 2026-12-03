@@ -958,6 +958,9 @@ describe('the query plans (synced candidates and the statement pass)', () => {
     expect(evidText, `EVID ${label}: ${evidText}`).not.toMatch(/TEMP B-TREE/) // a sort would read the whole range before the LIMIT
     expect(evidText, `EVID ${label}`).not.toMatch(/\bSCAN (x|transactions)\b/) // every read of transactions is a SEARCH of an evidence index
     expect(evid.filter((l) => l === 'SCAN e'), `EVID ${label}: ${evidText}`).toHaveLength(4) // only the four co-routine results (at most STMT_EVIDENCE_ENDS entries each) are scanned
+    // ... and each is a CO-ROUTINE, not a MATERIALIZE: a co-routine stops at its LIMIT, a materialized subquery may read more (the ADR's read bound assumes the former)
+    expect(evid.filter((l) => l === 'CO-ROUTINE e'), `EVID ${label}: ${evidText}`).toHaveLength(4)
+    expect(evidText, `EVID ${label}`).not.toMatch(/MATERIALIZE/)
     expect(evid.filter((l) => /SEARCH x USING/.test(l)), `EVID ${label}: ${evidText}`).toHaveLength(4) // first and last end of the key and of the name
     expect(evid.filter((l) => /idx_txn_evid_key/.test(l)).every((l) => /SEARCH x USING COVERING INDEX idx_txn_evid_key \(merchant_key=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
     expect(count(evidText, /idx_txn_evid_key/), `EVID ${label}`).toBe(2)

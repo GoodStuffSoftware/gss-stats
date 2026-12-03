@@ -16,7 +16,8 @@
 // rows (stmtRowsReadMax). Every merchant gets the full order, whatever its size: STMT_EVIDENCE_SQL reads only the first and last
 // STMT_EVIDENCE_ENDS entries of its history in idx_txn_evid_key / idx_txn_evid_name (migration 0010). That is exact for a merchant with fewer
 // than 2 x STMT_EVIDENCE_ENDS history rows and never gives a category the full history would not give; for a big merchant whose other
-// categories are many (EDGE-S in the ADR) it gives none, and the row goes on to keywords, then Needs review.
+// categories are many (EDGE-S in the ADR) it gives none, and the row goes on to keywords, then Needs review. One case it cannot read
+// exactly (EDGE-N: an active rule of another key whose display name is not in the form SQLite's lower() gives) it does not guess: see nameUnreadable.
 // A sandbox Worker pointed at the shared database never writes real statement rows. Plaid's category is a synced row's hint only,
 // never a statement row's, not even a 'matched' row's stored pfc_*.
 //
@@ -35,8 +36,8 @@
 import type { Account, MerchantRule } from '../../../src/lib/budget/types'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import { classifyRow } from '../../../src/lib/budget/classifyRow'
-import { emptyHistory, lookupOf } from '../../../src/lib/budget/history'
-import { storeNameKey } from '../../../src/lib/budget/merchant'
+import { emptyHistory, lookupOf, type History } from '../../../src/lib/budget/history'
+import { STORE_NAME_KEY_MAX, storeNameKey } from '../../../src/lib/budget/merchant'
 import { pfcCategoryName, resolvePfcCategory } from '../../../src/lib/budget/plaidCategory'
 import { RULES_SQL, historyFromEnds } from '../../../src/lib/budget/historyRead'
 import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, readsOf, rulesOf, type QueryBudget } from './apply'
@@ -161,10 +162,31 @@ export const STMT_EVIDENCE_SQL = `SELECT 1 AS by_key, k.value AS v, ${ENDS('idx_
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
 
-interface Ctx { accounts: Account[]; byId: Map<string, Account>; rules: MerchantRule[]; at: number; history: import('../../../src/lib/budget/history').History | null; categories: Array<{ id: string; label: string }>; plaid: boolean }
+/** SQLite's lower() folds ASCII letters only (storeNameKey folds every script). */
+const sqlLower = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase())
+/**
+ * EDGE-N. HISTORY_SQL reaches a row a rule filed through that rule's key and counts it under storeNameKey(its stored merchant_name), which is the
+ * rule's display name. The statement pass's name range is lower(merchant_name) = the shown name, so it finds such a row only when SQLite's
+ * lower() of the stored name already equals storeNameKey of it. Otherwise (a double or edge space, an upper-case non-ASCII letter) the pass
+ * would tally a subset of what HISTORY_SQL tallies and could name another category. Per shown name (storeNameKey form): the keys of the active
+ * rules whose display name folds to it and is not already in that form. A shown name with a non-ASCII letter, or as long as the key limit,
+ * counts as not in that form for every such rule (a row of the rule's key may carry the name in another case or cut). Memory only, no read.
+ */
+function nameUnreadable(rules: readonly MerchantRule[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  for (const r of rules) {
+    if (!r.active || !r.displayName) continue
+    const n = storeNameKey(r.displayName)
+    if (n === '' || (sqlLower(r.displayName) === n && /^[\x20-\x7e]*$/.test(n) && n.length < STORE_NAME_KEY_MAX)) continue
+    out.set(n, (out.get(n) ?? new Set<string>()).add(r.merchantKey))
+  }
+  return out
+}
+
+interface Ctx { accounts: Account[]; byId: Map<string, Account>; rules: MerchantRule[]; at: number; history: History | null; categories: Array<{ id: string; label: string }>; plaid: boolean }
 
 /** The guarded compare-and-set UPDATE for one candidate row, or null when the fresh classification would not change it (or is not this pass's call). */
-function planUpdate(db: D1Database, r: Row, c: Ctx): D1PreparedStatement | null {
+function planUpdate(db: D1Database, r: Row, c: Ctx, keyOnly = false): D1PreparedStatement | null {
   const acct = c.byId.get(str(r.account_id))
   if (!acct) return null
   // An empty same-day set: the candidates are a slice of the day's rows, so a "duplicate" found among them would be an artifact of
@@ -173,6 +195,9 @@ function planUpdate(db: D1Database, r: Row, c: Ctx): D1PreparedStatement | null 
     acct, c.accounts, c.rules, new Set<string>(), { history: c.history, plaidCategoryId: c.plaid ? resolvePfcCategory(pfcOf(r), c.categories) : null })
   // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
   if (k.cat.kind !== str(r.kind) || !k.cat.categoryId) return null
+  // keyOnly (EDGE-N): the shown-name history is not readable exactly for this row, so only a rule, or the row's own key's evidence (decided or not: it
+  // is exact and stops the lookup there), may speak. A keyword guess that the exact history would have overridden is left unsaid; the row stays as it is.
+  if (keyOnly && k.cat.categorySource !== 'rule' && !(k.mk.key !== '' && c.history?.byKey.has(k.mk.key))) return null
   // The review follows the fresh classification: kept, with its reason, while it still raises one; cleared only when it no longer does.
   const reason = k.flags.needsReview ? k.flags.reason : null
   const stored = r.review_reason === null || r.review_reason === undefined ? null : str(r.review_reason)
@@ -275,6 +300,8 @@ export async function recategorizeStatements(db: D1Database, environment: string
   // order: rules, then history, then keywords, then Needs review, whatever the merchant's size.
   const keys = new Set<string>()
   const names = new Set<string>()
+  const unreadable = nameUnreadable(rules)
+  const keyOnly = new Set<string>() // ids of taken rows whose shown-name history the evidence cannot give exactly (EDGE-N)
   const taken: Row[] = []
   let stopped = false
   for (const r of win) {
@@ -283,8 +310,11 @@ export async function recategorizeStatements(db: D1Database, environment: string
     const m0 = text ? lookupOf(text) : null
     const mk = m0 && !m0.aggregator ? m0 : null
     const k = mk && mk.key !== '' ? mk.key : null
-    const n = mk ? storeNameKey(mk.name) : ''
-    if (keys.size + (k !== null && !keys.has(k) ? 1 : 0) > STMT_KEY_LOOKUPS_MAX || names.size + (n !== '' && !names.has(n) ? 1 : 0) > STMT_NAME_LOOKUPS_MAX) { stopped = true; break }
+    const n0 = mk ? storeNameKey(mk.name) : ''
+    const risky = mk !== null && n0 !== '' && [...(unreadable.get(n0) ?? [])].some((rk) => rk !== mk.key)
+    const n = risky ? '' : n0 // a risky row looks nothing up by name
+    if (risky) keyOnly.add(str(r.id))
+    if (keys.size + (k !== null && !keys.has(k) ? 1 : 0) > STMT_KEY_LOOKUPS_MAX || names.size + (n !== '' && !names.has(n) ? 1 : 0) > STMT_NAME_LOOKUPS_MAX) { keyOnly.delete(str(r.id)); stopped = true; break }
     if (k !== null) keys.add(k)
     if (n !== '') names.add(n)
     taken.push(r)
@@ -299,10 +329,12 @@ export async function recategorizeStatements(db: D1Database, environment: string
   }
   // 6. classify as the synced pass does (no Plaid category, ever)
   const ctx: Ctx = { accounts, byId: new Map(accounts.map((a) => [a.id, a])), rules, at: now.getTime(), history, categories: [], plaid: false }
+  const ctxKeyOnly: Ctx = { ...ctx, history: { byKey: history.byKey, byName: new Map() } }
   const stmts: D1PreparedStatement[] = []
   for (const r of taken) {
     if (Number(r.eligible) !== 1) continue
-    const u = planUpdate(db, r, ctx)
+    const only = keyOnly.has(str(r.id))
+    const u = planUpdate(db, r, only ? ctxKeyOnly : ctx, only)
     if (u) stmts.push(u)
   }
   // 7. the cursor moves BEFORE the writes (a row that cannot be written cannot hold the walk): to the last row taken, or back to the newest when the window was short
@@ -316,6 +348,6 @@ export async function recategorizeStatements(db: D1Database, environment: string
     budget.used += 1
     for (const x of res) { const c = x.meta?.changes ?? 0; written += c; budget.written = (budget.written ?? 0) + c; rowsRead += readsOf(x) }
   }
-  log('recategorize_statements', { window: win.length, taken: taken.length, stopped: stopped ? 1 : 0, key_lookups: keys.size, name_lookups: names.size, planned: stmts.length, written, wrapped: wrapped ? 1 : 0, rows_read: rowsRead })
+  log('recategorize_statements', { window: win.length, taken: taken.length, stopped: stopped ? 1 : 0, key_lookups: keys.size, name_lookups: names.size, key_only: keyOnly.size, planned: stmts.length, written, wrapped: wrapped ? 1 : 0, rows_read: rowsRead })
   return written
 }
