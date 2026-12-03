@@ -6,7 +6,7 @@
 // Not counted: the age-65 or blind extra deduction, itemizing, credits, other income, the 0.9% Medicare surtax, the net
 // investment income tax. Rules and figures: docs/adr/0012 (item "Tax estimate").
 
-import { tableFor, type FilingStatus, type YearTable } from './taxTables'
+import { tableFor, topRatePct, type FilingStatus, type YearTable } from './taxTables'
 import type { TaxProfile } from './types'
 
 export type { TaxProfile }
@@ -34,7 +34,8 @@ export function householdFor(personId: string | null, profiles: TaxProfile[]): H
   let onlyOneW2 = false
   if (own.filingStatus === 'mfj') {
     const spouse = own.spouseId !== null ? profiles.find((p) => p.personId === own.spouseId) : undefined
-    if (spouse) counted.push(spouse)
+    // The link holds both ways: the spouse's own profile files jointly and names this person back.
+    if (spouse && spouse.filingStatus === 'mfj' && spouse.spouseId === own.personId) counted.push(spouse)
     else onlyOneW2 = true
   }
   return {
@@ -90,12 +91,12 @@ export function stateRatePct(profiles: TaxProfile[]): number | null {
 }
 
 /**
- * The smallest withdrawal W (cents, 0..balance) whose cash in hand (W minus federal, state and penalty) covers the debt; the balance
- * when even that does not cover it; null when tax and penalty can take everything (top federal 37% + state + penalty >= 100).
+ * About the smallest withdrawal W (cents, 0..balance; within a few cents of rounding) whose cash in hand (W minus federal, state and penalty) covers the debt; the balance
+ * when even that does not cover it; null when tax and penalty can take everything (the table's top federal rate + state + penalty >= 100).
  * Bisection on whole cents; `f(w)` is the federal tax on w.
  */
-export function solveWithdrawCents(debtCents: number, balanceCents: number, f: (w: number) => number, statePct: number, penaltyPct: number): number | null {
-  if (37 + statePct + penaltyPct >= 100) return null
+export function solveWithdrawCents(debtCents: number, balanceCents: number, f: (w: number) => number, statePct: number, penaltyPct: number, topPct: number = topRatePct()): number | null {
+  if (topPct + statePct + penaltyPct >= 100) return null
   const inHand = (w: number) => w - f(w) - Math.round((w * statePct) / 100) - Math.round((w * penaltyPct) / 100)
   if (inHand(balanceCents) < debtCents) return balanceCents
   let lo = 0

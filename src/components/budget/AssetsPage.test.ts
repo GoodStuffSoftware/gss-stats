@@ -6,6 +6,8 @@ import type { AssetRow, AssetsResponse } from '../../lib/budget/types'
 import BaseChart from '../charts/BaseChart.vue'
 import DrillPie from '../charts/DrillPie.vue'
 import AssetsPage from './AssetsPage.vue'
+import ComparePanel from './ComparePanel.vue'
+import TaxProfileEditor from './TaxProfileEditor.vue'
 
 vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}), isAuthError: () => false, isNetworkError: () => false }))
 
@@ -187,6 +189,21 @@ describe('AssetsPage', () => {
     await w.setProps({ person: 'p1' })
     await flushPromises()
     expect(taxCalls().length).toBe(1)
+  })
+
+  it('the tax profiles reach the what-if panel, and saving in the editor fetches them again', async () => {
+    const profile = { personId: 'p1', w2Year: 2025, filingStatus: 'single', wagesCents: 6_000_000, stateWagesCents: null, stateTaxCents: null, spouseId: null, birthYear: null, updatedAt: '2026-12-01T00:00:00.000Z' }
+    fetchMock = vi.fn(async (url?: string) => json(String(url).includes('tax-profile') ? { profiles: [profile] } : DATA))
+    vi.stubGlobal('fetch', fetchMock)
+    const w = mount(AssetsPage, { props: { person: null, people: [{ id: 'p1', label: 'Alex' }], canEdit: true }, attachTo: document.body, global: { stubs: { BaseChart: true } } })
+    mounted.push(w)
+    await flushPromises()
+    expect(w.getComponent(ComparePanel).props('taxProfiles')).toEqual([profile])
+    const taxCalls = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('tax-profile'))
+    expect(taxCalls().length).toBe(1)
+    w.getComponent(TaxProfileEditor).vm.$emit('saved')
+    await flushPromises()
+    expect(taxCalls().length).toBe(2)
   })
 
   it('a second investment account appears in the lists and the donut with no code change', async () => {

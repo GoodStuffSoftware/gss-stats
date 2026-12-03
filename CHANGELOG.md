@@ -14,7 +14,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Expected return filled in** — investment and retirement assets start with the long-run US stock average as the expected return, labelled as a past average and not a forecast.
 
 ### Changed
-- **What-if fills itself** — the payment per month and the amount to withdraw start filled from your pulled data, each with its source, and stay editable; the early-withdrawal penalty starts filled for every asset, and the federal and state tax rates start at 0 for taxable cash and savings, while tax later starts at 0 for every asset except retirement accounts.
+- **What-if fills itself** — the payment per month and the amount to withdraw start filled from your pulled data, each with its source, and stay editable; the early-withdrawal penalty starts filled for every asset, and the federal and state tax rates start at 0 for taxable cash and savings, while tax later starts at 0 for every asset except retirement accounts; a value you typed resets when you pick another asset.
 
 ## [0.96.0] — 2026-12-02
 

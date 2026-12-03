@@ -60,7 +60,12 @@ export const onRequest = defineRoute({
       if (stateWagesCents < 1) throw badRequest('stateWagesCents: expected at least 1 cent')
       if (stateTaxCents > stateWagesCents) throw badRequest('stateTaxCents: is more than the state wages')
     }
-    const spouseId = body.spouseId === undefined ? null : await checkPerson(db, body.spouseId)
+    let spouseId: string | null = null
+    if (body.spouseId !== undefined && body.spouseId !== null) {
+      if (typeof body.spouseId !== 'string' || !/^[a-z0-9]{1,24}$/.test(body.spouseId)) throw badRequest('spouseId: not a valid person id')
+      if (!(await db.prepare('SELECT 1 AS ok FROM people WHERE id = ?').bind(body.spouseId).first())) throw badRequest('spouseId: unknown person')
+      spouseId = body.spouseId
+    }
     if (spouseId !== null) {
       if (filingStatus !== 'mfj') throw badRequest('spouseId: only on a married filing jointly profile')
       if (spouseId === personId) throw badRequest('spouseId: cannot be the person themselves')

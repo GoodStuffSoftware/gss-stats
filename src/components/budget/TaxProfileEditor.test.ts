@@ -48,7 +48,7 @@ describe('TaxProfileEditor', () => {
     await mountEditor()
     for (const id of ['tp-person', 'tp-year', 'tp-status', 'tp-box1', 'tp-box16', 'tp-box17', 'tp-birth', 'tp-save', 'tp-cancel']) expect(q(id), id).not.toBeNull()
     expect((q('tp-year') as HTMLInputElement).value).toBe('2025')
-    expect(q('tp-hint')!.textContent).toBe("Type only these boxes. Do not upload the W-2; it carries a Social Security number. The other person's W-2 is optional.")
+    expect(q('tp-hint')!.textContent).toBe("Type only these boxes. Do not upload the W-2; it carries a Social Security number. The other person's W-2 is optional. They feed an estimate, not tax advice.")
     expect(q('tp-delete')).toBeNull()
     const labels = [...document.body.querySelectorAll('.tp-field > span')].map((s) => s.textContent)
     expect(labels).toContain('Box 1 Wages, tips, other compensation ($)')

@@ -29,7 +29,7 @@ const STATUSES: Array<{ value: FilingStatus; label: string }> = [
   { value: 'hoh', label: 'Head of household' },
 ]
 const MAX_CENTS = 10_000_000_000
-const HINT = "Type only these boxes. Do not upload the W-2; it carries a Social Security number. The other person's W-2 is optional."
+const HINT = "Type only these boxes. Do not upload the W-2; it carries a Social Security number. The other person's W-2 is optional. They feed an estimate, not tax advice."
 
 const thisYear = computed(() => (props.now ?? new Date()).getFullYear())
 const person = ref('')

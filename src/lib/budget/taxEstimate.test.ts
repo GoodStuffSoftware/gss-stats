@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { defaultWithdrawCents } from './whatIf'
 import { federalCents, householdFor, incrementalRatePct, penaltyFromBirthYear, solveWithdrawCents, stateRatePct, taxCents, type TaxProfile } from './taxEstimate'
-import { TAX_TABLES, tableFor } from './taxTables'
+import { TAX_TABLES, tableFor, topRatePct } from './taxTables'
 import { LONG_RUN_RETURN } from './marketAverages'
 
 const T26 = tableFor(2026).table
@@ -95,6 +95,13 @@ describe('household and state rate', () => {
     expect(householdFor('alex', [alex])).toMatchObject({ grossCents: 6_000_000, w2Count: 1, onlyOneW2: true, stateRatePct: 4 })
     expect(householdFor('alex', [{ ...alex, spouseId: null }, sam])).toMatchObject({ grossCents: 6_000_000, onlyOneW2: true })
   })
+  it('the spouse link holds both ways: a spouse who files single, names someone else, or has no row adds nothing', () => {
+    const only = { grossCents: 6_000_000, w2Count: 1, onlyOneW2: true }
+    expect(householdFor('alex', [alex, { ...sam, filingStatus: 'single', spouseId: null }])).toMatchObject(only)
+    expect(householdFor('alex', [alex, { ...sam, spouseId: 'kim' }])).toMatchObject(only)
+    expect(householdFor('alex', [alex, { ...sam, spouseId: null }])).toMatchObject(only)
+    expect(householdFor('alex', [alex])).toMatchObject(only)
+  })
   it('married filing separately and single never combine and never say one W-2', () => {
     const mfs = profile({ personId: 'alex', filingStatus: 'mfs' })
     expect(householdFor('alex', [mfs, profile({ personId: 'sam', filingStatus: 'mfs' })])).toMatchObject({ status: 'mfs', grossCents: 6_000_000, w2Count: 1, onlyOneW2: false })
@@ -137,6 +144,11 @@ describe('withdraw gross-up', () => {
   it('a balance that cannot cover the debt gives the whole balance; tax and penalty that take everything give null', () => {
     expect(solveWithdrawCents(500_000, 300_000, f, 4, 10)).toBe(300_000)
     expect(solveWithdrawCents(500_000, 10_000_000, f, 60, 10)).toBeNull()
+    // the guard follows the table's top rate: 37 today, so 37 + 53 + 10 = 100 gives null and 37 + 52 + 10 does not
+    expect(topRatePct()).toBe(37)
+    expect(solveWithdrawCents(500_000, 10_000_000, f, 53, 10)).toBeNull()
+    expect(solveWithdrawCents(500_000, 10_000_000, f, 52, 10)).not.toBeNull()
+    expect(solveWithdrawCents(500_000, 10_000_000, f, 40, 10, 50)).toBeNull()
   })
 })
 

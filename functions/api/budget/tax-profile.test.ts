@@ -92,7 +92,7 @@ describe('PUT validation: every bad field is a 400 and stores nothing', () => {
     ['Box 17 negative', { ...BASE, stateTaxCents: -1 }, 'stateTaxCents'],
     ['spouse on single', { ...BASE, spouseId: 'sam' }, 'spouseId'],
     ['spouse is self', { ...BASE, filingStatus: 'mfj', spouseId: 'alex' }, 'spouseId'],
-    ['unknown spouse', { ...BASE, filingStatus: 'mfj', spouseId: 'nobody' }, 'personId'],
+    ['unknown spouse', { ...BASE, filingStatus: 'mfj', spouseId: 'nobody' }, 'spouseId'],
     ['unknown person', { ...BASE, personId: 'nobody' }, 'personId'],
     ['person null', { ...BASE, personId: null }, 'personId'],
     ['person missing', { ...BASE, personId: undefined }, 'personId'],

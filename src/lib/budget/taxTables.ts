@@ -51,6 +51,9 @@ export const TAX_TABLES: YearTable[] = [
   },
 ]
 
+/** The highest federal rate in any table (37 today); bounds how much of a withdrawal federal tax can take. */
+export const topRatePct = (): number => Math.max(...TAX_TABLES.flatMap((t) => Object.values(t.brackets).flatMap((b) => b.map((x) => x.ratePct))))
+
 /** That year's table; else the newest year below it (exact false); else the oldest. */
 export function tableFor(year: number): { table: YearTable; exact: boolean } {
   const exact = TAX_TABLES.find((t) => t.year === year)
