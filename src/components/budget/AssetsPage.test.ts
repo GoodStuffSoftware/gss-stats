@@ -254,7 +254,10 @@ describe('AssetsPage', () => {
     const cfg = card.findComponent(BaseChart).props('config') as { type: string; data: { labels: string[]; datasets: Array<{ data: number[] }> } }
     expect(cfg.type).toBe('bar')
     expect(cfg.data.labels).toEqual(['Card']) // the car loan has no rate and the note is cosigned: no bars for them
-    expect(cfg.data.datasets[0].data).toEqual([319.92])
+    // stacked: one dataset per debt, each with its own part of the Card bar; the parts still sum to the old single total
+    expect(cfg.data.datasets.length).toBe(2)
+    expect(cfg.data.datasets.map((d) => d.data[0]).sort((a, b) => a - b)).toEqual([120, 199.92])
+    expect(Math.round(cfg.data.datasets.reduce((s, d) => s + d.data[0], 0) * 100) / 100).toBe(319.92)
     const none = await mountPage({ ...DATA, debts: DATA.debts.map((d) => ({ ...d, aprBp: null })) })
     expect(none.find('[data-testid=interest-chart]').exists()).toBe(false)
   })

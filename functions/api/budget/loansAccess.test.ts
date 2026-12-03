@@ -27,8 +27,9 @@ beforeEach(async () => {
 
 type Handler = (ctx: unknown) => Promise<Response> | Response
 const ROUTES = [
-  { name: 'loans', path: '/api/budget/loans', handler: loans as unknown as Handler, params: {} },
-  { name: 'debt detail', path: '/api/budget/debts/card-a', handler: debtDetail as unknown as Handler, params: { id: 'card-a' } },
+  { name: 'loans', path: '/api/budget/loans', handler: loans as unknown as Handler, params: {}, allow: 'GET, HEAD', writes: ['POST', 'PUT', 'PATCH', 'DELETE'] },
+  // debt detail takes PATCH (a person's debt type; its own tests cover the 400/404 cases)
+  { name: 'debt detail', path: '/api/budget/debts/card-a', handler: debtDetail as unknown as Handler, params: { id: 'card-a' }, allow: 'GET, PATCH, HEAD', writes: ['POST', 'PUT', 'DELETE'] },
 ]
 
 async function call(route: (typeof ROUTES)[number], method: string, email: string | null): Promise<Response> {
@@ -67,10 +68,11 @@ describe.each(ROUTES)('$name', (route) => {
     const res = await route.handler({ request, env, data: {}, params: route.params, waitUntil: () => {} })
     expect(res.status).toBe(403)
   })
-  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('%s is 403 unlisted and 405 listed', async (method) => {
+  it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('%s is 403 unlisted and 405 listed (unless the route takes it)', async (method) => {
     expect((await call(route, method, UNLISTED)).status).toBe(403)
+    if (!route.writes.includes(method)) return // PATCH on debt detail is a real verb
     const res = await call(route, method, LISTED)
     expect(res.status).toBe(405)
-    expect(res.headers.get('Allow')).toBe('GET, HEAD')
+    expect(res.headers.get('Allow')).toBe(route.allow)
   })
 })
