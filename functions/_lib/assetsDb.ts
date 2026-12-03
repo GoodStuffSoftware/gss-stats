@@ -5,6 +5,7 @@
 
 import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, resolvePerson, shapeTrend, type TrendSeries } from '../../src/lib/budget/assets'
 import type { AccountKind, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
+import { findDebtDuplicates } from '../../src/lib/budget/debtType'
 import { MAX_RANGE_DAYS } from '../../src/lib/budget/viewState'
 import { DEBT_SCOPE_SQL, assertPerson, debtsStatements, mapDebts } from './budgetDb'
 
@@ -99,11 +100,14 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
   for (const r of linked.results) { const a = mapLinked(r, now); if (a) rows.push(a) }
   for (const r of manual.results) rows.push(mapManual(r))
   const assets = filterByPerson(rows, person === 'all' ? null : person)
-  const debts = mapDebts(debtResults)
+  const mapped = mapDebts(debtResults)
+  const possibleDuplicates = findDebtDuplicates(mapped.map((d) => ({ accountId: d.accountId, last4: d.last4, debtType: d.debtType, cosigned: d.cosigned, bankFed: d.bankFed, stmtCount: d.stmtCount })))
+  const debts = mapped.map(({ bankFed: _f, stmtCount: _c, ...d }) => d)
   return {
     ...computeTotals(assets, debts),
     assets, debts,
     firstDay: strOrNull(first.results[0]?.d),
+    possibleDuplicates,
   }
 }
 

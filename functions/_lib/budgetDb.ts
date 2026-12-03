@@ -19,6 +19,7 @@ import type {
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, type AprSource } from '../../src/lib/budget/loanMath'
+import { debtTypeOf } from '../../src/lib/budget/debtType'
 import { isPaymentServiceKey, storeNameKey } from '../../src/lib/budget/merchant'
 import { BUDGET_DENIED } from './auth'
 import { budgetJson, type BudgetData, type BudgetEnv } from './budgetAccess'
@@ -31,7 +32,7 @@ export const MAX_LIMIT = 200
 export const MAX_PURCHASES = 200
 export const MAX_MERCHANT_KEYS = 200
 /** Request body caps in bytes (413 too_large above). */
-export const MAX_BODY = { patch: 4096, rule: 1024, apply: 32_768, balance: 1024, similar: 32_768 } as const
+export const MAX_BODY = { patch: 4096, rule: 1024, apply: 32_768, balance: 1024, similar: 32_768, debtType: 1024, merge: 1024 } as const
 /** Most candidates one similar-purchases read returns, and most rows one apply may change. */
 export const MAX_SIMILAR = 300
 /** The rule engine writes in chunks no bigger than this many serialized bytes (D1: 100 KB per statement). */
@@ -875,6 +876,12 @@ export const DEBT_SCOPE_SQL = `SELECT id FROM accounts WHERE is_debt = 1 AND arc
  * One statement, two joins: no extra read. A debt with neither gets nulls.
  */
 const DEBT_PAY_COLUMNS = 'l.min_due_cents AS bank_min_due_cents, l.next_monthly_payment_cents AS bank_next_payment_cents, t.payment_cents AS terms_payment_cents, t.payment_every AS terms_payment_every'
+/**
+ * Debt-type inputs (0011 + the bank feed's type, subtype and liabilities kind, from the same two joins) and the duplicate check's
+ * inputs: whether a feed is on and the account's statement count (a primary-key range). The plain read selects only debt_type.
+ */
+const DEBT_TYPE_COLUMNS = `a.debt_type, ba.type AS bank_type, ba.subtype AS bank_subtype, l.kind AS liab_kind, ba.id IS NOT NULL AS bank_fed,
+       (SELECT COUNT(*) FROM statements s WHERE s.account_id = a.id) AS stmt_count`
 const DEBT_PAY_JOINS = `LEFT JOIN bank_accounts ba ON ba.account_id = a.id AND ba.sync = 'on'
        LEFT JOIN bank_liabilities l ON l.bank_account_id = ba.id
        LEFT JOIN debt_terms t ON t.account_id = a.id`
@@ -895,9 +902,9 @@ export function debtsStatements(db: D1Database, person: string, withMinPayment =
   return [
     // The Assets summary asks for the minimum payment (two joins on this one statement); every other caller reads the plain list.
     withMinPayment
-      ? db.prepare(`SELECT ${DEBT_ACCOUNT_COLUMNS}, ${DEBT_PAY_COLUMNS} FROM accounts a ${DEBT_PAY_JOINS}
+      ? db.prepare(`SELECT ${DEBT_ACCOUNT_COLUMNS}, ${DEBT_TYPE_COLUMNS}, ${DEBT_PAY_COLUMNS} FROM accounts a ${DEBT_PAY_JOINS}
        WHERE a.is_debt = 1 AND a.archived = 0 AND (?1 = 'all' OR a.person_id = ?1 OR a.person_id IS NULL) ORDER BY a.sort, a.id`).bind(person)
-      : db.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL) ORDER BY sort, id`).bind(person),
+      : db.prepare(`SELECT ${ACCOUNT_COLUMNS}, debt_type FROM accounts WHERE is_debt = 1 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL) ORDER BY sort, id`).bind(person),
     db.prepare(
       `SELECT s.account_id, s.period_end, s.closing_balance_cents, s.apr_bp, s.credit_limit_cents FROM statements s
        WHERE s.account_id IN (${scope}) AND s.closing_balance_cents IS NOT NULL
@@ -912,7 +919,7 @@ export function debtsStatements(db: D1Database, person: string, withMinPayment =
 }
 
 /** The debt rows from `debtsStatements`' four results (in that order), each with which candidate gave its rate. */
-export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<DebtSlice & { aprSource: AprSource | null; minPaymentCents: number | null; minPaymentSource: 'bank' | 'terms' | null }> {
+export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<DebtSlice & { aprSource: AprSource | null; minPaymentCents: number | null; minPaymentSource: 'bank' | 'terms' | null; bankFed: boolean; stmtCount: number }> {
   const [accounts, statements, manual, cosigned] = results
   const cosignedIds = new Set(cosigned.results.map((r) => str(r.account_id)))
   const stmtBy = new Map(statements.results.map((r) => [str(r.account_id), r]))
@@ -927,8 +934,14 @@ export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<Debt
       ...(s ? [{ asOf: str(s.period_end), source: 'statement' as const, aprBp: numOrNull(s.apr_bp) }] : []),
       ...(m ? [{ asOf: str(m.as_of), source: balanceSource(m.entered_by), aprBp: numOrNull(m.apr_bp) }] : []),
     ], a.aprBp)
+    const type = debtTypeOf({
+      chosen: strOrNull(row.debt_type), kind: a.kind, label: a.label,
+      bankType: strOrNull(row.bank_type), bankSubtype: strOrNull(row.bank_subtype), liabKind: strOrNull(row.liab_kind),
+    })
     return {
       accountId: a.id, label: a.label, kind: a.kind, last4: a.last4, personId: a.personId,
+      debtType: type.type, debtTypeFrom: type.from,
+      bankFed: Number(row.bank_fed ?? 0) === 1, stmtCount: Number(row.stmt_count ?? 0),
       balanceCents: chosen ? Number(useManual ? m!.balance_cents : s!.closing_balance_cents) : null,
       asOf: chosen ? str(useManual ? m!.as_of : s!.period_end) : null,
       source: chosen ? (useManual ? balanceSource(m!.entered_by) : 'statement') : null,
@@ -945,7 +958,7 @@ export function mapDebts(results: ReadonlyArray<{ results: Row[] }>): Array<Debt
 export async function loadDebts(db: D1Database, person: string): Promise<DebtSlice[]> {
   await assertPerson(db, person)
   const results = await db.batch<DebtRow>(debtsStatements(db, person))
-  return mapDebts(results).map(({ aprSource: _aprSource, minPaymentCents: _m, minPaymentSource: _s, ...d }) => d)
+  return mapDebts(results).map(({ aprSource: _aprSource, minPaymentCents: _m, minPaymentSource: _s, bankFed: _f, stmtCount: _c, ...d }) => d)
 }
 
 // ---------- loan reads (migrations/gss-budget/0002_loans.sql) -------------------------------------
