@@ -7,7 +7,7 @@ import BaseChart from '../charts/BaseChart.vue'
 import DrillPie from '../charts/DrillPie.vue'
 import AssetsPage from './AssetsPage.vue'
 
-vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}) }))
+vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}), isAuthError: () => false, isNetworkError: () => false }))
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
@@ -377,6 +377,114 @@ describe('AssetsPage', () => {
       body('ae-save')!.click()
       await flushPromises()
       expect(fetchMock.mock.calls.slice(before).some((c) => String(c[0]).startsWith('/api/budget/assets?person='))).toBe(true)
+    })
+  })
+
+  describe('debt types and the same account counted twice', () => {
+    const TYPED: AssetsResponse = { ...DATA, debts: [
+      debt({ accountId: 'h1', label: 'Sample Equity Line', kind: 'line_of_credit', last4: '0009', balanceCents: 400_000, aprBp: 825, aprSource: 'statement', debtType: 'home_equity', debtTypeFrom: 'bank' }),
+      debt({ accountId: 'm1', label: 'Sample Payment-only', kind: 'external_debt', balanceCents: 900_000, aprBp: null, debtType: 'other', debtTypeFrom: 'unknown' }),
+    ] }
+    const PAIR: AssetsResponse = { ...TYPED, debts: [
+      ...TYPED.debts,
+      debt({ accountId: 'bk-1', label: 'Sample Equity (bank)', kind: 'loan', last4: '0009', balanceCents: 395_000, aprBp: null, debtType: 'home_equity', debtTypeFrom: 'bank' }),
+    ], possibleDuplicates: [{ keepId: 'h1', copyId: 'bk-1' }] }
+    const body = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid=${id}]`)
+    const calls = () => fetchMock.mock.calls.filter((c) => (c[1] as { method?: string } | undefined)?.method)
+    beforeEach(() => { localStorage.clear() })
+
+    it('shows the type with where it came from, and "Set type" for an unknown type only when editing is allowed', async () => {
+      const w = await mountPage(TYPED)
+      const row = w.findAll('[data-testid=debt-row]').find((r) => r.text().includes('Sample Equity Line'))!
+      expect(row.text()).toContain('Home equity')
+      expect(row.get('[data-testid=debt-type-from]').text()).toBe('from bank')
+      expect(w.find('[data-testid=debt-type-m1]').exists()).toBe(false)
+      const e = await mountPage(TYPED, null, { canEdit: true })
+      expect(e.get('[data-testid=debt-type-h1]').text()).toBe('Home equity')
+      expect(e.get('[data-testid=debt-type-m1]').text()).toBe('Set type')
+    })
+
+    it('the picker saves the chosen type with PATCH and refetches; empty returns to the derived type', async () => {
+      const w = await mountPage(TYPED, null, { canEdit: true })
+      await w.get('[data-testid=debt-type-m1]').trigger('click')
+      await flushPromises()
+      const sel = body('debt-type-select') as unknown as HTMLSelectElement
+      expect(sel.value).toBe('')
+      sel.value = 'mortgage'
+      sel.dispatchEvent(new Event('change'))
+      body('debt-type-save')!.click()
+      await flushPromises()
+      const patch = calls().find((c) => c[1].method === 'PATCH')!
+      expect(patch[0]).toBe('/api/budget/debts/m1')
+      expect(JSON.parse(patch[1].body)).toEqual({ debtType: 'mortgage' })
+      expect(fetchMock.mock.calls.filter((c) => String(c[0]).startsWith('/api/budget/assets?person=')).length).toBe(2)
+      expect(body('debt-type-form')).toBeNull()
+      await w.get('[data-testid=debt-type-h1]').trigger('click')
+      await flushPromises()
+      ;(body('debt-type-select') as unknown as HTMLSelectElement).value = ''
+      body('debt-type-select')!.dispatchEvent(new Event('change'))
+      body('debt-type-save')!.click()
+      await flushPromises()
+      expect(JSON.parse(calls().filter((c) => c[1].method === 'PATCH')[1][1].body)).toEqual({ debtType: null })
+    })
+
+    it('a failed save keeps the picker open with the error', async () => {
+      const w = await mountPage(TYPED, null, { canEdit: true })
+      await w.get('[data-testid=debt-type-m1]').trigger('click')
+      await flushPromises()
+      fetchMock.mockImplementation(async () => json({ error: 'forbidden' }, 403))
+      body('debt-type-save')!.click()
+      await flushPromises()
+      expect(body('debt-type-error')!.textContent).toContain('do not have access')
+    })
+
+    it('names a possible duplicate pair; the owner gets "Same account, count once", others see the text only', async () => {
+      const v = await mountPage(PAIR)
+      expect(v.get('[data-testid=debt-dup-text]').text()).toBe('Sample Equity (bank) ••0009 looks like the same account as Sample Equity Line ••0009. It is counted twice until you join them.')
+      expect(v.find('[data-testid=debt-dup-join-bk-1]').exists()).toBe(false)
+      const o = await mountPage(PAIR, null, { canEdit: true })
+      await o.get('[data-testid=debt-dup-join-bk-1]').trigger('click')
+      await flushPromises()
+      const post = calls().find((c) => c[1].method === 'POST')!
+      expect(post[0]).toBe('/api/budget/debts/bk-1/merge')
+      expect(JSON.parse(post[1].body)).toEqual({ keepId: 'h1' })
+    })
+
+    it('"They are different" hides the note and keeps the pair in localStorage; a storage error does not break the page', async () => {
+      const w = await mountPage(PAIR)
+      await w.get('[data-testid=debt-dup-dismiss-bk-1]').trigger('click')
+      expect(w.find('[data-testid=debt-dup]').exists()).toBe(false)
+      expect(JSON.parse(localStorage.getItem('gss-stats-budget-dupdismiss')!)).toEqual(['h1|bk-1'])
+      expect((await mountPage(PAIR)).find('[data-testid=debt-dup]').exists()).toBe(false)
+      localStorage.clear()
+      const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('full') })
+      const x = await mountPage(PAIR)
+      await x.get('[data-testid=debt-dup-dismiss-bk-1]').trigger('click')
+      expect(x.find('[data-testid=debt-dup]').exists()).toBe(false)
+      spy.mockRestore()
+    })
+
+    it('no note without a pair', async () => {
+      expect((await mountPage(TYPED)).find('[data-testid=debt-dup]').exists()).toBe(false)
+    })
+
+    it('draws the interest chart stacked, one dataset per debt, with a text equivalent that lists the debts', async () => {
+      const data: AssetsResponse = { ...DATA, debts: [
+        debt({ accountId: 'a', label: 'Home loan', last4: '0006', kind: 'external_debt', balanceCents: 1_200_000, aprBp: 1000, aprSource: 'typed', debtType: 'mortgage' }),
+        debt({ accountId: 'b', label: 'Second home', kind: 'external_debt', balanceCents: 600_000, aprBp: 1000, aprSource: 'typed', debtType: 'mortgage' }),
+        debt({ accountId: 'c', label: 'Card B', balanceCents: 100_000, aprBp: 2000, aprSource: 'typed' }),
+      ] }
+      const w = await mountPage(data)
+      const cfg = w.get('[data-testid=interest-chart]').findComponent(BaseChart).props('config') as unknown as { data: { labels: string[]; datasets: Array<{ data: Array<number | null>; stack: string }> }; options: { scales: { x: { stacked: boolean }; y: { stacked: boolean } } } }
+      expect(cfg.data.labels).toEqual(['Mortgage', 'Card'])
+      expect(cfg.data.datasets.length).toBe(3)
+      expect(cfg.data.datasets.every((d) => d.stack === 'interest')).toBe(true)
+      expect(cfg.options.scales.x.stacked && cfg.options.scales.y.stacked).toBe(true)
+      expect(cfg.data.datasets.filter((d) => d.data[0] !== null).length).toBe(2)
+      const aria = w.get('[data-testid=interest-aria]').attributes('aria-label')!
+      expect(aria).toContain('Yearly interest by debt type, about: Mortgage $1,800.00')
+      expect(aria).toContain('Home loan ••0006 $1,200.00')
+      expect(aria).toContain('Card $')
     })
   })
 

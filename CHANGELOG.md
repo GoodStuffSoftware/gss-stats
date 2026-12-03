@@ -6,6 +6,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Debt types** — each debt on the Assets page shows a type such as Mortgage, Home equity or Auto loan and where it came from, and you can set it yourself.
+- **Interest by debt** — each bar in the yearly interest chart is split by debt, and tapping a segment names the debt and its share.
+- **One count per account** — when a bank-fed account looks like the same account as a statement account, Assets shows a note and a button that counts it once.
+
 ## [0.96.0] — 2026-12-02
 
 ### Changed

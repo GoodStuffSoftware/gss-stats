@@ -8,11 +8,11 @@
 // Props: `person` (a person id, or null for everyone), `people` (id -> name for the Person column), `dark`.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchAssets } from '../../lib/budget/clientRead'
-import { fetchArchivedAssets } from '../../lib/budget/clientEdit'
+import { BudgetApiError, fetchArchivedAssets, mergeDebt, setDebtType } from '../../lib/budget/clientEdit'
 import { paletteSlot } from '../../lib/budget/colors'
-import { DEBT_TYPE_LABEL } from '../../lib/budget/debtType'
+import { DEBT_TYPES, DEBT_TYPE_LABEL, type DebtType } from '../../lib/budget/debtType'
 import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
-import { formatApr, interestBarConfig } from '../../lib/budget/pieModel'
+import { formatApr, interestAriaLabel, interestBarConfig } from '../../lib/budget/pieModel'
 import { searchWithSection } from '../../lib/budget/sectionLink'
 import { formatAmount, formatDate } from '../../lib/budget/tableModel'
 import type { AssetRow, AssetsResponse, AssetType, Person } from '../../lib/budget/types'
@@ -22,6 +22,7 @@ import AssetEditor from './AssetEditor.vue'
 import AssetTrendCard from './AssetTrendCard.vue'
 import ComparePanel from './ComparePanel.vue'
 import Crumbs from '../nav/Crumbs.vue'
+import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
 
 const props = withDefaults(defineProps<{ person: string | null; people?: Person[]; dark?: boolean; canEdit?: boolean }>(), { people: () => [], dark: false, canEdit: false })
@@ -220,6 +221,78 @@ const rateText = (d: DebtRow) => (d.aprBp === null ? 'Rate not known' : formatAp
 const interest = computed(() => debtInterestSummary((data.value?.debts ?? []).map((d) => ({ ...d, cosigned: !!d.cosigned }))))
 const interestBars = computed(() => interest.value.byKind.map((b) => ({ label: DEBT_TYPE_LABEL[b.kind], cents: b.cents, parts: b.parts })))
 const interestConfig = computed(() => interestBarConfig(interestBars.value, props.dark))
+const interestAria = computed(() => interestAriaLabel(interestBars.value))
+
+// ── Debt type (a person's choice; the picker follows the AssetEditor dialog pattern) ──────────────────────
+const TYPE_FROM: Record<DebtRow['debtTypeFrom'], string> = { person: 'chosen', bank: 'from bank', account: 'from account', name: 'from name', unknown: '' }
+const typeOpen = ref(false)
+const typeDebt = ref<DebtRow | null>(null)
+const typeChoice = ref<DebtType | ''>('') // '' = back to the type derived from the bank, the account or the name
+const typeSaving = ref(false)
+const typeError = ref('')
+const typeReturn = ref<HTMLElement | null>(null)
+function openTypePicker(d: DebtRow, ev?: Event) {
+  typeDebt.value = d
+  typeChoice.value = d.debtTypeFrom === 'person' ? d.debtType : ''
+  typeError.value = ''
+  typeReturn.value = (ev?.currentTarget as HTMLElement | null) ?? null
+  typeOpen.value = true
+}
+async function saveType() {
+  const d = typeDebt.value
+  if (!d || typeSaving.value) return
+  typeSaving.value = true
+  typeError.value = ''
+  try {
+    await setDebtType(d.accountId, typeChoice.value === '' ? null : typeChoice.value)
+    typeOpen.value = false
+    void load()
+  } catch (e) {
+    typeError.value = e instanceof BudgetApiError && e.status === 403 ? 'You do not have access to change this.'
+      : e instanceof BudgetApiError && e.status === 404 ? 'That debt no longer exists.'
+        : 'Could not save. Check your connection and try again.'
+  } finally {
+    typeSaving.value = false
+  }
+}
+
+// ── Same account counted twice ───────────────────────────────────────────────────────────────────────────
+// Server pairs (possibleDuplicates) show as a note until the owner joins them or says they are different. "Different" is kept
+// in this browser only (two account ids, no personal data).
+const DISMISS_KEY = 'gss-stats-budget-dupdismiss'
+const pairKey = (p: { keepId: string; copyId: string }) => `${p.keepId}|${p.copyId}`
+function readDismissed(): string[] {
+  try {
+    const v = JSON.parse(globalThis.localStorage?.getItem(DISMISS_KEY) ?? '[]')
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  } catch { return [] }
+}
+const dismissed = ref<string[]>(readDismissed())
+function dismissPair(p: { keepId: string; copyId: string }) {
+  dismissed.value = [...dismissed.value, pairKey(p)]
+  try { globalThis.localStorage?.setItem(DISMISS_KEY, JSON.stringify(dismissed.value)) } catch { /* the note just returns next visit */ }
+}
+const debtName = (id: string) => {
+  const d = (data.value?.debts ?? []).find((x) => x.accountId === id)
+  return d ? (d.last4 ? `${d.label} ••${d.last4}` : d.label) : id
+}
+const dupNotes = computed(() => (data.value?.possibleDuplicates ?? [])
+  .filter((p) => !dismissed.value.includes(pairKey(p)) && (data.value?.debts ?? []).some((d) => d.accountId === p.copyId) && (data.value?.debts ?? []).some((d) => d.accountId === p.keepId)))
+const mergeBusy = ref(false)
+const mergeError = ref('')
+async function joinPair(p: { keepId: string; copyId: string }) {
+  if (mergeBusy.value) return
+  mergeBusy.value = true
+  mergeError.value = ''
+  try {
+    await mergeDebt(p.copyId, p.keepId)
+    await load()
+  } catch (e) {
+    mergeError.value = e instanceof BudgetApiError && e.status === 403 ? 'Only the owner of the bank link can join these.' : 'Could not join them. Check your connection and try again.'
+  } finally {
+    mergeBusy.value = false
+  }
+}
 // ── Compare ──────────────────────────────────────────────────────────────────────────────────────────────
 // The row's Compare control picks that asset in the panel below and brings the panel into view. Nothing is saved.
 const compareKey = ref<string | null>(null)
@@ -327,13 +400,28 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
                   </div>
                 </th>
               </tr>
+              <tr v-for="p in dupNotes" :key="pairKey(p)" class="ap-dup" data-testid="debt-dup">
+                <td :colspan="COLS" class="ap-note">
+                  <span data-testid="debt-dup-text">{{ debtName(p.copyId) }} looks like the same account as {{ debtName(p.keepId) }}. It is counted twice until you join them.</span>
+                  <button v-if="canEdit" type="button" class="btn" :disabled="mergeBusy" :data-testid="`debt-dup-join-${p.copyId}`" @click="joinPair(p)">Same account, count once</button>
+                  <button type="button" class="btn" :data-testid="`debt-dup-dismiss-${p.copyId}`" @click="dismissPair(p)">They are different</button>
+                </td>
+              </tr>
+              <tr v-if="mergeError"><td :colspan="COLS" class="ap-note" role="alert" data-testid="debt-dup-error">{{ mergeError }}</td></tr>
               <tr class="ap-cols">
                 <th v-for="c in DEBT_COLUMNS" :key="c.key" scope="col" :class="c.num ? 'ap-num' : ''">{{ c.label }}</th>
               </tr>
               <tr v-if="!ownDebts.length"><td :colspan="COLS" class="ap-note" data-testid="debts-empty">No debts.</td></tr>
               <tr v-for="d in ownDebts" :key="d.accountId" class="ap-row" data-testid="debt-row">
                 <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`, c.cell(d) === '' && !(c.key === 'rate' && d.aprBp === null && canEdit) ? 'ap-c-none' : '']" :data-testid="c.testid" :data-pre="affix(c.pre, d)" :data-post="affix(c.post, d)">
-                  {{ c.cell(d) }}
+                  <template v-if="c.key === 'kind' && canEdit">
+                    <button type="button" class="btn ap-type-btn" :data-testid="`debt-type-${d.accountId}`" @click="openTypePicker(d, $event)">{{ d.debtTypeFrom === 'unknown' ? 'Set type' : DEBT_TYPE_LABEL[d.debtType] }}</button>
+                    <span v-if="TYPE_FROM[d.debtTypeFrom]" class="ap-from" data-testid="debt-type-from">{{ TYPE_FROM[d.debtTypeFrom] }}</span>
+                  </template>
+                  <template v-else>
+                    {{ c.cell(d) }}
+                    <span v-if="c.key === 'kind' && TYPE_FROM[d.debtTypeFrom]" class="ap-from" data-testid="debt-type-from">{{ TYPE_FROM[d.debtTypeFrom] }}</span>
+                  </template>
                   <button
                     v-if="c.key === 'rate' && d.aprBp === null && canEdit"
                     type="button"
@@ -360,7 +448,16 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
             <tbody v-if="cosignedDebts.length" data-testid="group-cosigned">
               <tr class="ap-group"><th :colspan="COLS" scope="colgroup"><h3 class="ap-h3">Cosigned debts (not in the totals)</h3></th></tr>
               <tr v-for="d in cosignedDebts" :key="d.accountId" class="ap-row" data-testid="cosigned-row">
-                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-pre="affix(c.pre, d)" :data-post="affix(c.post, d)">{{ c.cell(d) }}</td>
+                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-pre="affix(c.pre, d)" :data-post="affix(c.post, d)">
+                  <template v-if="c.key === 'kind' && canEdit">
+                    <button type="button" class="btn ap-type-btn" :data-testid="`debt-type-${d.accountId}`" @click="openTypePicker(d, $event)">{{ d.debtTypeFrom === 'unknown' ? 'Set type' : DEBT_TYPE_LABEL[d.debtType] }}</button>
+                    <span v-if="TYPE_FROM[d.debtTypeFrom]" class="ap-from">{{ TYPE_FROM[d.debtTypeFrom] }}</span>
+                  </template>
+                  <template v-else>
+                    {{ c.cell(d) }}
+                    <span v-if="c.key === 'kind' && TYPE_FROM[d.debtTypeFrom]" class="ap-from">{{ TYPE_FROM[d.debtTypeFrom] }}</span>
+                  </template>
+                </td>
               </tr>
             </tbody>
 
@@ -377,8 +474,8 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 
       <section v-if="interestBars.length" class="ap-card" aria-label="Yearly interest by type" data-testid="interest-chart">
         <h3 class="ap-h3">Yearly interest by type</h3>
-        <p class="ap-sub">About, from each balance and rate. Debts with no rate are not in it.</p>
-        <div class="ap-chart" role="img" aria-label="Yearly interest by debt type, about">
+        <p class="ap-sub">About, from each balance and rate. Each bar is split by debt; tap a segment to see which. Debts with no rate are not in it.</p>
+        <div class="ap-chart" role="img" :aria-label="interestAria" data-testid="interest-aria">
           <BaseChart :config="interestConfig" :drill-open="false" />
         </div>
       </section>
@@ -391,6 +488,22 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 
       <p class="ap-foot" data-testid="assets-footnote">Facts only. This page does not give financial advice.</p>
     </template>
+    <ModalPanel :open="typeOpen" :title="`Type of ${typeDebt?.label ?? 'debt'}`" title-id="ap-type-title" :return-to="typeReturn" :open-key="typeDebt?.accountId ?? ''" sheet @close="typeOpen = false">
+      <form class="ap-type-form" novalidate data-testid="debt-type-form" @submit.prevent="saveType">
+        <label class="ap-type-field">
+          <span>Type</span>
+          <select v-model="typeChoice" data-testid="debt-type-select">
+            <option value="">Use the bank's or the account's type</option>
+            <option v-for="t in DEBT_TYPES" :key="t" :value="t">{{ DEBT_TYPE_LABEL[t] }}</option>
+          </select>
+        </label>
+        <div class="ap-type-row">
+          <button type="submit" class="btn btn-primary" :disabled="typeSaving" data-testid="debt-type-save">{{ typeSaving ? 'Saving…' : 'Save' }}</button>
+          <button type="button" class="btn" data-testid="debt-type-cancel" @click="typeOpen = false">Cancel</button>
+        </div>
+        <p v-if="typeError" class="ap-type-error" role="alert" data-testid="debt-type-error">{{ typeError }}</p>
+      </form>
+    </ModalPanel>
     <AssetEditor
       :open="editorOpen"
       :asset="editing"
@@ -530,6 +643,49 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 }
 .ap-add {
   margin-inline-start: 6px;
+}
+.ap-type-btn {
+  min-height: 36px;
+}
+.ap-from {
+  margin-inline-start: 6px;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+}
+.ap-type-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ap-type-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+}
+.ap-type-field select {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid rgb(var(--line));
+  border-radius: 8px;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+  font: inherit;
+  font-size: 14px;
+}
+.ap-type-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ap-type-row .btn {
+  min-height: 44px;
+}
+.ap-type-error {
+  margin: 0;
+  font-size: 13px;
+  color: rgb(var(--g4));
 }
 .ap-compare-btn {
   min-height: 36px;
