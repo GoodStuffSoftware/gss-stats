@@ -260,3 +260,64 @@ describe('SmartDateRange: clearable', () => {
     expect(clearBtn(w).exists()).toBe(false)
   })
 })
+
+describe('SmartDateRange: month stepping', () => {
+  const btn = (w: ReturnType<typeof mountField>, which: 'prev' | 'next') => w.get(`[data-testid="sd-${which}"]`)
+
+  it('shows previous / next with the month named, for a whole month', () => {
+    const w = mountField({ from: '2026-10-01', to: '2026-10-31' })
+    expect(btn(w, 'prev').attributes('aria-label')).toBe('Previous month: September 2026')
+    expect(btn(w, 'next').attributes('aria-label')).toBe('Next month: November 2026')
+    expect((btn(w, 'next').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('previous steps back one month and emits it', async () => {
+    const w = mountField({ from: '2026-10-01', to: '2026-10-31' })
+    await btn(w, 'prev').trigger('click')
+    expect(w.emitted('change')).toEqual([[{ from: '2026-09-01', to: '2026-09-30' }]])
+  })
+
+  it('steps from January back to December of the year before, and Dec forward to Jan', async () => {
+    const a = mountField({ from: '2026-01-01', to: '2026-01-31' })
+    expect(btn(a, 'prev').attributes('aria-label')).toBe('Previous month: December 2025')
+    await btn(a, 'prev').trigger('click')
+    expect(a.emitted('change')).toEqual([[{ from: '2025-12-01', to: '2025-12-31' }]])
+    const b = mountField({ from: '2025-12-01', to: '2025-12-31' })
+    await btn(b, 'next').trigger('click')
+    expect(b.emitted('change')).toEqual([[{ from: '2026-01-01', to: '2026-01-31' }]])
+  })
+
+  it('next into the current month ends today; at the current month next is disabled', async () => {
+    const w = mountField({ from: '2026-10-01', to: '2026-10-31' })
+    await btn(w, 'next').trigger('click')
+    expect(w.emitted('change')).toEqual([[{ from: '2026-11-01', to: '2026-11-27' }]])
+    const cur = mountField() // Nov 1 - Nov 27: the current month so far
+    expect((btn(cur, 'next').element as HTMLButtonElement).disabled).toBe(true)
+    await btn(cur, 'next').trigger('click')
+    expect(cur.emitted('change')).toBeUndefined()
+    expect((btn(cur, 'prev').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('is not shown for a range that is not one whole month', () => {
+    expect(mountField({ from: '2026-10-05', to: '2026-10-31' }).find('[data-testid="sd-prev"]').exists()).toBe(false)
+    expect(mountField({ from: '2026-09-01', to: '2026-10-31' }).find('[data-testid="sd-next"]').exists()).toBe(false)
+  })
+
+  it('is not shown where a one-day limit refuses a month', () => {
+    expect(mountField({ maxDays: 1, from: '2026-11-01', to: '2026-11-01' }).find('[data-testid="sd-prev"]').exists()).toBe(false)
+  })
+
+  it('previous is off at the min date', () => {
+    const w = mountField({ from: '2026-10-01', to: '2026-10-31', min: '2026-10-01' })
+    expect((btn(w, 'prev').element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('a typed span shows what it understood, and applies', async () => {
+    const w = mountField()
+    await type(w, 'June and July')
+    expect(w.get('[data-testid="sd-note"]').text()).toBe('Understood: Jun 1 – Jul 31, 2026')
+    await input(w).trigger('keydown', { key: 'Enter' })
+    expect(w.emitted('change')).toEqual([[{ from: '2026-06-01', to: '2026-07-31' }]])
+  })
+})
+

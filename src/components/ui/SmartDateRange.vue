@@ -8,13 +8,15 @@
 //        clearable (opt in to a "Clear dates" button, shown only while from and to are set; off by default, for a screen
 //        where a range is required).
 // Emits: `change` ({from, to}) with a range that passed the checks; the field never emits anything it cannot read.
+//        Previous / next month buttons show while the dates are exactly one calendar month (next stops at the current month),
+//        and emit `change` like a typed range.
 //        `clear` when the Clear dates button is pressed; the parent empties its dates (the field never clears itself).
 // While typing, a line under the field shows what it understood ("Understood: Oct 1 – Nov 15, 2026"). Enter or leaving the
 // field applies it. Text it cannot read (or a range outside min / max / maxDays) shows a short hint, restores the current
 // dates and changes nothing. Escape closes the calendar, or drops the typed text. Exposes focus().
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import DateCalendar from './DateCalendar.vue'
-import { daysBetween, formatDate, formatRange, localToday, parseSmartDate } from '../../lib/smartDate'
+import { daysBetween, formatDate, formatRange, localToday, monthName, parseSmartDate, stepMonth, wholeMonth } from '../../lib/smartDate'
 
 const props = withDefaults(defineProps<{
   from: string
@@ -52,6 +54,28 @@ const clock = computed(() => {
 })
 const current = computed(() => (props.from && props.to ? formatRange(props.from, props.to) : ''))
 const text = computed(() => draft.value ?? current.value)
+
+// Month stepping: while the dates are exactly one calendar month (the current month counts, so far), previous / next month
+// buttons move them by one month. Next stops at the current month; either is off where min / max / maxDays would refuse it.
+const steps = computed(() => {
+  const ym = props.from && props.to ? wholeMonth(props.from, props.to, todayStr.value) : null
+  if (!ym) return null
+  const usable = (delta: number) => {
+    const r = stepMonth(ym, delta, todayStr.value)
+    return r && !problem(r.from, r.to) ? r : null
+  }
+  const prev = usable(-1)
+  const next = usable(1)
+  if (!prev && !next) return null
+  return { prev, next, label: monthName(ym.year, ym.month) }
+})
+function step(dir: 'prev' | 'next') {
+  const r = steps.value?.[dir]
+  if (!r) return
+  hint.value = ''
+  draft.value = null
+  emit('change', { from: r.from, to: r.to })
+}
 
 /** Why a range cannot be used, or ''. */
 function problem(from: string, to: string): string {
@@ -195,6 +219,30 @@ defineExpose({ focus: () => input.value?.focus() })
           <path d="M3 9.5h18M8 2.5v4M16 2.5v4" />
         </svg>
       </button>
+      <span v-if="steps" class="sdr-steps" role="group" :aria-label="`${label}: change month`">
+        <button
+          type="button"
+          class="sdr-step"
+          :disabled="!steps.prev"
+          :aria-label="steps.prev ? `Previous month: ${monthName(steps.prev.year, steps.prev.month)}` : 'Previous month'"
+          :title="steps.prev ? `Previous month: ${monthName(steps.prev.year, steps.prev.month)}` : 'Previous month'"
+          :data-testid="`${testid}-prev`"
+          @click="step('prev')"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+        </button>
+        <button
+          type="button"
+          class="sdr-step"
+          :disabled="!steps.next"
+          :aria-label="steps.next ? `Next month: ${monthName(steps.next.year, steps.next.month)}` : 'Next month (this is the current month)'"
+          :title="steps.next ? `Next month: ${monthName(steps.next.year, steps.next.month)}` : 'Next month (this is the current month)'"
+          :data-testid="`${testid}-next`"
+          @click="step('next')"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
+        </button>
+      </span>
       <button
         v-if="clearable && from && to"
         type="button"
@@ -265,11 +313,35 @@ defineExpose({ focus: () => input.value?.focus() })
   color: rgb(var(--ink-3));
   cursor: pointer;
 }
+.sdr-steps {
+  display: inline-flex;
+  margin-left: 4px;
+  gap: 2px;
+}
+.sdr-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border: 1px solid rgb(var(--line-2));
+  border-radius: 9px;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+  cursor: pointer;
+}
+.sdr-step:disabled {
+  color: rgb(var(--ink-3));
+  opacity: 0.45;
+  cursor: default;
+}
 .sdr-clear:hover {
   color: rgb(var(--ink));
 }
 .sdr-input:focus-visible,
 .sdr-cal:focus-visible,
+.sdr-step:focus-visible,
 .sdr-clear:focus-visible {
   outline: 2px solid rgb(var(--amber));
   outline-offset: 1px;
@@ -329,6 +401,7 @@ defineExpose({ focus: () => input.value?.focus() })
     font-size: 16px; /* no zoom-in on focus in iOS */
   }
   .sdr-cal,
+  .sdr-step,
   .sdr-clear {
     min-width: 44px;
     min-height: 44px;

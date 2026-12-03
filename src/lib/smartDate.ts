@@ -96,6 +96,27 @@ export function monthName(y: number, m: number): string {
   return `${MONTH_LONG[m - 1]} ${y}`
 }
 
+/**
+ * The calendar month a range is exactly one of (first day to the last day, or to today for the month so far), else null.
+ * Used by the field's previous / next month controls.
+ */
+export function wholeMonth(from: IsoDate, to: IsoDate, today: IsoDate): { year: number; month: number } | null {
+  if (!isIsoDate(from) || !isIsoDate(to)) return null
+  const [y, m, d] = split(from)
+  if (d !== 1) return null
+  const last = ymd(y, m + 1, 0)
+  if (to === last || (to === today && today >= from && today < last)) return { year: y, month: m }
+  return null
+}
+/** The whole month `delta` months from `ym` (the current month, so far, ends today); null when it lies in the future. */
+export function stepMonth(ym: { year: number; month: number }, delta: number, today: IsoDate): { from: IsoDate; to: IsoDate; year: number; month: number } | null {
+  const from = ymd(ym.year, ym.month + delta, 1)
+  if (from > today) return null
+  const [y, m] = split(from)
+  const last = ymd(y, m + 1, 0)
+  return { from, to: last > today ? today : last, year: y, month: m }
+}
+
 // ── Parsing ──────────────────────────────────────────────────────────────────────────────────────────────────
 function ok(from: IsoDate, to: IsoDate): SmartDateResult {
   return { ok: true, from, to, label: formatRange(from, to) }
@@ -136,7 +157,7 @@ function parseWords(t: string, today: IsoDate): SmartDateResult | null {
   const [ty, tm, td] = split(today)
   const unit = '(day|week|month|year)s?'
 
-  if (t === 'today') return ok(today, today)
+  if (t === 'today' || t === 'now' || t === 'present') return ok(today, today)
   if (t === 'yesterday') return ok(addDays(today, -1), addDays(today, -1))
   if (/^(ytd|year to date)$/.test(t)) return ok(ymd(ty, 1, 1), today)
   if (/^(mtd|month to date)$/.test(t)) return ok(ymd(ty, tm, 1), today)
@@ -207,6 +228,37 @@ function parseWords(t: string, today: IsoDate): SmartDateResult | null {
   return null
 }
 
+/**
+ * A span of whole months: "June and July", "june - july", "march to present", "march through may", "Jan to Mar 2025".
+ * Months with no year mean the most recent ones not in the future; the end is a month or present / now / today, and a
+ * span that would run past today ends today. Null when the text is not this shape.
+ */
+function parseMonthSpan(t: string, today: IsoDate): SmartDateResult | null {
+  const m = new RegExp(`^(?:(?:from|between) )?(${MONTH_RE})(?: (\\d{4}))? (?:and|to|through|thru|until|till|-|&) (?:(${MONTH_RE})(?: (\\d{4}))?|(present|now|today))$`).exec(t)
+  if (!m) return null
+  const startMonth = MONTH_WORDS[m[1]]
+  const startYear = m[2] ? Number(m[2]) : null
+  const endYear = m[4] ? Number(m[4]) : null
+  if ((startYear !== null && !yearOk(startYear)) || (endYear !== null && !yearOk(endYear))) return null
+  let from: IsoDate
+  let to: IsoDate
+  if (m[5]) {
+    const [y, mo] = monthYear(startMonth, startYear, today)
+    from = ymd(y, mo, 1)
+    to = today
+  } else {
+    const endMonth = MONTH_WORDS[m[3]]
+    const [ey, em] = monthYear(endMonth, endYear, today)
+    // No start year: the start is the latest such month that is not after the end (Dec to Feb crosses a year end).
+    const sy = startYear ?? (startMonth > em ? ey - 1 : ey)
+    from = ymd(sy, startMonth, 1)
+    to = ymd(ey, em + 1, 0)
+  }
+  if (from > today) return { ok: false, hint: `"${t}" starts after today.` }
+  if (to < from) return null
+  return ok(from, to > today ? today : to)
+}
+
 type ChronoParsed = ParsedComponents
 function components(c: ChronoParsed, today: IsoDate, keepYear = false): { date: IsoDate; yearGiven: boolean; dayGiven: boolean } | null {
   const y = c.get('year')
@@ -275,6 +327,9 @@ function parseUnguarded(text: string, now: Date): SmartDateResult {
     if (inner.from > today) return { ok: false, hint: `"${text.trim()}" starts after today.` }
     return ok(inner.from, today)
   }
+
+  const spanned = parseMonthSpan(t, today)
+  if (spanned) return spanned
 
   const words = parseWords(t, today)
   if (words) return words
