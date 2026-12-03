@@ -3,6 +3,7 @@
 // Sign rule: from the household's side. Negative = money out or a charge (purchase, fee, a payment
 // leaving checking). Positive = money in or a credit (refund, income, a payment a card or loan receives).
 import type { DebtType, DebtTypeFrom } from './debtType'
+import type { FilingStatus } from './taxTables'
 export type IsoDate = string
 export type Cents = number
 export const TXN_KINDS = ['spend', 'refund', 'fee', 'income', 'interest_earned', 'interest_charged', 'transfer',
@@ -219,3 +220,8 @@ export interface AssetsResponse { assetsCents: number; debtsCents: number; netWo
   possibleDuplicates: Array<{ keepId: string; copyId: string }> }
 export interface AssetTrendResponse { from: string; to: string; firstDay: string | null
   points: Array<{ day: string; assetsCents: number; debtsCents: number; netWorthCents: number; byType: Record<AssetType, number> }> }
+/** A person's tax profile, typed in from last year's W-2 boxes (GET /api/budget/tax-profile; migrations/gss-budget/0012_tax_profiles.sql). */
+export interface TaxProfile { personId: string; w2Year: number; filingStatus: FilingStatus; wagesCents: number; stateWagesCents: number | null
+  stateTaxCents: number | null; spouseId: string | null; birthYear: number | null; updatedAt: string }
+/** The PUT body of /api/budget/tax-profile: a profile without its stamp. */
+export type TaxProfileInput = Omit<TaxProfile, 'updatedAt'>
