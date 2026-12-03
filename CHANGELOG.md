@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.97.0] — 2026-12-02
+
 ### Added
 - **Date field understands month spans and steps by month** — type "June and July", "March to present" or "Jan to Mar 2025", and when the dates are one whole month, previous and next month buttons appear beside the field.
 
