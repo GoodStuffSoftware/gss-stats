@@ -44,9 +44,9 @@ describe('debtTypeOf', () => {
 })
 
 const cand = (accountId: string, o: Partial<DuplicateCandidate> = {}): DuplicateCandidate =>
-  ({ accountId, last4: '0009', debtType: 'line_of_credit', bankFed: false, stmtCount: 3, ...o })
+  ({ accountId, last4: '0009', debtType: 'line_of_credit', bankFed: false, hasStatements: true, ...o })
 const stmtSide = cand('stmt-a')
-const bankSide = cand('bank-a', { debtType: 'home_equity', bankFed: true, stmtCount: 0 })
+const bankSide = cand('bank-a', { debtType: 'home_equity', bankFed: true, hasStatements: false })
 
 describe('findDebtDuplicates', () => {
   it('a statement line of credit and a statement-less bank-fed home equity with one last 4 is one pair; keep is the statement side', () => {
@@ -56,7 +56,7 @@ describe('findDebtDuplicates', () => {
     expect(findDebtDuplicates([bankSide, { ...stmtSide, bankFed: true }])).toEqual([])
   })
   it('no pair when the bank side has statements', () => {
-    expect(findDebtDuplicates([{ ...bankSide, stmtCount: 1 }, stmtSide])).toEqual([])
+    expect(findDebtDuplicates([{ ...bankSide, hasStatements: true }, stmtSide])).toEqual([])
   })
   it('no pair when the types are in different families', () => {
     expect(findDebtDuplicates([{ ...bankSide, debtType: 'mortgage' }, { ...stmtSide, debtType: 'card' }])).toEqual([])

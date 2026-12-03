@@ -99,6 +99,11 @@ describe('PATCH /api/budget/debts/:id (a person sets the debt type)', () => {
     expect(await assetDebt('loc-a')).toMatchObject({ debtType: 'mortgage', debtTypeFrom: 'person' })
   })
 
+  it('stores the editor as the merge route does: trimmed and lower-cased', async () => {
+    expect((await patch('loc-a', { debtType: 'auto' }, { email: ' User-A@Example.com ' })).status).toBe(200)
+    expect(stored('loc-a').debt_type_by).toBe('user-a@example.com')
+  })
+
   it('null clears the choice and the derived type returns', async () => {
     await patch('loc-a', { debtType: 'auto' })
     const res = await patch('loc-a', { debtType: null })
@@ -108,7 +113,7 @@ describe('PATCH /api/budget/debts/:id (a person sets the debt type)', () => {
   })
 
   it('400 for an unknown type, a missing field or a non-string value; nothing is written', async () => {
-    for (const body of [{ debtType: 'boat' }, {}, { debtType: 7 }, { debtType: '' }]) {
+    for (const body of [{ debtType: 'boat' }, {}, { debtType: 7 }, { debtType: '' }, { debtType: 'card', label: 'renamed' }]) {
       const res = await patch('loc-a', body)
       expect(res.status, JSON.stringify(body)).toBe(400)
     }

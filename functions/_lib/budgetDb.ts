@@ -878,10 +878,10 @@ export const DEBT_SCOPE_SQL = `SELECT id FROM accounts WHERE is_debt = 1 AND arc
 const DEBT_PAY_COLUMNS = 'l.min_due_cents AS bank_min_due_cents, l.next_monthly_payment_cents AS bank_next_payment_cents, l.last_payment_cents AS bank_last_payment_cents, t.payment_cents AS terms_payment_cents, t.payment_every AS terms_payment_every'
 /**
  * Debt-type inputs (0011 + the bank feed's type, subtype and liabilities kind, from the same two joins) and the duplicate check's
- * inputs: whether a feed is on and the account's statement count (a primary-key range). The plain read selects only debt_type.
+ * inputs: whether a feed is on and whether the account has any statement (EXISTS: one primary-key probe, not a count). The plain read selects only debt_type.
  */
 const DEBT_TYPE_COLUMNS = `a.debt_type, ba.type AS bank_type, ba.subtype AS bank_subtype, l.kind AS liab_kind, ba.id IS NOT NULL AS bank_fed,
-       (SELECT COUNT(*) FROM statements s WHERE s.account_id = a.id) AS stmt_count`
+       EXISTS (SELECT 1 FROM statements s WHERE s.account_id = a.id) AS has_stmt`
 const DEBT_PAY_JOINS = `LEFT JOIN bank_accounts ba ON ba.account_id = a.id AND ba.sync = 'on'
        LEFT JOIN bank_liabilities l ON l.bank_account_id = ba.id
        LEFT JOIN debt_terms t ON t.account_id = a.id`
@@ -938,7 +938,7 @@ export function debtsStatements(db: D1Database, person: string, withMinPayment =
  * The debt rows from `debtsStatements`' four results (in that order), each with which candidate gave its rate. `paid` is each
  * debt account's payment totals for the last 3 full months, oldest first (0 for a month with none); the Assets read passes it.
  */
-export function mapDebts(results: ReadonlyArray<{ results: Row[] }>, paid?: ReadonlyMap<string, readonly number[]>): Array<DebtSlice & { aprSource: AprSource | null; minPaymentCents: number | null; minPaymentSource: MinPaymentSource | null; bankFed: boolean; stmtCount: number }> {
+export function mapDebts(results: ReadonlyArray<{ results: Row[] }>, paid?: ReadonlyMap<string, readonly number[]>): Array<DebtSlice & { aprSource: AprSource | null; minPaymentCents: number | null; minPaymentSource: MinPaymentSource | null; bankFed: boolean; hasStatements: boolean }> {
   const [accounts, statements, manual, cosigned] = results
   const cosignedIds = new Set(cosigned.results.map((r) => str(r.account_id)))
   const stmtBy = new Map(statements.results.map((r) => [str(r.account_id), r]))
@@ -960,7 +960,7 @@ export function mapDebts(results: ReadonlyArray<{ results: Row[] }>, paid?: Read
     return {
       accountId: a.id, label: a.label, kind: a.kind, last4: a.last4, personId: a.personId,
       debtType: type.type, debtTypeFrom: type.from,
-      bankFed: Number(row.bank_fed ?? 0) === 1, stmtCount: Number(row.stmt_count ?? 0),
+      bankFed: Number(row.bank_fed ?? 0) === 1, hasStatements: Number(row.has_stmt ?? 0) === 1,
       balanceCents: chosen ? Number(useManual ? m!.balance_cents : s!.closing_balance_cents) : null,
       asOf: chosen ? str(useManual ? m!.as_of : s!.period_end) : null,
       source: chosen ? (useManual ? balanceSource(m!.entered_by) : 'statement') : null,
@@ -977,7 +977,7 @@ export function mapDebts(results: ReadonlyArray<{ results: Row[] }>, paid?: Read
 export async function loadDebts(db: D1Database, person: string): Promise<DebtSlice[]> {
   await assertPerson(db, person)
   const results = await db.batch<DebtRow>(debtsStatements(db, person))
-  return mapDebts(results).map(({ aprSource: _aprSource, minPaymentCents: _m, minPaymentSource: _s, bankFed: _f, stmtCount: _c, ...d }) => d)
+  return mapDebts(results).map(({ aprSource: _aprSource, minPaymentCents: _m, minPaymentSource: _s, bankFed: _f, hasStatements: _c, ...d }) => d)
 }
 
 // ---------- loan reads (migrations/gss-budget/0002_loans.sql) -------------------------------------

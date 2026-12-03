@@ -3,7 +3,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssetsResponse } from '../../../../../src/lib/budget/types'
 import { callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb } from '../../../../_lib/testing/budgetDb'
-import { SECRETS, seedBankAccount, seedBankItem } from '../../../../_lib/testing/banksFake'
+import { SECRETS, createFakeBanks, seedBankAccount, seedBankItem, seedBankTxn, type FakeBanks } from '../../../../_lib/testing/banksFake'
+import { decide, loadState, type Normalized } from '../../../../../workers/banks/src/apply'
+import type { BankTxn } from '../../../../../workers/banks/src/sync'
 import { onRequest as assetsRoute } from '../../assets/index'
 import { onRequest } from './merge'
 
@@ -11,9 +13,12 @@ const OWNER = 'owner@example.com'
 const ITEM = 'i000000000000a001'
 const BANK = 'b000000000000c001'
 let db: FakeBudgetDb
+let banks: FakeBanks
+let gapId: string
 
 beforeEach(async () => {
   db = await createBudgetDb()
+  banks = createFakeBanks()
   db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, is_debt, in_spending, sort) VALUES
     ('heloc-a', 'Sample credit line', 'line_of_credit', 'pa', '0009', 1, 0, 20),
     ('bk-copy', 'Sample credit line (bank)', 'loan', 'pa', '0009', 1, 0, 21)`)
@@ -22,12 +27,12 @@ beforeEach(async () => {
   seedBankAccount(db, { id: BANK, itemId: ITEM, name: 'Sample credit line', mask: '0009', type: 'loan', subtype: 'home equity', sync: 'on', accountId: 'bk-copy', balanceCents: 405000 })
   db.exec(`INSERT INTO debt_balances VALUES ('bk-copy', '2026-12-01', 405000, NULL, '2026-12-01T00:00:00.000Z', 'sync:plaid')`)
   insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-20' })
-  insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-25' })
+  gapId = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-25' })
 })
 afterEach(() => { vi.restoreAllMocks() })
 
-const merge = (copyId: string, body: unknown, email: string | null = OWNER) =>
-  callRoute(onRequest, db, `/api/budget/debts/${copyId}/merge`, { method: 'POST', params: { id: copyId }, body, email })
+const merge = (copyId: string, body: unknown, email: string | null = OWNER, env: Record<string, unknown> = { BANKS: banks.binding }) =>
+  callRoute(onRequest, db, `/api/budget/debts/${copyId}/merge`, { method: 'POST', params: { id: copyId }, body, email, env })
 const assets = async () => json<AssetsResponse>(await callRoute(assetsRoute as never, db, '/api/budget/assets', { email: OWNER }))
 const archived = (id: string) => db.get<{ archived: number }>('SELECT archived FROM accounts WHERE id = ?', id)!.archived
 const feed = () => db.get<{ account_id: string; sync: string; sync_from: string | null }>('SELECT account_id, sync, sync_from FROM bank_accounts WHERE id = ?', BANK)!
@@ -37,6 +42,7 @@ const untouched = (): void => {
   expect(feed()).toMatchObject({ account_id: 'bk-copy', sync: 'on' })
   expect(db.all('SELECT 1 FROM debt_balances WHERE account_id = ?', 'heloc-a')).toEqual([])
   expect(item()).toEqual({ sync_cursor: SECRETS.cursor, sync_requested_at: null })
+  expect(db.get('SELECT account_id FROM transactions WHERE id = ?', gapId)).toEqual({ account_id: 'bk-copy' })
 }
 
 describe('POST /api/budget/debts/:id/merge', () => {
@@ -58,7 +64,8 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect(db.all('SELECT as_of, balance_cents, entered_by FROM debt_balances WHERE account_id = ?', 'heloc-a'))
       .toEqual([{ as_of: '2026-12-01', balance_cents: 405000, entered_by: 'sync:plaid' }])
     expect(db.all('SELECT as_of FROM debt_balances WHERE account_id = ?', 'bk-copy')).toEqual([{ as_of: '2026-12-01' }]) // copied, not moved
-    expect(db.get('SELECT COUNT(*) AS n FROM transactions WHERE account_id = ?', 'bk-copy')).toEqual({ n: 1 }) // rows stay on the copy
+    expect(db.get('SELECT COUNT(*) AS n FROM transactions WHERE account_id = ?', 'bk-copy')).toEqual({ n: 0 }) // the gap row moved to the keep
+    expect(db.get('SELECT account_id FROM transactions WHERE id = ?', gapId)).toEqual({ account_id: 'heloc-a' })
     const i = item()
     expect(i.sync_cursor).toBeNull()
     expect(i.sync_requested_at).toMatch(/^\d{4}-\d\d-\d\dT/)
@@ -134,5 +141,163 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect(feed().sync_from).toBeNull() // the mapping update rolled back too
     db.exec('DROP TRIGGER abort_archive')
     expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200) // and the merge can be retried
+  })
+
+  // ---- the gap rows (review S1) -------------------------------------------------------------------------------------------
+
+  const accountOf = (id: string) => db.get<{ account_id: string }>('SELECT account_id FROM transactions WHERE id = ?', id)!.account_id
+
+  it('moves the copy rows dated after the keep\'s newest row (and their debt links); older and same-day rows stay on the copy', async () => {
+    const old = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-10-30' })
+    const sameDay = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-20' }) // the keep's newest day: the statement covers it
+    const gap2 = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-30' })
+    const gap3 = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-12-01' })
+    const linked = insertTxn(db, { account_id: 'chk-a', posted_date: '2026-11-27' })
+    db.exec(`UPDATE transactions SET debt_account_id = 'bk-copy' WHERE id = '${linked}'`)
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect([gapId, gap2, gap3].map(accountOf)).toEqual(['heloc-a', 'heloc-a', 'heloc-a'])
+    expect([old, sameDay].map(accountOf)).toEqual(['bk-copy', 'bk-copy'])
+    expect(db.get<{ debt_account_id: string }>('SELECT debt_account_id FROM transactions WHERE id = ?', linked)!.debt_account_id).toBe('heloc-a')
+    expect(accountOf(linked)).toBe('chk-a') // only the link moves
+    expect(feed().sync_from).toBe('2026-11-21') // read before the rows moved: every moved row is on or after it
+  })
+
+  it('a keep with no rows takes every copy row', async () => {
+    db.exec("DELETE FROM transactions WHERE account_id = 'heloc-a'")
+    const old = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-09-02' })
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect([gapId, old].map(accountOf)).toEqual(['heloc-a', 'heloc-a'])
+    expect(feed().sync_from).toBeNull()
+  })
+
+  it('a moved row keeps a person\'s edit: category, note, who edited', async () => {
+    db.exec(`UPDATE transactions SET category_id = 'groceries', category_source = 'manual', kind = 'spend', kind_source = 'manual', note = 'split', included = 0,
+      updated_by = 'user-b@example.com' WHERE id = '${gapId}'`)
+    const edit = (): unknown => db.get('SELECT category_id, category_source, kind, kind_source, note, included, updated_by FROM transactions WHERE id = ?', gapId)
+    const before = edit()
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect(accountOf(gapId)).toBe('heloc-a')
+    expect(edit()).toEqual(before)
+  })
+
+  const plaidTxn = (id: string, over: Partial<BankTxn> = {}): BankTxn => ({
+    plaidTxnId: id, plaidAccountId: `${SECRETS.plaidAccount}-${BANK}`, amountCents: -500, postedDate: '2026-11-25', txnDate: null, pending: 0,
+    pendingTransactionId: null, bankRef: 'ref-1', description: 'TEST SHOP', merchantName: null, ...over,
+  })
+  const planFor = async (added: BankTxn[], modified: BankTxn[] = []) => {
+    const norm: Normalized = { added, modified, removed: [], skipped: 0 }
+    const now = new Date('2026-12-02T12:00:00Z')
+    return decide(norm, await loadState(db.d1, ITEM, norm, now))
+  }
+
+  it('after the merge the resync finds a moved row mapped (inserts nothing) and a later Plaid change updates that row, now on the keep', async () => {
+    seedBankTxn(db, { plaidTxnId: 'plaid-gap-1', txnId: gapId, bankAccountId: BANK })
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    const resync = await planFor([plaidTxn('plaid-gap-1')])
+    expect(resync.inserts).toEqual([])
+    expect(resync.updates).toEqual([])
+    const changed = await planFor([], [plaidTxn('plaid-gap-1', { amountCents: -650 })])
+    expect(changed.inserts).toEqual([])
+    expect(changed.updates).toMatchObject([{ txnId: gapId, amountCents: -650 }])
+    expect(accountOf(gapId)).toBe('heloc-a')
+  })
+
+  it('a pending row on the copy that posts after the merge posts in place: the row is on the keep, no second row is inserted', async () => {
+    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-28' })
+    db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${pend}'`)
+    seedBankTxn(db, { plaidTxnId: 'plaid-pend', txnId: pend, bankAccountId: BANK })
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    const plan = await planFor([plaidTxn('plaid-post', { pendingTransactionId: 'plaid-pend', postedDate: '2026-11-29' })])
+    expect(plan.inserts).toEqual([])
+    expect(plan.inPlace).toMatchObject([{ oldPlaidId: 'plaid-pend', newPlaidId: 'plaid-post', txnId: pend }])
+    expect(accountOf(pend)).toBe('heloc-a')
+  })
+
+  // ---- balances (review S2) -----------------------------------------------------------------------------------------------
+
+  it('copies every balance of the copy, a person\'s typed one too; a balance the keep already has for that day wins', async () => {
+    db.exec(`INSERT INTO debt_balances VALUES ('bk-copy', '2026-11-30', 400000, NULL, '2026-11-30T00:00:00.000Z', 'user-b@example.com')`)
+    db.exec(`INSERT INTO debt_balances VALUES ('heloc-a', '2026-12-01', 1000, NULL, '2026-12-01T01:00:00.000Z', 'user-a@example.com')`)
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect(db.all('SELECT as_of, balance_cents, entered_by FROM debt_balances WHERE account_id = ? ORDER BY as_of', 'heloc-a')).toEqual([
+      { as_of: '2026-11-30', balance_cents: 400000, entered_by: 'user-b@example.com' },
+      { as_of: '2026-12-01', balance_cents: 1000, entered_by: 'user-a@example.com' },
+    ])
+  })
+
+  // ---- guards (review S3, S4) ---------------------------------------------------------------------------------------------
+
+  it('503 where the BANKS binding is missing (the dev preview): nothing changes', async () => {
+    const res = await merge('bk-copy', { keepId: 'heloc-a' }, OWNER, {})
+    expect(res.status).toBe(503)
+    expect((await json<{ error: string }>(res)).error).toBe('banks_not_configured')
+    untouched()
+  })
+
+  it('400 kind_mismatch when the bank account type does not fit the keep: a card feed onto a loan, a loan feed onto a card', async () => {
+    // a card feed (credit) onto a loan-kind keep that a person typed as a line of credit
+    db.exec("UPDATE bank_accounts SET type = 'credit', subtype = 'credit card' WHERE id = '" + BANK + "'")
+    db.exec("UPDATE accounts SET kind = 'loan', debt_type = 'line_of_credit' WHERE id = 'heloc-a'")
+    const a = await merge('bk-copy', { keepId: 'heloc-a' })
+    expect(a.status).toBe(400)
+    expect((await json<{ error: string }>(a)).error).toBe('kind_mismatch')
+    untouched()
+    // a loan feed onto a card-kind keep
+    db.exec("UPDATE bank_accounts SET type = 'loan', subtype = 'home equity' WHERE id = '" + BANK + "'")
+    db.exec("UPDATE accounts SET kind = 'card', in_spending = 1 WHERE id = 'heloc-a'")
+    const b = await merge('bk-copy', { keepId: 'heloc-a' })
+    expect(b.status).toBe(400)
+    expect((await json<{ error: string }>(b)).error).toBe('kind_mismatch')
+    untouched()
+  })
+
+  it('409 item_not_active for a feed left on under a revoked Item: nothing changes', async () => {
+    db.exec(`UPDATE bank_items SET status = 'revoked', token_ct = NULL, token_iv = NULL, key_id = NULL, sync_cursor = NULL WHERE id = '${ITEM}'`)
+    const res = await merge('bk-copy', { keepId: 'heloc-a' })
+    expect(res.status).toBe(409)
+    expect((await json<{ error: string }>(res)).error).toBe('item_not_active')
+    expect(archived('bk-copy')).toBe(0)
+    expect(feed()).toMatchObject({ account_id: 'bk-copy', sync: 'on' })
+    expect(accountOf(gapId)).toBe('bk-copy')
+  })
+
+  /** Runs `between` after the route's reads and before its write batch (the read-to-write window). */
+  const raceBeforeWrite = (between: () => void): void => {
+    const orig = db.batch.bind(db)
+    let n = 0
+    vi.spyOn(db, 'batch').mockImplementation(async (stmts) => { if (++n === 2) between(); return orig(stmts) })
+  }
+
+  it('409 changed when the feed was turned off between the reads and the write: every write of the batch is skipped', async () => {
+    db.exec(`INSERT INTO debt_balances VALUES ('bk-copy', '2026-11-30', 400000, NULL, '2026-11-30T00:00:00.000Z', 'user-b@example.com')`)
+    raceBeforeWrite(() => db.exec(`UPDATE bank_accounts SET sync = 'off' WHERE id = '${BANK}'`))
+    const res = await merge('bk-copy', { keepId: 'heloc-a' })
+    expect(res.status).toBe(409)
+    expect((await json<{ error: string }>(res)).error).toBe('changed')
+    expect(archived('bk-copy')).toBe(0)
+    expect(feed()).toMatchObject({ account_id: 'bk-copy', sync: 'off' })
+    expect(accountOf(gapId)).toBe('bk-copy')
+    expect(db.all('SELECT 1 FROM debt_balances WHERE account_id = ?', 'heloc-a')).toEqual([])
+    expect(item()).toEqual({ sync_cursor: SECRETS.cursor, sync_requested_at: null })
+  })
+
+  it('409 changed when the feed was remapped to another account in that window, and that account keeps its feed', async () => {
+    db.exec("INSERT INTO accounts (id, label, kind, person_id, last4, is_debt, in_spending, sort) VALUES ('other-x', 'Other', 'loan', 'pa', '0077', 1, 0, 30)")
+    raceBeforeWrite(() => db.exec(`UPDATE bank_accounts SET account_id = 'other-x' WHERE id = '${BANK}'`))
+    const res = await merge('bk-copy', { keepId: 'heloc-a' })
+    expect(res.status).toBe(409)
+    expect((await json<{ error: string }>(res)).error).toBe('changed')
+    expect(feed()).toMatchObject({ account_id: 'other-x', sync: 'on' })
+    expect(archived('bk-copy')).toBe(0)
+    expect(accountOf(gapId)).toBe('bk-copy')
+  })
+
+  it('409 account_taken (not 500) when another bank account got an `on` feed on the keep in that window', async () => {
+    raceBeforeWrite(() => seedBankAccount(db, { id: 'b000000000000c002', itemId: ITEM, sync: 'on', accountId: 'heloc-a', type: 'loan', subtype: 'home equity' }))
+    const res = await merge('bk-copy', { keepId: 'heloc-a' })
+    expect(res.status).toBe(409)
+    expect((await json<{ error: string }>(res)).error).toBe('account_taken')
+    expect(archived('bk-copy')).toBe(0)
+    expect(accountOf(gapId)).toBe('bk-copy')
   })
 })

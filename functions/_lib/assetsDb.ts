@@ -115,8 +115,8 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
   for (const r of manual.results) rows.push(mapManual(r))
   const assets = filterByPerson(rows, person === 'all' ? null : person)
   const mapped = mapDebts(debtResults, paid)
-  const possibleDuplicates = findDebtDuplicates(mapped.map((d) => ({ accountId: d.accountId, last4: d.last4, debtType: d.debtType, cosigned: d.cosigned, bankFed: d.bankFed, stmtCount: d.stmtCount })))
-  const debts = mapped.map(({ bankFed: _f, stmtCount: _c, ...d }) => d)
+  const possibleDuplicates = findDebtDuplicates(mapped.map((d) => ({ accountId: d.accountId, last4: d.last4, debtType: d.debtType, cosigned: d.cosigned, bankFed: d.bankFed, hasStatements: d.hasStatements })))
+  const debts = mapped.map(({ bankFed: _f, hasStatements: _c, ...d }) => d)
   return {
     ...computeTotals(assets, debts),
     assets, debts,

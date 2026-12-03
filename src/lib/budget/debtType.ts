@@ -84,8 +84,8 @@ export interface DuplicateCandidate {
   cosigned?: boolean
   /** A bank feed is on for this account (bank_accounts.sync = 'on'). */
   bankFed: boolean
-  /** How many statements the account has. */
-  stmtCount: number
+  /** The account has at least one statement. */
+  hasStatements: boolean
 }
 export interface DuplicatePair { keepId: string; copyId: string }
 
@@ -106,7 +106,7 @@ export function findDebtDuplicates(debts: readonly DuplicateCandidate[]): Duplic
     if (g.length !== 2) continue // one alone is no pair; three or more is ambiguous
     const [a, b] = g
     if (a.cosigned || b.cosigned) continue
-    const copy = a.bankFed && a.stmtCount === 0 ? a : b.bankFed && b.stmtCount === 0 ? b : null
+    const copy = a.bankFed && !a.hasStatements ? a : b.bankFed && !b.hasStatements ? b : null
     if (!copy) continue
     const keep = copy === a ? b : a
     if (keep.bankFed) continue
