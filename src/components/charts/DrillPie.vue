@@ -1096,7 +1096,7 @@ button.dp-row:focus-visible {
 }
 .dp-detail {
   font-size: 12px;
-  color: rgb(var(--ink-3));
+  color: rgb(var(--ink-2)); /* ink-3 is under 4.5:1 on the card in both themes; ink-2 is 7.3:1 light, 6.5:1 dark */
 }
 .dp-value {
   flex: none;
@@ -1107,7 +1107,7 @@ button.dp-row:focus-visible {
   width: 3.2em;
   text-align: right;
   font-size: 12px;
-  color: rgb(var(--ink-3));
+  color: rgb(var(--ink-2)); /* as .dp-detail: AA in both themes */
   font-variant-numeric: tabular-nums;
 }
 </style>

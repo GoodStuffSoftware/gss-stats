@@ -167,6 +167,8 @@ describe('ComparePanel', () => {
     expect(w.get('[data-testid=compare-zero]').text()).toContain('above $0')
     expect(w.find('[data-testid=compare-crossing]').exists()).toBe(false)
     expect(w.find('[data-testid=compare-breakeven]').exists()).toBe(false)
+    // the prompt is the first thing in the output, above any rate-wait line
+    expect(w.get('[data-testid=compare-output]').element.firstElementChild?.getAttribute('data-testid')).toBe('compare-zero')
   })
 
   it('the amount defaults to what covers the ticked debts after tax and penalty', async () => {

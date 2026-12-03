@@ -256,6 +256,7 @@ defineExpose({ root })
 
       <div v-else class="cp-out" data-testid="compare-output">
         <p v-if="!hasDebts" class="cp-note" data-testid="compare-tick-hint">Tick a debt to see what it costs.</p>
+        <p v-else-if="withdraw === 0" class="cp-note" data-testid="compare-zero">Type an amount above $0 to compare the two paths.</p>
         <section v-if="hasDebts && result" class="cp-block" data-testid="compare-s1">
           <p v-for="l in interestLines" :key="l.id" class="cp-line" data-testid="compare-interest-line">
             {{ l.text }}
@@ -293,8 +294,7 @@ defineExpose({ root })
         <section v-if="hasDebts" class="cp-block" data-testid="compare-projection">
           <h4 class="cp-h4">Two paths over {{ years }} {{ years === 1 ? 'year' : 'years' }}</h4>
           <p v-if="wChart.length" class="cp-wait" data-testid="compare-chart-wait">{{ waitText(wChart) }}</p>
-          <p v-else-if="withdraw === 0" class="cp-wait" data-testid="compare-zero">Type an amount above $0 to compare the two paths.</p>
-          <template v-else-if="result">
+          <template v-else-if="result && withdraw !== 0">
             <p class="cp-sub">Value of each path: the asset after tax later, plus savings, minus what is still owed.</p>
             <div class="cp-chart" data-testid="compare-chart">
               <BalanceChart :series="series" :dark="dark" label="projected value, Keep both and Use the asset" :day-label="dayLabel" />

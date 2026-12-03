@@ -211,8 +211,9 @@ const DEBT_COLS = DEBT_COLUMNS.length
 // The row does not say whether it syncs, so only investment and retirement rows (always unsynced) get the link.
 const showBanksLink = (a: AssetRow) => a.canEdit && (a.assetType === 'investment' || a.assetType === 'retirement')
 // No rate (or a rate with no balance): "Rate not known" / "Balance not known" once (in the monthly cell), the yearly cell left empty, and no "About" around either.
+// On a phone the Rate cell sits on the same row and already says it, so the monthly cell stays empty there (each fact once).
 const interestText = (c: number | null, first: boolean, d: DebtRow) =>
-  c === null ? (first ? (d.aprBp === null ? 'Rate not known' : 'Balance not known') : '') : formatAmount(c)
+  c === null ? (first && !(narrow.value && d.aprBp === null) ? (d.aprBp === null ? 'Rate not known' : 'Balance not known') : '') : formatAmount(c)
 const affix = (v: string | undefined, d: DebtRow) => (d.aprBp === null || yearlyInterestCents(d.balanceCents, d.aprBp) === null ? undefined : v)
 const rateText = (d: DebtRow) => (d.aprBp === null ? 'Rate not known' : formatApr(d.aprBp))
 // ── Interest ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -332,7 +333,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               </tr>
               <tr v-if="!ownDebts.length"><td :colspan="COLS" class="ap-note" data-testid="debts-empty">No debts.</td></tr>
               <tr v-for="d in ownDebts" :key="d.accountId" class="ap-row" data-testid="debt-row">
-                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid" :data-pre="affix(c.pre, d)" :data-post="affix(c.post, d)">
+                <td v-for="c in DEBT_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`, c.cell(d) === '' && !(c.key === 'rate' && d.aprBp === null && canEdit) ? 'ap-c-none' : '']" :data-testid="c.testid" :data-pre="affix(c.pre, d)" :data-post="affix(c.post, d)">
                   {{ c.cell(d) }}
                   <button
                     v-if="c.key === 'rate' && d.aprBp === null && canEdit"
@@ -602,7 +603,8 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
   padding: 0;
   border: 0;
 }
-.ap-stack td:empty {
+.ap-stack td:empty,
+.ap-stack td.ap-c-none {
   display: none;
 }
 .ap-stack .ap-row td {
@@ -629,6 +631,10 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
   margin: 0;
   font-size: 14px;
   color: rgb(var(--ink));
+}
+/* Debt rows: type, rate, source, date and interest each once, with wider gaps so wrapped lines never start with a rule. */
+.ap-stack .ap-row td.ap-c-kind ~ td:not(.ap-c-balance) {
+  margin-inline-end: 16px;
 }
 .ap-stack .ap-sum th {
   flex: 1 1 0;

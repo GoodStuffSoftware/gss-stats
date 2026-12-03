@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { PALETTE, activationMarkerIndex, arcLabelsPlugin, contrastRatio, ellipsize, fitArcLabel, inkOn, placeOutsideLabels, playActivationMarkerPlugin, pointInSlice, spreadRows } from './charts'
+import { HALO_BELOW, haloFor, PALETTE,activationMarkerIndex, arcLabelsPlugin, contrastRatio, ellipsize, fitArcLabel, inkOn, placeOutsideLabels, playActivationMarkerPlugin, pointInSlice, spreadRows } from './charts'
 import { PLAY_TRACKING_ACTIVATION_DATE_ET, PLAY_TRACKING_MARKER_LABEL } from './popupEvents'
 
 // Part A: the pop-up trend chart's "tracking starts" boundary — see lib/popupEvents.ts
@@ -137,6 +137,13 @@ describe('arcLabelsPlugin', () => {
   it('the default ink is the nested doughnut brightness cut; bestContrast picks by WCAG contrast', () => {
     expect(draw(1.2, [{ name: 'Ab', sub: [] }], '#8A8278').inks[0]).toBe('#ffffff')
     expect(draw(1.2, [{ name: 'Ab', sub: [] }], '#E9C46A', { bestContrast: true }).inks[0]).toBe(inkOn('#E9C46A'))
+  })
+
+  it('a mid-tone slice (cocoa) gets a halo in the other ink; a high-contrast slice gets none', () => {
+    expect(contrastRatio('#9C6644', inkOn('#9C6644'))).toBeLessThan(HALO_BELOW)
+    expect(haloFor('#FFFFFF')).toContain('20, 17, 15')
+    expect(haloFor('#14110F')).toContain('255, 255, 255')
+    expect(contrastRatio('#E9C46A', inkOn('#E9C46A'))).toBeGreaterThanOrEqual(HALO_BELOW)
   })
 })
 

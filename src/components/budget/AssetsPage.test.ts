@@ -268,6 +268,16 @@ describe('AssetsPage', () => {
     expect(wide.get('[data-testid=holdings-table]').classes()).not.toContain('ap-stack')
   })
 
+  it('on a phone a debt with no rate says "Rate not known" once, in the Rate cell only', async () => {
+    const mql = (matches: boolean) => vi.fn(() => ({ matches, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    vi.stubGlobal('matchMedia', mql(true))
+    const w = await mountPage({ ...DATA, debts: [debt({ accountId: 'd2', label: 'Car loan', kind: 'loan', balanceCents: 200_000, aprBp: null })] })
+    expect(w.get('[data-testid=debt-rate]').text()).toContain('Rate not known')
+    expect(w.get('[data-testid=debt-int-month]').text()).toBe('')
+    expect(w.get('[data-testid=debt-row]').text().match(/Rate not known/g)).toHaveLength(1)
+    vi.stubGlobal('matchMedia', mql(false))
+  })
+
   describe('editor wiring', () => {
     const OWNED: AssetsResponse = { ...DATA, assets: [...DATA.assets.slice(0, 1).map((a) => ({ ...a, canEdit: true })), ...DATA.assets.slice(1)] }
     const body = (id: string) => document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)

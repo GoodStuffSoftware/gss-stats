@@ -147,6 +147,13 @@ export function inkOn(fill: string): string {
   return contrastRatio(fill, LABEL_DARK) >= contrastRatio(fill, LABEL_LIGHT) ? LABEL_DARK : LABEL_LIGHT
 }
 
+/** Below this contrast an on-slice label also gets a halo (see arcLabelsPlugin). */
+export const HALO_BELOW = 7
+/** The halo colour for label ink `fg`: the other ink, half see-through. */
+export function haloFor(fg: string): string {
+  return fg === LABEL_LIGHT ? 'rgba(20, 17, 15, 0.55)' : 'rgba(255, 255, 255, 0.55)'
+}
+
 // Draws "name + count" on each arc of the given datasets (both rings of a nested
 // doughnut), so every segment is self-labeled — no legend or hover needed. Skips
 // slivers too small to fit a label; those stay on hover.
@@ -563,12 +570,21 @@ export function arcLabelsPlugin(itemsByDataset: Record<number, ArcItem[]>, look:
     }
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.fillStyle = ink(fill)
+    const fg = ink(fill)
+    ctx.fillStyle = fg
+    // A fill where even the better ink is under 7:1 (a mid-tone such as the cocoa slice) gets a thin halo in the other ink, so small text keeps its edge.
+    const halo = look.bestContrast && contrastRatio(fill, fg) < HALO_BELOW ? haloFor(fg) : null
     for (const p of placed) {
       ctx.font = p.font
       ctx.save()
       ctx.translate(p.x, p.y)
       ctx.rotate(p.rot)
+      if (halo) {
+        ctx.lineJoin = 'round'
+        ctx.lineWidth = 2.5
+        ctx.strokeStyle = halo
+        ctx.strokeText(p.text, 0, 0)
+      }
       ctx.fillText(p.text, 0, 0)
       ctx.restore()
     }
