@@ -5,7 +5,7 @@
 // confirming session probe (the same one src/api.ts runs) before the error is rethrown.
 import { checkSessionExpired, isAuthError, isNetworkError } from '../../session'
 import type { DebtType } from './debtType'
-import type { ApiError, AssetRow, AssetType, BudgetErrorCode, CategoryCreateRequest, CategoryCreateResponse, RuleFromEdit, RuleResponse, SimilarApply, SimilarApplyResponse, SimilarResponse, Txn, TxnPage, TxnPatch, TxnPatchResponse, TaxType, TxnQuery } from './types'
+import type { ApiError, AssetRow, AssetType, BudgetErrorCode, CategoryCreateRequest, CategoryCreateResponse, RuleFromEdit, RuleResponse, SimilarApply, TaxProfile, TaxProfileInput, SimilarApplyResponse, SimilarResponse, Txn, TxnPage, TxnPatch, TxnPatchResponse, TaxType, TxnQuery } from './types'
 
 export class BudgetApiError extends Error {
   readonly status: number
@@ -147,4 +147,15 @@ export function setDebtType(id: string, debtType: DebtType | null): Promise<unkn
 /** POST /debts/:copyId/merge: count one real account once (the bank-fed copy joins keepId, the statement side). Owner of the bank link only. */
 export function mergeDebt(copyId: string, keepId: string): Promise<unknown> {
   return call<unknown>(`/debts/${encodeURIComponent(copyId)}/merge`, { method: 'POST', body: JSON.stringify({ keepId }) })
+}
+
+// Tax profile (Assets what-if): last year's W-2 boxes, typed in. Private; only the person id goes in a URL.
+export function fetchTaxProfiles(person: string): Promise<{ profiles: TaxProfile[] }> {
+  return call<{ profiles: TaxProfile[] }>(`/tax-profile?person=${encodeURIComponent(person)}`)
+}
+export function putTaxProfile(p: TaxProfileInput): Promise<unknown> {
+  return call<unknown>('/tax-profile', { method: 'PUT', body: JSON.stringify(p) })
+}
+export function deleteTaxProfile(personId: string): Promise<unknown> {
+  return call<unknown>(`/tax-profile?person=${encodeURIComponent(personId)}`, { method: 'DELETE' })
 }

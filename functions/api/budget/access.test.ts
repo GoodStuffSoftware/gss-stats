@@ -50,6 +50,8 @@ const PATHS = [
   '/api/budget/assets/manual/m0123456789abcdef/values',
   '/api/budget/assets/manual/m0123456789abcdef/values?asOf=2026-12-01',
   '/api/budget/assets/linked/b000000000000c001', // Assets linked classification: the same gate (real handler: assets/linked/linked.test.ts)
+  '/api/budget/tax-profile', // Assets what-if tax profile: the same gate (real handler covered in tax-profile.test.ts)
+  '/api/budget/tax-profile?person=alex',
   '/api/Budget/meta',
   '/api//budget/meta',
   '/api/%62udget/meta',
