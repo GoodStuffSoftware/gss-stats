@@ -12,9 +12,11 @@
 // RECAT_STMT_ENV ('production') Worker, only on the hourly slot (statementsDue: UTC minute under 10; 24 runs a day), never a pass that
 // runs just because a sync inserted rows. It handles ONE window of STMT_WINDOW rows a run, from a cursor in recat_state (migration 0010)
 // along idx_txn_recat_stmt, newest first, and wraps to the newest when the window comes back short; so every stuck row is retried, the
-// older ones too, within the bound in docs/adr/0009 (a few dozen runs), and one run reads at most STMT_ROWS_READ_MAX rows (stmtRowsReadMax).
-// A merchant with more than STMT_MERCHANT_ROWS_MAX rows of history is "too big this run": its rows get the rules only (never history,
-// never keywords, so a keyword cannot override what history might have said), and the cursor still moves past them.
+// older ones too, within the cycle bound in docs/adr/0009 (U/40 to U/12 runs for U stuck rows), and one run reads at most STMT_ROWS_READ_MAX
+// rows (stmtRowsReadMax). Every merchant gets the full order, whatever its size: STMT_EVIDENCE_SQL reads only the first and last
+// STMT_EVIDENCE_ENDS entries of its history in idx_txn_evid_key / idx_txn_evid_name (migration 0010). That is exact for a merchant with fewer
+// than 2 x STMT_EVIDENCE_ENDS history rows and never gives a category the full history would not give; for a big merchant whose other
+// categories are many (EDGE-S in the ADR) it gives none, and the row goes on to keywords, then Needs review.
 // A sandbox Worker pointed at the shared database never writes real statement rows. Plaid's category is a synced row's hint only,
 // never a statement row's, not even a 'matched' row's stored pfc_*.
 //
