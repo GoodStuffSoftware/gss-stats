@@ -69,8 +69,8 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
     expect(federalBasisCents(a, HH, NOW, { debtCents: 0, statePct: 4, penaltyPct: 10 })).toBe(DEFAULT_W_CENTS)
     expect(federalBasisCents(a, HH, NOW, { debtCents: 100_000, statePct: null, penaltyPct: 10 })).toBe(DEFAULT_W_CENTS)
     expect(federalBasisCents(a, null, NOW, { debtCents: 100_000, statePct: 4, penaltyPct: 10 })).toBe(DEFAULT_W_CENTS)
-    // $1,000 at 12% federal + 4% state + 10% penalty: 1000 / 0.74 = $1,351.36 (rounded up to the cent).
-    expect(federalBasisCents(a, HH, NOW, { debtCents: 100_000, statePct: 4, penaltyPct: 10 })).toBe(135_136)
+    // $1,000 at 12% federal + 4% state + 10% penalty: about 1000 / 0.74; at $1,351.34 the parts are 162.16 + 54.05 + 135.13, leaving exactly $1,000.00.
+    expect(federalBasisCents(a, HH, NOW, { debtCents: 100_000, statePct: 4, penaltyPct: 10 })).toBe(135_134)
   })
 })
 
