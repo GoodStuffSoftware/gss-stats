@@ -1,10 +1,13 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { ImportError, extendContext, planImport, planImportDetailed } from './import'
-import { ACCOUNTS, CARD_ROWS, CHECKING_ROWS, SEED, emptyContext, row, seedRules, syntheticRequest } from './__fixtures__/synthetic'
+import { ACCOUNTS, CARD_ROWS, CHECKING_ROWS, SEED, SEED_RULES, emptyContext, row, seedRules, syntheticRequest } from './__fixtures__/synthetic'
+import { buildHistory, type HistoryRow } from './history'
+import { merchantKey } from './merchant'
+import { ruleIdFor } from './rules'
 import { dedupeKey } from './dedupe'
 import { hasLongDigitRun } from './mask'
 import { normalizeDescription } from './normalize'
-import { SPENDING_KINDS, type ImportRequest, type MerchantRule, type TxnInsert } from './types'
+import { SPENDING_KINDS, type ImportRequest, type ImportRow, type MerchantRule, type PlanContext, type TxnInsert } from './types'
 
 const NOW = '2026-12-05T10:00:00.000Z'
 let rules: MerchantRule[]
@@ -351,5 +354,92 @@ describe('payments to our own loans: a rule per debt, no double count', () => {
     const p = await run([rl('funds-transfer-to-0005', 'loan-a'), rl('funds-transfer-to-0008', 'loan-b')])
     const spending = p.txns.filter((t) => SPENDING_KINDS.includes(t.kind))
     expect(spending.map((t) => [t.accountId, t.debtAccountId, t.amountCents])).toEqual([['chk-a', 'loan-a', -10_000], ['chk-a', 'loan-b', -7_500]])
+  })
+})
+
+// ---- statement rows use past purchases (the same history layer as a bank-synced row; Plaid's step is skipped) -------------------------
+describe('statement import with purchase history (made-up merchants)', () => {
+  const ZEBRA = 'MADE UP GROCER #4417' // no keyword the keyword map knows
+  const KEYWORD = 'MADE UP SUPERMARKET' // the keyword map says groceries
+  const keyOf = (text: string) => merchantKey(normalizeDescription(text).clean)
+  const ev = (text: string, categoryId: string, source: string, count = 1): HistoryRow => {
+    const mk = keyOf(text)
+    return { merchantKey: mk.key, merchantName: mk.name, categoryId, source, count }
+  }
+  const one = (description: string, over: Partial<ImportRow> = {}, account = 'chk-a', cents = -1234): ImportRequest => ({
+    importId: 'imp-h', sourceLabel: 's', seed: { accounts: SEED.accounts, people: SEED.people },
+    statements: [{ accountId: account, periodStart: '2026-11-01', periodEnd: '2026-11-30', rows: [row('2026-11-12', cents, description, over)] }] })
+  const planWith = async (description: string, ctx: Partial<PlanContext>, over: Partial<ImportRow> = {}) =>
+    (await planImport(one(description, over), emptyContext(ctx), 'tester@example.com', NOW)).txns[0]
+  const myRule = (over: Partial<MerchantRule> & { merchantKey: string }): MerchantRule => ({
+    id: 'rule-' + over.merchantKey, storeNo: null, accountId: null, amountMinCents: null, amountMaxCents: null, setCategoryId: null, setKind: null,
+    debtAccountId: null, displayName: null, confidence: 90, review: false, reviewReason: null, source: 'edit', active: true, ...over,
+  })
+
+  it('1. two manual rows of the merchant file a keyword-mapped statement row under that category: auto, confidence 55', async () => {
+    expect((await planWith(KEYWORD, {})).categoryId).toBe('groceries') // without history: the keyword map
+    const t = await planWith(KEYWORD, { history: buildHistory([ev(KEYWORD, 'shopping', 'manual', 2)]) })
+    expect(t).toMatchObject({ categoryId: 'shopping', categorySource: 'auto', confidence: 55, needsReview: false })
+  })
+
+  it('2. ambiguous history (3-2) falls to the keyword map, or to Needs review when there is no keyword', async () => {
+    const split = (text: string) => buildHistory([ev(text, 'shopping', 'manual', 3), ev(text, 'dining', 'manual', 2)])
+    expect((await planWith(KEYWORD, { history: split(KEYWORD) })).categoryId).toBe('groceries')
+    expect(await planWith(ZEBRA, { history: split(ZEBRA) })).toMatchObject({ categoryId: null, categorySource: 'none', needsReview: true, reviewReason: 'low_confidence' })
+  })
+
+  it('3. a lone rule row is not enough; a lone manual row is; auto rows are no evidence', async () => {
+    expect((await planWith(ZEBRA, { history: buildHistory([ev(ZEBRA, 'shopping', 'rule')]) })).categoryId).toBeNull()
+    expect((await planWith(ZEBRA, { history: buildHistory([ev(ZEBRA, 'shopping', 'manual')]) })).categoryId).toBe('shopping')
+    expect((await planWith(ZEBRA, { history: buildHistory([ev(ZEBRA, 'shopping', 'auto', 9)]) })).categoryId).toBeNull()
+  })
+
+  it('4. a rule beats history', async () => {
+    const t = await planWith(ZEBRA, { rules: [myRule({ merchantKey: keyOf(ZEBRA).key, setCategoryId: 'pets' })], history: buildHistory([ev(ZEBRA, 'shopping', 'manual', 3)]) })
+    expect(t).toMatchObject({ categoryId: 'pets', categorySource: 'rule' })
+  })
+
+  it('5. a transfer, card payment or income never takes a history category; a fee reads history like any spending kind', async () => {
+    const h = buildHistory([ev('MADE UP TRANSFER TO ACCT 9999', 'shopping', 'manual', 5), ev(ZEBRA, 'shopping', 'manual', 5)])
+    expect((await planWith('MADE UP TRANSFER TO ACCT 9999', { history: h })).categoryId).toBeNull()
+    for (const kindHint of ['transfer', 'card_payment', 'income'] as const) {
+      expect(await planWith(ZEBRA, { history: h }, { kindHint })).toMatchObject({ kind: kindHint, categoryId: null, categorySource: 'none' })
+    }
+    const FEE = 'MADE UP MONTHLY SERVICE FEE'
+    expect((await planWith(FEE, {}, { kindHint: 'fee' })).categoryId).toBe('fees')
+    expect(await planWith(FEE, { history: buildHistory([ev(FEE, 'shopping', 'manual', 5)]) }, { kindHint: 'fee' })).toMatchObject({ kind: 'fee', categoryId: 'shopping' })
+  })
+
+  it('6. extendContext carries history to the next package of a load', async () => {
+    const history = buildHistory([ev(ZEBRA, 'shopping', 'manual', 2)])
+    const ctx = emptyContext({ history })
+    const p = await planImport(one(ZEBRA), ctx, 'tester@example.com', NOW)
+    expect(extendContext(ctx, p).history).toBe(history)
+    const second = await planImport({ ...one(ZEBRA, {}, 'chk-a', -777), importId: 'imp-h2' }, extendContext(ctx, p), 'tester@example.com', NOW)
+    expect(second.txns[0].categoryId).toBe('shopping')
+  })
+
+  it("7. an 'edit' rule in the context is not replaced by a seed rule with the same id", async () => {
+    const seedRule = { ...SEED_RULES.find((r) => r.merchantKey === 'paws-and-claws')!, setCategoryId: 'shopping' }
+    const id = await ruleIdFor(seedRule)
+    const edited: MerchantRule = { ...seedRule, id, source: 'edit', active: true, setCategoryId: 'pets', displayName: 'Edited Name' }
+    const ctx = emptyContext({ rules: [edited] })
+    const req = (): ImportRequest => ({ importId: 'imp-r', sourceLabel: 's', seed: { accounts: SEED.accounts, people: SEED.people, rules: [seedRule] },
+      statements: [{ accountId: 'chk-a', periodStart: '2026-11-01', periodEnd: '2026-11-30', rows: [row('2026-11-12', -1234, 'PAWS AND CLAWS')] }] })
+    const p = await planImport(req(), ctx, 'tester@example.com', NOW)
+    expect(p.rules.map((r) => r.id)).toContain(id) // the plan still carries the seed rule: its SQL updates source = 'seed' rows only
+    expect(p.txns[0]).toMatchObject({ categoryId: 'pets', merchantName: 'Edited Name', ruleId: id }) // classified by the app-made rule
+    expect(extendContext(ctx, p).rules.find((r) => r.id === id)).toMatchObject({ source: 'edit', setCategoryId: 'pets' })
+    // control: with no edit rule in the context the seed rule decides
+    expect((await planImport(req(), emptyContext(), 'tester@example.com', NOW)).txns[0]).toMatchObject({ categoryId: 'shopping' })
+  })
+
+  it('8. possible_duplicate is still raised when history hits', async () => {
+    const history = buildHistory([ev(ZEBRA, 'shopping', 'manual', 2)])
+    const req: ImportRequest = { importId: 'imp-d2', sourceLabel: 's', seed: { accounts: SEED.accounts, people: SEED.people }, statements: [
+      { accountId: 'chk-a', periodStart: '2026-11-01', periodEnd: '2026-11-30', rows: [row('2026-11-20', -1234, 'MADE UP FIRST STORE')] },
+      { accountId: 'chk-a', periodStart: '2026-11-01', periodEnd: '2026-11-30', rows: [row('2026-11-20', -1234, ZEBRA)] }] }
+    const p = await planImport(req, emptyContext({ history }), 'tester@example.com', NOW)
+    expect(p.txns[1]).toMatchObject({ categoryId: 'shopping', categorySource: 'auto', needsReview: true, reviewReason: 'possible_duplicate' })
   })
 })

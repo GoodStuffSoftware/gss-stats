@@ -1,7 +1,9 @@
 // The history layer of the categorizer (history.ts) and its place in classifyRow: rules, then the person's history, then the
 // keyword map. Every merchant and amount is made up.
 import { describe, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
 import { buildHistory, historyKeysFor, lookupHistory, unambiguous, type HistoryRow } from './history'
+import { HISTORY_SQL, LITERAL_READ_MAX, historyArgs, historyFromRows, historySqlLiteral, windowsArgLength } from './historyRead'
 import { classifyRow, type RowToClassify } from './classifyRow'
 import { planImport } from './import'
 import { merchantKey } from './merchant'
@@ -255,5 +257,71 @@ describe('statement import applies PlanContext.history', () => {
     const a = await planImport(syntheticRequest(), emptyContext(), 'tester@example.com', NOW)
     const b = await planImport(syntheticRequest(), emptyContext({ history: buildHistory([]) }), 'tester@example.com', NOW)
     expect(b.txns).toEqual(a.txns)
+  })
+})
+
+describe('historyRead: the shared read (rows to evidence, quoted literal, size cap)', () => {
+  it('historyFromRows maps the read columns: key rows feed both tiers, name-only rows feed the name tier only', () => {
+    const h = historyFromRows([
+      { merchant_key: 'made-up-grocer', merchant_name: 'Made Up Grocer', category_id: 'groceries', category_source: 'manual', by_key: 1, n: 3 },
+      { merchant_key: 'made-up-grocer', merchant_name: 'Made Up Grocer', category_id: 'dining', category_source: 'rule', by_key: '1', n: '1' },
+      { merchant_key: 'other-key', merchant_name: 'Made Up Grocer', category_id: 'groceries', category_source: 'manual', by_key: 0, n: 2 },
+      { merchant_key: 'made-up-grocer', merchant_name: 'Made Up Grocer', category_id: 'shopping', category_source: 'auto', by_key: 1, n: 9 },
+    ])
+    const key = h.byKey.get('made-up-grocer')!
+    expect(key).toMatchObject({ total: 4, manual: 3 })
+    expect(Object.fromEntries(key.byCategory)).toEqual({ groceries: 3, dining: 1 }) // 'auto' rows are no evidence; counts are numbers
+    expect(h.byKey.has('other-key')).toBe(false)
+    const name = [...h.byName.values()][0]
+    expect(name.total).toBe(6)
+    expect(h.byName.size).toBe(1)
+  })
+
+  it('historyArgs gives null when no text has a merchant key, else the keys and names', () => {
+    expect(historyArgs([], [])).toBeNull()
+    expect(historyArgs([null, undefined, ''], [])).toBeNull()
+    const a = historyArgs(['MADE UP GROCER #4417'], [])!
+    expect(a.keys).toContain(keyOf('MADE UP GROCER #4417').key)
+    expect(a.names.length).toBeGreaterThan(0)
+  })
+
+  it("historySqlLiteral splices both arrays as quoted JSON, doubles a ' inside a key, and leaves no placeholder", () => {
+    const sql = historySqlLiteral(["o'made-up", 'plain'], ["made up o'grocer"])
+    expect(sql).not.toMatch(/\?[12]/)
+    expect(sql).toContain(`'["o''made-up","plain"]'`)
+    expect(sql).toContain(`'["made up o''grocer"]'`)
+    // The SQL still runs, and finds the row by the key that holds the quote.
+    const db = new DatabaseSync(':memory:')
+    db.exec('CREATE TABLE transactions (merchant_key TEXT, merchant_name TEXT, category_id TEXT, category_source TEXT, kind TEXT)')
+    db.exec("INSERT INTO transactions VALUES ('o''made-up', 'Made Up Grocer', 'groceries', 'manual', 'spend'), ('o''made-up', 'Made Up Grocer', 'groceries', 'manual', 'spend'), ('unrelated', 'Unrelated', 'dining', 'manual', 'spend')")
+    expect(db.prepare(sql).all()).toEqual([expect.objectContaining({ merchant_key: "o'made-up", category_id: 'groceries', by_key: 1, n: 2 })])
+  })
+
+  it('a placeholder-looking key is data, never a placeholder: one pass, no re-expansion', () => {
+    const sql = historySqlLiteral(['?2'], ['x'])
+    expect(sql).toContain(`'["?2"]'`)
+  })
+
+  it('throws above the 28,000-character cap and not at a size just under it', () => {
+    expect(LITERAL_READ_MAX).toBe(28_000)
+    expect(HISTORY_SQL.length).toBeLessThan(LITERAL_READ_MAX)
+    const fits = Array.from({ length: 150 }, (_, i) => `mk-test-${String(i).padStart(4, '0')}-${'a'.repeat(40)}`)
+    expect(historySqlLiteral(fits, []).length).toBeLessThanOrEqual(LITERAL_READ_MAX)
+    const big = Array.from({ length: 600 }, (_, i) => `mk-test-${String(i).padStart(4, '0')}-${'a'.repeat(40)}`)
+    expect(() => historySqlLiteral(big, [])).toThrow(RangeError)
+  })
+
+  it('the cap counts Windows quote escaping: a read whose raw text fits but whose escaped command line does not is refused', () => {
+    expect(windowsArgLength('a"b')).toBe(3 + 1 + 2)
+    expect(windowsArgLength('\\"')).toBe(2 + 2 + 2) // a backslash before a quote doubles, then the quote escapes
+    const keys = (n: number) => Array.from({ length: n }, (_, i) => `mk-${String(i).padStart(4, '0')}-${'a'.repeat(15)}`)
+    let n = 1
+    while (n < 2000) { try { historySqlLiteral(keys(n), []) } catch { break } n++ }
+    expect(n).toBeLessThan(2000)
+    const fit = historySqlLiteral(keys(n - 1), [])
+    const per = fit.length - historySqlLiteral(keys(n - 2), []).length
+    expect(fit.length + per).toBeLessThanOrEqual(LITERAL_READ_MAX) // by raw length alone one more key would still fit
+    expect(windowsArgLength(fit)).toBeLessThanOrEqual(LITERAL_READ_MAX)
+    expect(windowsArgLength(fit) - fit.length).toBeGreaterThan(per) // the escaping costs more than a key's worth
   })
 })

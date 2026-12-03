@@ -1,7 +1,10 @@
 // One statement package in, one ImportPlan out: normalize, key, classify, categorize, flag, de-duplicate
 // and pair. Pure and I/O-free (callers read the context and write the plan), so the local load tool
 // (scripts/budget) and the tests run the same code; there is no import route in v1. Errors name a
-// statement or row index, never a description or an amount.
+// statement or row index, never a description or an amount. The context carries the person's rules and the history of
+// past purchases (ctx.history, read once by the load tool at build time), so a statement row is categorized in the same
+// order as a bank-synced one (rules, history, keyword map; Plaid's category is a synced row's only). Rows loaded earlier are
+// caught up later by the banks Worker's hourly pass (workers/banks/src/recategorize.ts).
 import type {
   Account, Category, ImportPlan, ImportRequest, ImportRow, MerchantRule, PairCandidate, PlanContext, Person, StatementFacts,
   TxnInsert,
@@ -75,7 +78,9 @@ export async function planImportDetailed(req: ImportRequest, ctx: PlanContext, w
   const seedRules: MerchantRule[] = []
   for (const r of seed.rules ?? []) seedRules.push({ ...r, id: await ruleIdFor(r), source: 'seed', active: true })
   const planRules = mergeById([], seedRules)
-  const rules = mergeById(ctx.rules, planRules)
+  // A rule made in the app (source 'edit') is never replaced by a seed rule with the same id, as ruleSql only updates source = 'seed'.
+  const editIds = new Set(ctx.rules.filter((r) => r.source === 'edit').map((r) => r.id))
+  const rules = mergeById(ctx.rules, planRules.filter((r) => !editIds.has(r.id)))
 
   const known = new Set<string>(ctx.existingIds ?? [])
   const seenKeys = new Set<string>()
@@ -171,7 +176,8 @@ export function extendContext(ctx: PlanContext, plan: ImportPlan): PlanContext {
   for (const [a, b] of plan.pairs) { partner.set(a, b); partner.set(b, a) }
   return {
     accounts: mergeById(ctx.accounts, plan.accounts),
-    rules: mergeById(ctx.rules, plan.rules),
+    rules: mergeById(ctx.rules, plan.rules.filter((r) => !ctx.rules.some((x) => x.id === r.id && x.source === 'edit'))),
+    history: ctx.history,
     pairCandidates: [
       ...ctx.pairCandidates.map((c) => (c.pairId === null && partner.has(c.id) ? { ...c, pairId: partner.get(c.id)! } : c)),
       ...plan.txns.map(toCandidate),

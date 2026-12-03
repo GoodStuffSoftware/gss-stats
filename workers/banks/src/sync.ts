@@ -24,6 +24,7 @@ export const MAX_RESTARTS = 3
  * undercount, tested). The same invocation then runs the reconnect check (at most 3 Items, about 5 queries each) and the
  * liabilities tick (at most 3 Items, about 35 each with a few dozen accounts), and, after a sync that inserted rows or at the top
  * of the hour, the re-categorize pass (RECAT_MAX_QUERIES = 10, recategorize.ts): OTHER_TICK_QUERIES reserves 150 for all three
+ * (the hourly statement part, STMT_MAX_QUERIES = 7, is not in the reserve: it runs only while used + 7 <= 1000 - OTHER_TICK_QUERIES)
  * (the reconnect check and liabilities about 120, the pass 10, the rest slack). The one-time Plaid category backfill (pfcBackfill.ts)
  * runs in the same invocation, between the sync half and the pass, with its own worst case PFC_MAX_QUERIES = 49 per Item (up to
  * 3 Items when earlier ones fail, so 147): it starts an Item only while used + 49 <= 1000 - OTHER_TICK_QUERIES = 850, so it never

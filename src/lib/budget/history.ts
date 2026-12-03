@@ -1,5 +1,6 @@
 // The history layer of the categorizer: "what did the person (or one of their rules) file this merchant under before?"
-// Pure and I/O-free; the callers load the evidence (statement import: from its context; bank sync: one indexed read).
+// Pure and I/O-free; the callers load the evidence: the statement load tool reads it once at build time (--context), the bank sync and
+// the hourly re-categorize pass (statement rows included) by one indexed read. All three then run the same classifier.
 //
 // Order in classifyRow: the person's rules, then this layer, then Plaid's category hint (stage 2 slot), then the keyword
 // map, then low confidence / Needs review.
@@ -17,7 +18,7 @@
 // filter uses). The first tier that has any evidence decides, even when that evidence is ambiguous (it does not fall
 // through to a looser tier that could contradict it). A row with no visible merchant (aggregator) never uses history.
 import type { MerchantRule } from './types'
-import { merchantKey, storeNameKey } from './merchant'
+import { merchantKey, storeNameKey, type MerchantKey } from './merchant'
 import { normalizeDescription } from './normalize'
 
 export const HISTORY_MIN_ROWS = 2
@@ -88,6 +89,9 @@ export function lookupHistory(h: History | null | undefined, keys: readonly stri
   return null
 }
 
+/** The merchant identity (key, shown name, aggregator flag) of a description or Plaid merchant name: the one derivation every history lookup uses. */
+export const lookupOf = (text: string): MerchantKey => merchantKey(normalizeDescription(text).clean)
+
 /**
  * The merchant keys the history read must cover for these texts (a description, a Plaid merchant name): each text's own key, plus
  * the key of every rule whose display name is the text's shown name (a statement row filed by that rule carries the display name
@@ -103,7 +107,7 @@ export function historyKeysFor(texts: Iterable<string | null | undefined>, rules
   }
   for (const text of texts) {
     if (!text) continue
-    const mk = merchantKey(normalizeDescription(text).clean)
+    const mk = lookupOf(text)
     if (mk.aggregator) continue
     keys.add(mk.key)
     for (const k of byDisplay.get(storeNameKey(mk.name)) ?? []) keys.add(k)
@@ -120,7 +124,7 @@ export function historyNamesFor(texts: Iterable<string | null | undefined>, cap 
   const names = new Set<string>()
   for (const text of texts) {
     if (!text) continue
-    const mk = merchantKey(normalizeDescription(text).clean)
+    const mk = lookupOf(text)
     if (mk.aggregator) continue
     const n = storeNameKey(mk.name)
     if (n !== '') names.add(n)

@@ -173,8 +173,8 @@ evidence rows, or when the evidence is a single manual pick: with 2 rows both mu
 but a 3-2 split is not, a lone rule row is not enough (a rule can be broad), and a lone manual pick is a deliberate choice. A
 wrong silent category costs more than one more row to review. Non-category kinds and hidden-merchant rows do not use history.
 Plaid's `merchant_name` is tried as a second wording (never stored). History applies to synced rows and to the hourly
-re-check pass; statement imports do not use it yet (`PlanContext.history` exists, but the import script does not fill it: a
-follow-up, which would add one bounded read to the load). A sync that inserts rows pays one indexed read by merchant key.
+re-check pass; statement imports use it too since 0.94.0 (the load tool's `--context` read fills `PlanContext.history`; see the
+0.94.0 amendment below). A sync that inserts rows pays one indexed read by merchant key.
 
 **Evidence rule.** Only rows a person or a rule categorized (`category_source` `manual` or `rule`) count, never `auto`;
 otherwise a history-made category would reinforce itself row after row.
@@ -201,7 +201,7 @@ Amendment 2026-12-02 (b) below.
 in four `bank_txns.pfc_*` columns (migration 0007). The classifier uses it after the person's rules and history and before
 the keyword map, only at HIGH or VERY_HIGH confidence and only when it maps to an active Budget category; never for income,
 transfers or loans. Such a row is saved `auto` at confidence 50 (above the 40 `low_confidence` line, below history and
-keyword), so it never counts as history evidence. The full order is in the README, "Categories for synced rows". Rows synced before this release get Plaid's category
+keyword), so it never counts as history evidence. The full order is in the README, "How rows get a category". Rows synced before this release get Plaid's category
 once per bank link by a read-only fetch, so the hourly pass can re-categorize them.
 
 **Why.** It lifts categorization for merchants the person has no history with. This reverses two earlier lines: decision 11's
@@ -213,6 +213,100 @@ at high confidence, and a person's edit or rule always wins.
 
 **Undo.** Stop reading it (the classifier slot) and drop the four `bank_txns.pfc_*` columns with 0007's rollback block.
 
+**Amended 0.94.0 (statement rows).** Plaid's category is for synced rows only; a statement row, even a bank row's later match,
+never takes it. The hourly pass now also covers statement rows (`transactions.statement_end` set: no `bank_txns` row, or one whose role is not
+`inserted`) that are still uncategorized or in review for low confidence or a hidden merchant, in the first run of each hour (UTC
+minute under 10, `statementsDue`) and in production only, never in a pass that runs only because a sync inserted rows or a backfill
+filled some. Same order, same guards and the same compare-and-set as for synced rows.
+
+**Amended 0.94.0 (capped statement pass).** The first version of that pass read every unsettled statement row on every tick and a history
+lookup for all their merchants; at today's size that was a large share of the daily read budget, and it grew with the backlog. It is now
+capped, so one run reads a fixed worst case however many rows are stuck:
+
+- **One window a run.** `recategorizeStatements` takes `STMT_WINDOW` (40) rows, newest first, strictly older than a cursor kept in the
+  one-row table `recat_state` (migration 0010), and writes the cursor once per run, before the writes (a row that cannot be written cannot
+  hold the walk). A window that comes back short wraps the cursor to the newest. A row the guards refuse (a person touched it, a possible
+  duplicate) is only passed over.
+- **The window query.** Two index branches on `idx_txn_recat_stmt` (`posted_date = ? AND rowid < ?`, then `posted_date < ?`), each
+  `LIMIT 40`, merged and limited to 40 again before any table row, `bank_txns` or guard probe is read. Deviation from the plan: the row-value
+  form `(posted_date, rowid) < (?, ?)` is served by SQLite only as `posted_date < ?`, which would walk and discard the cursor day.
+- **Capped companions.** Accounts `LIMIT 101` and rules `LIMIT 401` (more than 100 accounts or 400 rules skips the part and logs
+  `accounts_cap` or `rules_cap`); at most 12 distinct merchant keys and 12 distinct shown names a run (a row that would add a 13th stops the
+  take, logged as `stopped`; the rest of the window follows next run).
+- **The evidence read.** One query, `STMT_EVIDENCE_SQL`, for every taken row's merchant: per merchant key and per shown name, the first and
+  the last `STMT_EVIDENCE_ENDS` (30) entries, in index order, of that merchant's history evidence (a spending row a person or a rule filed:
+  `category_source IN ('manual','rule')`, a category, `kind IN ('spend','refund','fee')`), from two partial indexes added by 0010:
+  `idx_txn_evid_key (merchant_key, category_id, category_source, kind)` and `idx_txn_evid_name (lower(merchant_name), category_id,
+  category_source, kind)`, whose WHERE text equals `EVIDENCE` in `recategorize.ts` (a test pins the two against each other). The read per
+  lookup is two index range ends with a LIMIT, so it does not grow with the merchant. `historyFromEnds` tallies the two ends (deduped by
+  rowid) and the unchanged `lookupHistory`/`unambiguous` decide, so every merchant now gets rules, then history, then keywords: there is no
+  "too big" rules-only path any more (`STMT_MERCHANT_ROWS_MAX`, the size check, `big_rows`/`big_lookups` are gone).
+  `HISTORY_SQL` is unchanged (the statement load tool shares it) and still uses `idx_txn_merchant`/`idx_txn_mname`.
+  Why not an exact count: a B-tree keeps no subtree counts, so deciding `unambiguous` (the top category holds 80% or more) for a merchant with
+  R strays reads about 5R entries and R is unbounded; the only exact bounded design is a trigger-kept tally table, rejected because a dropped
+  or bypassed trigger leaves a stale tally that files rows into a wrong category silently. This design fails only toward Needs review.
+- **When the two ends equal the full history.** Let T be a merchant's history rows and P = 30. (i) T below 2P: the two ends overlap and
+  cover everything, so the answer is exact. (ii) T at least 2P: whenever the two ends say category c, the full history says c too (c holds
+  80% of the ends, so it holds more than P of them, its block covers the middle, every other row is inside the ends, and c's share of the
+  full history is at least its share of the ends): never a different category. (iii) the full history says c and the other categories hold at
+  most 2P/5 = 12 rows: the ends say c. **EDGE-S** (the safe side): T at least 60, the full history says c, and the others hold more than 12
+  rows (so c has 52 or more): the ends say nothing, but the lookup was cut short, so the row is left as it is: no keyword guess, because the
+  full history might decide and a keyword could name another category (a rule still files it first). The pass tells a cut-short lookup by its
+  two ends sharing no entry (the range holds 60 or more; exactly 60 counts too, the safe side), from the same evidence read, no extra read; the
+  run log counts such rows as `cut_short` (a count only). A merchant with fewer than 60 filings that is split is not cut short: the ends are its
+  whole history, it is undecided in `HISTORY_SQL` too, and it goes on to keywords then Needs review as there. Where exact parity is impossible
+  the pass therefore files nothing, for EDGE-S as for EDGE-N. **EDGE-N**: `HISTORY_SQL` also reaches the rows an active rule of another key
+  filed (`historyKeysFor` adds that rule's key for a text whose shown name is the rule's display name) and counts them under
+  `storeNameKey(merchant_name)`, the display name. The name range (`lower(merchant_name) = the shown name`) finds them only when SQLite's
+  `lower()` of the stored name equals its folded form; for a display name with a double or edge space or a non-ASCII character it
+  misses them, tallies a subset, and could name another category (2 manual groceries rows in range and 20 rule-filed dining rows missed: groceries
+  where `HISTORY_SQL` says dining). The pass does not guess there. `nameUnreadable` (recategorize.ts) finds the case from the active rules it
+  already read (no extra read): such a rule of another key, or any such rule when the shown name has a non-ASCII character or is 120 characters
+  long (these last two are guards: a display name is capped at 60 characters and a shown name from a statement description is ASCII, so neither
+  arises today; the unit test pins them). The row is then looked up by name nowhere and may be filed only by a rule or by its own key's evidence (exact, and it stops the lookup
+  there); no history from the name range and no keyword guess, so it stays as it is. Not detectable from memory and accepted: a row of that
+  rule's key whose stored name is not the display name, differs from it only by extra spaces, and so folds to the same shown name (the sync and
+  the classifier collapse spaces before storing, so it arises only from rows filed under an earlier display name of that key, since edited or
+  switched off, that had irregular spacing). Separately `HISTORY_SQL` is batch-dependent (other rows' keys in the
+  same read); that is another effect, no worse than today, and a one-row read is the reference here. `workers/banks/test/stmtParity.test.ts`
+  runs both reads on real SQLite over 300 made-up merchants (the EDGE-S edge), pins EDGE-S in the pass (a keyword the exact answer would have
+  overridden is not said, a rule still files, the log counts it) and pins EDGE-N with a made-up rule whose display name is
+  double-spaced (the folded form agrees, the double-spaced form files nothing, a keyword is not said, the row's own key evidence and an own-key
+  rule still decide).
+- **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 3,684 rows read a run
+  (`STMT_ROWS_READ_MAX`, computed from the caps by `stmtRowsReadMax`: index entry 1, table row 1, an empty probe 1): cursor 2, window 281,
+  accounts 101, rules 802, evidence 12 x 63 per key lookup (1 + 2 x 31, covering) and 12 x 125 per name lookup (twice that, in case the
+  expression index needs the table row), cursor write 2, batch 240. 24 runs a day is 88,416 rows, 1.77% of the 5M daily budget. The plan
+  shows the name index is covering too (`SEARCH x USING COVERING INDEX idx_txn_evid_name (<expr>=? AND category_id>?)`, the key one the same
+  with `merchant_key`), so a run is realistically about 2,940 rows (70,560 a day, 1.41%); counting the table rows the window and the guarded
+  UPDATEs touch and the evidence-index writes for rule-filed rows, the pessimistic figure is 4,004 (96,096 a day, 1.92%). Every cap is a
+  constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence searches) is pinned
+  before and after `ANALYZE`.
+- **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
+  made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,
+  and the plan is the pinned one (four `SEARCH x USING COVERING INDEX idx_txn_evid_*`, no sort, no scan of `transactions`). Local D1 reports no
+  `meta.rows_read` (only a duration), so the figure above is the cap arithmetic, not a counted read; the first production runs log
+  `rows_read` in `recategorize_statements`, which is where to check it.
+- **One write cap.** The synced part and the statement part share `RECAT_MAX_WRITES` (500): each adds its batches to `budget.written` as
+  it writes, so a synced part that throws after a batch still counts, and the statement part is given 500 minus what was written.
+- **The backlog bound.** Each taken row adds at most one key and one name, so a run takes at least 12 eligible rows however many lookups they
+  need. One cycle over U stuck rows is then between ceil(U/40) runs (everything fits the window) and ceil(U/12) + 1 runs (every run stops at
+  12), and any row is attempted within 2 x that (U = 45 today: 2 to 5 runs a cycle, any row within 10 hours). Stuck rows with no evidence are
+  retried every cycle; rows a person must settle only cost a pass-over. The statement log's `wrapped` is 1 only on the run that came back
+  round from a cursor, not on a short window from the start.
+- **Synced ticks no longer walk statement rows.** Migration 0010 adds `idx_txn_recat_sync` (the unsettled rows with `statement_end IS
+  NULL`) and `idx_txn_recat_stmt` (`statement_end IS NOT NULL`) next to the unchanged `idx_txn_recat`; the synced candidate read names the
+  first, returns the rows 0.93.0 returned in the same order, and reads about 5 fewer rows per statement row per pass.
+- **Cost of the indexes.** Each of the four builds reads every `transactions` row once (the migration says so). After that, every unsettled
+  row keeps an entry in `idx_txn_recat` and in one of the sync/stmt indexes, and every history-evidence row keeps one in each of the two
+  evidence indexes, written on insert and delete and on an update that changes `category_id`, `category_source`, `kind`, `merchant_key` or
+  `merchant_name`. A later release drops `idx_txn_recat`.
+- **Failure.** Without 0010 the synced pass fails too (its candidate read names `idx_txn_recat_sync`; it is caught and logged as
+  `scheduled_failed`, and the sync is unaffected), and the statement part logs `no_state` and skips. Apply 0010 before the Worker deploys
+  (the order in the migration's header). Each part has its own try/catch in `handleScheduled`, so neither stops the sync or the other.
+
+Undo: deploy a 0.93.x Worker first (it names neither new index nor the table), then run the 0010 rollback block, which drops the four
+indexes and the table. Dropping them under a 0.94.0 Worker fails both parts of the pass.
 
 ## Amendment 2026-12-02 (c): balance history for Assets
 

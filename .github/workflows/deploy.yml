@@ -237,7 +237,7 @@ jobs:
           if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"; echo "No usable base commit: deploying the banks Worker."; exit 0
           fi
-          changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -E '^(workers/banks/|workers/receipts/src/(disconnect|gmail|log|store|tokenCrypto)\.ts$|src/lib/budget/(categoryName|classifyRow|dates|dedupe|history|kind|mask|merchant|normalize|pairing|plaidCategory|receiptMatch|review|rules|sqlFile|storeSplit|types)\.ts$|package-lock\.json$|tsconfig\.json$|\.github/workflows/deploy\.yml$)' | grep -vE '\.(test|spec)\.[cm]?[jt]s$' || true)
+          changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" | grep -E '^(workers/banks/|workers/receipts/src/(disconnect|gmail|log|store|tokenCrypto)\.ts$|src/lib/budget/(categoryName|classifyRow|dates|dedupe|history|historyRead|kind|mask|merchant|normalize|pairing|plaidCategory|receiptMatch|review|rules|sqlFile|storeSplit|types)\.ts$|package-lock\.json$|tsconfig\.json$|\.github/workflows/deploy\.yml$)' | grep -vE '\.(test|spec)\.[cm]?[jt]s$' || true)
           if [ -n "$changed" ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"; echo "Banks Worker inputs changed:"; echo "$changed"
           else
