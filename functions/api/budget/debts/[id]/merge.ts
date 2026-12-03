@@ -46,12 +46,13 @@ export const MOVE_GAP_SQL = `UPDATE transactions SET account_id = ?1, updated_at
   WHERE account_id = ?4 AND (pending = 1 OR posted_date >= COALESCE((SELECT sync_from FROM bank_accounts WHERE id = ?3), '0000-00-00')) AND ${MAPPED}`
 // The Worker never inserts a bank row within 3 days of a same-amount statement row (it matches it, or flags it possible_duplicate when it is
 // ambiguous), but this move bypasses that: a moved posted row within 3 days of a same-amount statement row of the keep is flagged for a person
-// instead of guessed at. Moved rows are exactly `account_id = keep AND updated_at = now`. ?1 keep, ?2 now, ?3 bank account.
+// instead of guessed at. The neighbours counted are statement rows only (no bank_txns mapping), as the Worker's candidates query does. Moved rows are exactly `account_id = keep AND updated_at = now`. ?1 keep, ?2 now, ?3 bank account.
 export const FLAG_BOUNDARY_SQL = `UPDATE transactions SET needs_review = 1, review_reason = 'possible_duplicate'
   WHERE account_id = ?1 AND updated_at = ?2 AND pending = 0
     AND posted_date <= date((SELECT sync_from FROM bank_accounts WHERE id = ?3), '+2 day')
     AND EXISTS (SELECT 1 FROM transactions k WHERE k.account_id = ?1 AND k.posted_date < (SELECT sync_from FROM bank_accounts WHERE id = ?3)
-                  AND k.posted_date >= date(transactions.posted_date, '-3 day') AND k.amount_cents = transactions.amount_cents)
+                  AND k.posted_date >= date(transactions.posted_date, '-3 day') AND k.amount_cents = transactions.amount_cents
+                  AND NOT EXISTS (SELECT 1 FROM bank_txns b WHERE b.txn_id = k.id))
     AND ${MAPPED}`
 export const MOVE_DEBT_LINK_SQL = `UPDATE transactions SET debt_account_id = ?1 WHERE debt_account_id = ?4 AND ${MAPPED}`
 export const COPY_BALANCES_SQL = `INSERT INTO debt_balances (account_id, as_of, balance_cents, apr_bp, entered_at, entered_by)

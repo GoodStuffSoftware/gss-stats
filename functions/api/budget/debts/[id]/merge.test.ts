@@ -244,6 +244,16 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect(review(a)).toEqual(CLEAN)
   })
 
+  it('a bank row that moved (a pending one dated before the cut-off) is not a statement row: it does not cause a flag', async () => {
+    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-19', amount_cents: -5000 })
+    db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${pend}'`)
+    seedBankTxn(db, { plaidTxnId: 'plaid-pend-flag', txnId: pend, bankAccountId: BANK })
+    const posted = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-21', amount_cents: -5000 })
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect([pend, posted].map(accountOf)).toEqual(['heloc-a', 'heloc-a'])
+    expect(review(posted)).toEqual(CLEAN) // the only same-amount neighbour is a bank row, not a statement row
+  })
+
   it('the flag is part of the one batch: when it fails, the rows, the feed and the balances are all unchanged', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-20', amount_cents: -5000 })
