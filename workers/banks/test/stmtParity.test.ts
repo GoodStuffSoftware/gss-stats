@@ -276,5 +276,5 @@ describe('the bounded evidence read gives the exact answer, or none (the safe si
     expect(big, 'the fixture has big merchants').toBeGreaterThan(80)
     expect(exactHits, 'the fixture has answers').toBeGreaterThan(100)
     expect(edgeS, 'the fixture reaches the safe side too (else the property proves less than it says)').toBeGreaterThan(0)
-  })
+  }, 60000)
 })

@@ -3,6 +3,7 @@
 // review reason that needs a person (possible duplicate, unknown transfer target) is never cleared by a guess. D1 is the fake over
 // the real migrations; every merchant and amount is made up.
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
 import { merchantKey } from '../../../src/lib/budget/merchant'
@@ -1035,7 +1036,7 @@ describe('the worst-case run', () => {
   })
 
   it("the evidence WHERE of both partial indexes in migration 0010 is EVIDENCE('') word for word", () => {
-    const sql = readFileSync(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url), 'utf8').replace(/\s+/g, ' ')
+    const sql = readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url)), 'utf8').replace(/\s+/g, ' ')
     const where = EVIDENCE('').replace(/\s+/g, ' ')
     expect(sql.split(`WHERE ${where}`).length - 1).toBe(2) // idx_txn_evid_key and idx_txn_evid_name
   })
