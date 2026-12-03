@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.96.0] — 2026-12-02
+
 ### Changed
 - **Statement imports use past purchases** — imported statement rows are categorized like bank-synced rows: your rules, then how you filed the same merchant before, then the keyword list, and otherwise they wait in Needs review.
 - **Older statement rows catch up** — statement rows still uncategorized or waiting in Needs review for low confidence or a hidden merchant catch up on categories from your past purchases, a batch each hour, including merchants you buy from all the time, and a category you set by hand is never changed.
