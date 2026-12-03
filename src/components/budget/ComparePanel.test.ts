@@ -399,7 +399,9 @@ describe('ComparePanel: health savings account, payment source, emptied boxes', 
   const v = (w: VueWrapper, id: string) => (w.get(`[data-testid=${id}]`).element as HTMLInputElement).value
   const has = (w: VueWrapper, id: string) => w.find(`[data-testid=${id}]`).exists()
   const hsa = asset({ id: 'hsa', label: 'Sample HSA', assetType: 'savings', taxType: 'retirement', balanceCents: 300_000 })
-  const leave = async (w: VueWrapper, id: string, text: string) => { await type(w, id, text); await w.get(`[data-testid=${id}]`).trigger('change') }
+  // VTU's setValue fires input and then change (a box typed into and left); `typing` fires input only (still being typed).
+  const leave = type
+  const typing = async (w: VueWrapper, id: string, text: string) => { const el = w.get(`[data-testid=${id}]`); (el.element as HTMLInputElement).value = text; await el.trigger('input') }
 
   it('an HSA gets a 20% penalty with its own note and label', async () => {
     const w = mountPanel({ assets: [...ASSETS, hsa], assetKey: 'bank:hsa' })
@@ -425,7 +427,7 @@ describe('ComparePanel: health savings account, payment source, emptied boxes', 
     for (const [id, auto] of [['federal', '12'], ['state', '4'], ['penalty', '10'], ['return', '10.02']]) {
       await type(w, `compare-${id}`, '7')
       expect(has(w, `compare-${id}-source`)).toBe(false)
-      await type(w, `compare-${id}`, '')
+      await typing(w, `compare-${id}`, '')
       expect(v(w, `compare-${id}`)).toBe('')
       expect(has(w, `compare-${id}-source`)).toBe(false)
       await w.get(`[data-testid=compare-${id}]`).trigger('change')
@@ -443,7 +445,7 @@ describe('ComparePanel: health savings account, payment source, emptied boxes', 
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     const auto = v(w, 'compare-withdraw')
     expect(auto).not.toBe('')
-    await type(w, 'compare-withdraw', '')
+    await typing(w, 'compare-withdraw', '')
     expect(has(w, 'compare-withdraw-default')).toBe(false)
     expect(has(w, 'compare-s2-wait')).toBe(true)
     await w.get('[data-testid=compare-withdraw]').trigger('change')

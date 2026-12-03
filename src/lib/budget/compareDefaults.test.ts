@@ -63,7 +63,7 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
     for (const t of ['cash', 'savings', 'property'] as AssetType[]) expect(returnAuto(asset(t, 'taxable'))).toBeNull()
   })
   it('federalBasisCents: a typed amount counts as typed (empty as 0); untouched it solves for the ticked debts or uses the default', () => {
-    const a = asset('retirement', 'retirement')
+    const a = { ...asset('retirement', 'retirement'), balanceCents: 500_000 }
     expect(federalBasisCents(a, HH, NOW, { typedCents: 250_000, debtCents: 0, statePct: 4, penaltyPct: 10 })).toBe(250_000)
     expect(federalBasisCents(a, HH, NOW, { typedCents: null, debtCents: 100_000, statePct: 4, penaltyPct: 10 })).toBe(0)
     expect(federalBasisCents(a, HH, NOW, { debtCents: 0, statePct: 4, penaltyPct: 10 })).toBe(DEFAULT_W_CENTS)
