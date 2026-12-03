@@ -9,22 +9,25 @@
 // order), `assetKey` (the picked asset, "kind:id", or null), `dark`. Emits `update:assetKey` when the panel's own picker changes.
 // Ticking a debt prefills its payment from the summary (the server's pick, named in `minPaymentSource`: recent payments, the bank,
 // the last statement, loan terms); the amount to withdraw, the penalty and the tax rates start filled from the asset and the ticked
-// debts (compareDefaults.ts). Each fill has a note saying where it came from. Every field stays editable, a typed value stays
+// debts (compareDefaults.ts); with a tax profile (typed W-2 boxes, `taxProfiles`) a retirement withdrawal also gets a federal and
+// state estimate and the penalty from the birth year, and an investment or retirement asset gets the long-run market return.
+// `now` is for tests. Each fill has a note saying where it came from. Every field stays editable, a typed value stays
 // until another asset is picked, and an empty payment = "the balance stays the same".
 import { computed, ref, watch } from 'vue'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { PALETTE } from '../../lib/charts'
-import { PAY_LABEL, penaltyAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
+import { federalAuto, federalBasisCents, PAY_LABEL, penaltyAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
+import { householdFor } from '../../lib/budget/taxEstimate'
 import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
 import type { BalanceSeries } from '../../lib/budget/balanceChart'
 import { defaultWithdrawCents, MAX_YEARS, RETURN_MAX, RETURN_MIN, runWhatIf, validateInput, type CompareInput } from '../../lib/budget/whatIf'
-import type { AssetRow, AssetsResponse } from '../../lib/budget/types'
+import type { AssetRow, AssetsResponse, TaxProfile } from '../../lib/budget/types'
 import BalanceChart from './BalanceChart.vue'
 
 type DebtRow = AssetsResponse['debts'][number]
 
-const props = withDefaults(defineProps<{ assets: AssetRow[]; debts: DebtRow[]; assetKey: string | null; dark?: boolean }>(), { dark: false })
+const props = withDefaults(defineProps<{ assets: AssetRow[]; debts: DebtRow[]; assetKey: string | null; dark?: boolean; taxProfiles?: TaxProfile[]; now?: Date }>(), { dark: false, taxProfiles: () => [], now: undefined })
 const emit = defineEmits<{ 'update:assetKey': [key: string | null] }>()
 
 const NOTE = 'A projection from the numbers you typed. Returns and tax rates are guesses, and small changes can flip which line ends higher. This is not financial advice. A fee-only fiduciary planner or CPA can check it with you.'
@@ -52,22 +55,28 @@ const payPrefill = ref<Record<string, string>>({})
 
 const isRetirement = (a: AssetRow | null) => a !== null && a.taxType === 'retirement'
 
-// One auto/touched mechanism for the five filled fields: a field is "touched" once typed into, and then stays as typed (empty
+// One auto/touched mechanism for the six filled fields: a field is "touched" once typed into, and then stays as typed (empty
 // included) until another asset is picked. Untouched, it holds its auto value and the note under it says where that came from.
 const federalTouched = ref(false)
 const stateTouched = ref(false)
 const penaltyTouched = ref(false)
 const taxLaterTouched = ref(false)
+const returnTouched = ref(false)
 const withdrawTouched = ref(false)
-const taxNowDefault = computed(() => (asset.value ? taxNowAuto(asset.value) : null))
-const stateDefault = taxNowDefault
-const penaltyDefault = computed(() => (asset.value ? penaltyAuto(asset.value) : null))
+const nowDate = computed(() => props.now ?? new Date())
+const household = computed(() => (asset.value ? householdFor(asset.value.personId, props.taxProfiles) : null))
+const stateDefault = computed(() => (asset.value ? stateAuto(asset.value, household.value) : null))
+const penaltyDefault = computed(() => (asset.value ? penaltyAuto(asset.value, household.value, nowDate.value) : null))
 const taxLaterDefault = computed(() => (asset.value ? taxLaterAuto(asset.value) : null))
+const returnDefault = computed(() => (asset.value ? returnAuto(asset.value) : null))
 const noteIf = (touched: boolean, text: string, auto: { text: string; label: string } | null) => (!touched && auto !== null && text === auto.text ? auto.label : null)
-const federalNote = computed(() => noteIf(federalTouched.value, federalText.value, taxNowDefault.value))
+const federalNote = computed(() => noteIf(federalTouched.value, federalText.value, federalDefault.value))
 const stateNote = computed(() => noteIf(stateTouched.value, stateText.value, stateDefault.value))
 const penaltyNote = computed(() => noteIf(penaltyTouched.value, penaltyText.value, penaltyDefault.value))
 const taxLaterNote = computed(() => noteIf(taxLaterTouched.value, taxLaterText.value, taxLaterDefault.value))
+const returnNote = computed(() => noteIf(returnTouched.value, returnText.value, returnDefault.value))
+/** A retirement asset with no tax profile: the federal and state rates stay blank, and this says how to fill them. */
+const showProfileHint = computed(() => isRetirement(asset.value) && household.value === null)
 
 // A reload can drop a debt: untick what is gone or no longer has a rate.
 watch(() => props.debts, (rows) => { ticked.value = ticked.value.filter((id) => rows.some((d) => d.accountId === id && canTick(d))) })
@@ -110,6 +119,16 @@ const payment = (d: DebtRow): number | null | undefined => {
 const paymentBad = (d: DebtRow) => payment(d) === undefined
 
 const debtTotal = computed(() => tickedDebts.value.reduce((a, d) => a + (d.balanceCents ?? 0), 0))
+// The federal estimate follows the withdrawal it is worked out at: the typed amount; else what covers the ticked debts (a solve);
+// else a small default. One computed chain (the federal rate does not read the amount box), no watch loop.
+const federalDefault = computed(() => {
+  const a = asset.value
+  if (!a) return null
+  const w = federalBasisCents(a, household.value, nowDate.value, {
+    typedCents: withdrawTouched.value ? withdrawTyped.value : undefined, debtCents: debtTotal.value, statePct: state.value, penaltyPct: penalty.value,
+  })
+  return federalAuto(a, household.value, w, nowDate.value)
+})
 const defaultWithdraw = computed(() => {
   const a = asset.value
   if (!a || !tickedDebts.value.length || federal.value === null || state.value === null || penalty.value === null) return null
@@ -124,19 +143,22 @@ const withdrawBoxText = (cents: number | null) => (cents === null ? '' : formatC
 
 // A different asset starts fresh: every field untouched and filled from the asset (a typed value does not carry over).
 watch(() => (asset.value ? keyOf(asset.value) : null), () => {
-  federalTouched.value = stateTouched.value = penaltyTouched.value = taxLaterTouched.value = withdrawTouched.value = false
-  federalText.value = taxNowDefault.value?.text ?? ''
+  federalTouched.value = stateTouched.value = penaltyTouched.value = taxLaterTouched.value = returnTouched.value = withdrawTouched.value = false
+  // State and penalty first: the federal estimate reads them.
   stateText.value = stateDefault.value?.text ?? ''
   penaltyText.value = penaltyDefault.value?.text ?? '0'
   taxLaterText.value = taxLaterDefault.value?.text ?? ''
+  returnText.value = returnDefault.value?.text ?? ''
+  federalText.value = federalDefault.value?.text ?? ''
   withdrawText.value = withdrawBoxText(defaultWithdraw.value)
 }, { immediate: true })
-// An untouched field follows its auto value (the asset's type or tax type can change on a reload).
-watch([taxNowDefault, stateDefault, penaltyDefault, taxLaterDefault], () => {
-  if (!federalTouched.value) federalText.value = taxNowDefault.value?.text ?? ''
+// An untouched field follows its auto value (the asset's type or tax type can change on a reload, a profile can be saved, ticks move the withdrawal).
+watch([federalDefault, stateDefault, penaltyDefault, taxLaterDefault, returnDefault], () => {
   if (!stateTouched.value) stateText.value = stateDefault.value?.text ?? ''
   if (!penaltyTouched.value) penaltyText.value = penaltyDefault.value?.text ?? '0'
   if (!taxLaterTouched.value) taxLaterText.value = taxLaterDefault.value?.text ?? ''
+  if (!returnTouched.value) returnText.value = returnDefault.value?.text ?? ''
+  if (!federalTouched.value) federalText.value = federalDefault.value?.text ?? ''
 })
 // The auto amount is a real value in the box: it follows ticks, unticks, the asset and the rates until the box is typed into.
 watch(() => defaultWithdraw.value, (v) => { if (!withdrawTouched.value) withdrawText.value = withdrawBoxText(v) })
@@ -274,7 +296,8 @@ defineExpose({ root })
         </label>
         <label class="cp-field">
           <span>Expected yearly return %</span>
-          <input v-model="returnText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-return" />
+          <input v-model="returnText" type="text" inputmode="decimal" autocomplete="off" data-testid="compare-return" @input="returnTouched = true" />
+          <span v-if="returnNote" class="cp-note" data-testid="compare-return-source">{{ returnNote }}</span>
         </label>
         <label class="cp-field">
           <span>Tax rate later %</span>
@@ -286,7 +309,8 @@ defineExpose({ root })
           <input v-model="yearsText" type="text" inputmode="numeric" autocomplete="off" data-testid="compare-years" />
         </label>
       </div>
-      <p v-if="isRetirement(asset)" class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist, and a plan may hold back 20%. Federal and state rates are yours to type.</p>
+      <p v-if="isRetirement(asset)" class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist (for example age 55 separation), and a plan may hold back 20%.</p>
+      <p v-if="showProfileHint" class="cp-note" data-testid="compare-taxprofile-hint">{{ TAX_PROFILE_HINT }}</p>
 
       <p v-if="inputError" class="cp-error" role="alert" data-testid="compare-error">{{ inputError }}</p>
 

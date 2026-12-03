@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AssetRow, AssetsResponse } from '../../lib/budget/types'
+import type { AssetRow, AssetsResponse, TaxProfile } from '../../lib/budget/types'
 import ComparePanel from './ComparePanel.vue'
 
 type DebtRow = AssetsResponse['debts'][number]
@@ -24,9 +24,9 @@ const DEBTS = [
   debt({ accountId: 'd2', label: 'Car loan', kind: 'loan', balanceCents: 200_000, aprBp: null }),
 ]
 const mounted: VueWrapper[] = []
-function mountPanel(o: { assetKey?: string | null; debts?: DebtRow[] } = {}) {
+function mountPanel(o: { assetKey?: string | null; debts?: DebtRow[]; assets?: AssetRow[]; taxProfiles?: TaxProfile[]; now?: Date } = {}) {
   const w = mount(ComparePanel, {
-    props: { assets: ASSETS, debts: o.debts ?? DEBTS, assetKey: o.assetKey === undefined ? 'bank:brk' : o.assetKey, dark: false },
+    props: { assets: o.assets ?? ASSETS, debts: o.debts ?? DEBTS, assetKey: o.assetKey === undefined ? 'bank:brk' : o.assetKey, dark: false, taxProfiles: o.taxProfiles ?? [], now: o.now ?? new Date(2026, 11, 2) },
     attachTo: document.body, global: { stubs: { BalanceChart: true } },
   })
   mounted.push(w)
@@ -63,10 +63,11 @@ describe('ComparePanel', () => {
     const w = mountPanel()
     expect((w.get('[data-testid=compare-tick-d1]').element as HTMLInputElement).checked).toBe(false)
     expect((w.get('[data-testid=compare-penalty]').element as HTMLInputElement).value).toBe('0')
-    for (const id of ['compare-federal', 'compare-state', 'compare-return']) expect((w.get(`[data-testid=${id}]`).element as HTMLInputElement).value).toBe('')
+    for (const id of ['compare-federal', 'compare-state']) expect((w.get(`[data-testid=${id}]`).element as HTMLInputElement).value).toBe('')
     expect(w.get('[data-testid=compare-tick-hint]').text()).toContain('Tick a debt')
     expect(w.get('[data-testid=compare-s2-wait]').text()).toBe('Type your amount to withdraw and federal rate and state rate to see this')
-    expect(w.get('[data-testid=compare-s3-wait]').text()).toBe('Type your amount to withdraw and expected return to see this')
+    expect((w.get('[data-testid=compare-return]').element as HTMLInputElement).value).toBe('10.02') // the long-run market figure on an investment account
+    expect(w.get('[data-testid=compare-s3-wait]').text()).toBe('Type your amount to withdraw to see this')
   })
 
   it('tax later starts at 0 for a taxable asset and empty for a retirement asset', async () => {
@@ -272,5 +273,123 @@ describe('ComparePanel', () => {
     expect(window.location.href).toBe(url)
     expect(window.location.hash).toBe('')
     expect(localStorage.length + sessionStorage.length).toBe(0)
+  })
+})
+
+// Made-up W-2 figures only. p1 owns the IRA; single, Box 1 $60,000, state Box 16 $60,000 and Box 17 $2,400 (4%), born 1970.
+const PROFILE: TaxProfile = { personId: 'p1', w2Year: 2025, filingStatus: 'single', wagesCents: 6_000_000, stateWagesCents: 6_000_000, stateTaxCents: 240_000, spouseId: null, birthYear: 1970, updatedAt: 'x' }
+describe('ComparePanel: tax estimate and long-run return', () => {
+  const GUARD = /should|recommend|pay off|paid off|consider|better|makes sense|worth it|winner/i
+  const v = (w: VueWrapper, id: string) => (w.get(`[data-testid=${id}]`).element as HTMLInputElement).value
+  const note = (w: VueWrapper, id: string) => w.find(`[data-testid=${id}]`).text()
+
+  it('a retirement account with a single profile fills federal, state and penalty, each with its estimate label', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
+    // No debt ticked: the federal estimate is worked out at $100 (all inside the 12% band above the standard deduction).
+    expect(v(w, 'compare-federal')).toBe('12')
+    expect(v(w, 'compare-state')).toBe('4')
+    expect(v(w, 'compare-penalty')).toBe('10')
+    expect(note(w, 'compare-federal-source')).toBe('federal estimate from your 2025 W-2 and 2026 brackets, single, standard deduction, withdrawal counted as income; an estimate, not tax advice')
+    expect(note(w, 'compare-state-source')).toBe('state estimate from W-2 withholding (Box 17 / Box 16), 2025; an average rate, not your bracket; an estimate, not tax advice')
+    expect(note(w, 'compare-penalty-source')).toBe('10% early-withdrawal penalty: under 59½, from your birth year; an estimate, not tax advice')
+    expect(note(w, 'compare-return-source')).toBe('long-run US stock average 1928-2025 (Damodaran, NYU Stern), compounded; not your account and not a forecast')
+    expect(w.find('[data-testid=compare-taxprofile-hint]').exists()).toBe(false)
+    expect(note(w, 'compare-penalty-note')).toBe('Penalty exceptions exist (for example age 55 separation), and a plan may hold back 20%.')
+  })
+
+  it('ticking a debt fills the amount from the federal estimate; the box and the breakdown agree', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await type(w, 'compare-pay-d1', '100')
+    expect(v(w, 'compare-federal')).toBe('12')
+    // $1,000 / (1 - 0.12 - 0.04 - 0.10) = $1,351.35135..., rounded up to the cent.
+    expect(v(w, 'compare-withdraw')).toBe('1,351.36')
+    expect(w.get('[data-testid=compare-s2-text]').text().replace(/\s+/g, ' ')).toContain('Withdrawing $1,351.36: about $162.16 federal tax, about $54.05 state tax, about $135.14 penalty; about $1,000.01 in hand.')
+    expect(w.text()).not.toMatch(GUARD)
+  })
+
+  it('a joint return with no spouse row says only one W-2 is counted', async () => {
+    const mfj: TaxProfile = { ...PROFILE, filingStatus: 'mfj', spouseId: 'p2' }
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [mfj] })
+    expect(note(w, 'compare-federal-source')).toBe('federal estimate from your 2025 W-2 and 2026 brackets, married filing jointly, standard deduction, withdrawal counted as income; an estimate, not tax advice; only one W-2 counted')
+    const both = mountPanel({ assetKey: 'bank:ira', taxProfiles: [mfj, { ...PROFILE, personId: 'p2', filingStatus: 'mfj', spouseId: 'p1', wagesCents: 4_000_000 }] })
+    expect(note(both, 'compare-federal-source')).not.toContain('only one W-2')
+  })
+
+  it('names the table year used when the current year has none loaded', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE], now: new Date(2028, 5, 1) })
+    expect(note(w, 'compare-federal-source')).toBe('federal estimate from your 2025 W-2 and 2027 brackets, single, standard deduction, withdrawal counted as income; an estimate, not tax advice; 2028 brackets not loaded, 2027 used')
+  })
+
+  it('a typed federal rate stays until a new asset is picked, then the estimate returns', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
+    await type(w, 'compare-federal', '15')
+    expect(w.find('[data-testid=compare-federal-source]').exists()).toBe(false)
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    expect(v(w, 'compare-federal')).toBe('15')
+    await w.setProps({ assetKey: 'bank:brk' })
+    await w.setProps({ assetKey: 'bank:ira' })
+    expect(v(w, 'compare-federal')).toBe('12')
+    expect(w.find('[data-testid=compare-federal-source]').exists()).toBe(true)
+  })
+
+  it('a typed amount sets the withdrawal the federal estimate is worked out at', async () => {
+    // $60,000 of wages: $43,900 taxable after the standard deduction; the first $6,500 of the withdrawal stays in the 12% band, the rest reaches the 22% band.
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [{ ...PROFILE, wagesCents: 6_000_000 }], assets: [...ASSETS.slice(0, 1), { ...ASSETS[1], balanceCents: 5_000_000 }, ASSETS[2]] })
+    await type(w, 'compare-withdraw', '30,000')
+    // tax on 73,900 minus tax on 43,900 = 12% of 6,500 + 22% of 23,500 = 780 + 5,170 = $5,950 of $30,000 = 19.83%
+    expect(v(w, 'compare-federal')).toBe('19.83')
+  })
+
+  it('a retirement account with no profile leaves federal and state blank and says where to add one', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira' })
+    expect(v(w, 'compare-federal')).toBe('')
+    expect(v(w, 'compare-state')).toBe('')
+    expect(v(w, 'compare-penalty')).toBe('10')
+    expect(note(w, 'compare-taxprofile-hint')).toBe('Add W-2 boxes under Tax estimate details to fill these in.')
+    expect(w.find('[data-testid=compare-federal-source]').exists()).toBe(false)
+    // A taxable investment account keeps its blank federal rate, with no profile hint.
+    await w.setProps({ assetKey: 'bank:brk' })
+    expect(w.find('[data-testid=compare-taxprofile-hint]').exists()).toBe(false)
+  })
+
+  it('a profile with no state boxes leaves the state rate blank', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [{ ...PROFILE, stateWagesCents: null, stateTaxCents: null }] })
+    expect(v(w, 'compare-federal')).toBe('12')
+    expect(v(w, 'compare-state')).toBe('')
+  })
+
+  it('without a birth year the penalty stays at 10 for a retirement account, with the earlier label', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [{ ...PROFILE, birthYear: null }] })
+    expect(v(w, 'compare-penalty')).toBe('10')
+    expect(note(w, 'compare-penalty-source')).toBe('retirement account: 10% early-withdrawal penalty')
+  })
+
+  it('past the 59½ year the penalty is 0', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [{ ...PROFILE, birthYear: 1960 }] })
+    expect(v(w, 'compare-penalty')).toBe('0')
+    expect(note(w, 'compare-penalty-source')).toBe('0% early-withdrawal penalty: over 59½, from your birth year; an estimate, not tax advice')
+  })
+
+  it('the expected return is the long-run figure on an investment or retirement asset and blank on savings', async () => {
+    const sav = asset({ id: 'sav', label: 'Sample Savings', assetType: 'savings', taxType: 'taxable', balanceCents: 400_000 })
+    const w = mountPanel({ assets: [...ASSETS, sav], assetKey: 'bank:brk' })
+    expect(v(w, 'compare-return')).toBe('10.02')
+    expect(note(w, 'compare-return-source')).toContain('long-run US stock average 1928-2025')
+    await type(w, 'compare-return', '7')
+    expect(w.find('[data-testid=compare-return-source]').exists()).toBe(false)
+    await w.setProps({ assetKey: 'bank:sav' })
+    expect(v(w, 'compare-return')).toBe('')
+    expect(w.find('[data-testid=compare-return-source]').exists()).toBe(false)
+    await w.setProps({ assetKey: 'bank:ira' })
+    expect(v(w, 'compare-return')).toBe('10.02')
+  })
+
+  it('every label in the tax-filled panel stays clear of the advice words, and each tax label says it is not tax advice', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await type(w, 'compare-pay-d1', '100')
+    expect(w.text()).not.toMatch(GUARD)
+    for (const id of ['compare-federal-source', 'compare-state-source', 'compare-penalty-source']) expect(note(w, id)).toContain('not tax advice')
   })
 })

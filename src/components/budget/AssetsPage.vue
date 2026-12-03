@@ -8,19 +8,20 @@
 // Props: `person` (a person id, or null for everyone), `people` (id -> name for the Person column), `dark`.
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchAssets } from '../../lib/budget/clientRead'
-import { BudgetApiError, fetchArchivedAssets, mergeDebt, setDebtType } from '../../lib/budget/clientEdit'
+import { BudgetApiError, fetchArchivedAssets, fetchTaxProfiles, mergeDebt, setDebtType } from '../../lib/budget/clientEdit'
 import { paletteSlot } from '../../lib/budget/colors'
 import { DEBT_TYPES, DEBT_TYPE_LABEL, type DebtType } from '../../lib/budget/debtType'
 import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
 import { formatApr, interestAriaLabel, interestBarConfig } from '../../lib/budget/pieModel'
 import { searchWithSection } from '../../lib/budget/sectionLink'
 import { formatAmount, formatDate } from '../../lib/budget/tableModel'
-import type { AssetRow, AssetsResponse, AssetType, Person } from '../../lib/budget/types'
+import type { AssetRow, AssetsResponse, AssetType, Person, TaxProfile } from '../../lib/budget/types'
 import BaseChart from '../charts/BaseChart.vue'
 import DrillPie, { type PieSlice } from '../charts/DrillPie.vue'
 import AssetEditor from './AssetEditor.vue'
 import AssetTrendCard from './AssetTrendCard.vue'
 import ComparePanel from './ComparePanel.vue'
+import TaxProfileEditor from './TaxProfileEditor.vue'
 import Crumbs from '../nav/Crumbs.vue'
 import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
@@ -87,6 +88,23 @@ function onArchiveChange(r: { asset: AssetRow; archived: boolean }) {
   archivedLocal.value = r.archived ? [...rest, r.asset] : rest
   if (!archivedLocal.value.length) showArchived.value = false
 }
+// ── Tax profile (the what-if's federal and state estimate; typed-in W-2 boxes) ────────────────────────────────
+// Loaded with the summary, in the people order (the first profile is the shared-asset default). A failed read leaves the what-if
+// with blank tax rates, as before.
+const taxProfiles = ref<TaxProfile[]>([])
+const taxOpen = ref(false)
+const taxReturn = ref<HTMLElement | null>(null)
+async function loadTaxProfiles() {
+  try {
+    const r = await fetchTaxProfiles('all')
+    const rank = (id: string) => { const i = props.people.findIndex((p) => p.id === id); return i < 0 ? props.people.length : i }
+    taxProfiles.value = [...(r.profiles ?? [])].sort((a, b) => rank(a.personId) - rank(b.personId) || a.personId.localeCompare(b.personId))
+  } catch { taxProfiles.value = [] }
+}
+function openTax(ev: Event) {
+  taxReturn.value = (ev.currentTarget as HTMLElement | null) ?? null
+  taxOpen.value = true
+}
 const banksHref = () => `${globalThis.location?.pathname ?? '/'}${searchWithSection(globalThis.location?.search ?? '', true, 'banks')}`
 
 // Below 1024 px every row collapses to two lines (no sideways scroll); from 1024 px the full columns stay.
@@ -119,6 +137,7 @@ async function load() {
   }
 }
 watch(() => props.person, load, { immediate: true })
+void loadTaxProfiles() // once: profiles are not per person (the what-if picks the asset person's household)
 
 const group = ref<Group>('type')
 /** The slice opened (a type or a tax group); null at the top. */
@@ -346,6 +365,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       <section class="ap-card ap-holdings" aria-label="Holdings" data-testid="holdings">
         <div v-if="canEdit || archivedLocal.length" class="ap-tools" data-testid="asset-tools">
           <button v-if="canEdit" type="button" class="btn" data-testid="asset-add" @click="openEditor(null, false, $event)">Add asset</button>
+          <button v-if="canEdit" type="button" class="btn" data-testid="tax-profile-open" @click="openTax($event)">Tax estimate details</button>
           <button v-if="archivedLocal.length" type="button" class="btn" :aria-expanded="showArchived" data-testid="archived-toggle" @click="toggleArchived">
             {{ showArchived ? 'Hide' : 'Show' }} archived ({{ archivedLocal.length }})
           </button>
@@ -481,7 +501,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       </section>
 
       <div ref="compareEl" class="ap-compare" data-testid="compare-slot">
-        <slot name="compare"><ComparePanel v-model:asset-key="compareKey" :assets="data.assets" :debts="ownDebts" :dark="dark" /></slot>
+        <slot name="compare"><ComparePanel v-model:asset-key="compareKey" :assets="data.assets" :debts="ownDebts" :tax-profiles="taxProfiles" :dark="dark" /></slot>
       </div>
 
       <AssetTrendCard :person="person ?? 'all'" :dark="dark" />
@@ -514,6 +534,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       @saved="load"
       @archive-change="onArchiveChange"
     />
+    <TaxProfileEditor :open="taxOpen" :people="people" :profiles="taxProfiles" :return-to="taxReturn" @close="taxOpen = false" @saved="loadTaxProfiles" />
   </section>
 </template>
 
