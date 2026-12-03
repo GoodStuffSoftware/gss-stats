@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.95.0] — 2026-12-02
+
 ### Added
 - **Assets page with net worth** — a new Budget page shows net worth, with assets split by type or by tax treatment, from linked accounts and typed-in values.
 - **Holdings table with debt interest costs** — one table lists assets, then debts with estimated interest per month and per year, then net worth, with a chart of yearly interest by type.
