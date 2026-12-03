@@ -321,3 +321,16 @@ describe('SmartDateRange: month stepping', () => {
   })
 })
 
+
+describe('SmartDateRange: month buttons and uncommitted text', () => {
+  it('hide while typed text is not applied, and stay hidden after a multi-month span is applied', async () => {
+    const w = mountField({ from: '2026-10-01', to: '2026-10-31' })
+    expect(w.find('[data-testid="sd-prev"]').exists()).toBe(true)
+    await type(w, 'June and July')
+    expect(w.find('[data-testid="sd-prev"]').exists()).toBe(false)
+    await input(w).trigger('keydown', { key: 'Enter' })
+    await w.setProps({ from: '2026-06-01', to: '2026-07-31' }) // the parent applies the change
+    expect(w.find('[data-testid="sd-prev"]').exists()).toBe(false)
+    expect(w.find('[data-testid="sd-next"]').exists()).toBe(false)
+  })
+})

@@ -58,6 +58,7 @@ const text = computed(() => draft.value ?? current.value)
 // Month stepping: while the dates are exactly one calendar month (the current month counts, so far), previous / next month
 // buttons move them by one month. Next stops at the current month; either is off where min / max / maxDays would refuse it.
 const steps = computed(() => {
+  if (draft.value !== null && draft.value !== current.value) return null // typed text not applied yet: no controls for a range not shown
   const ym = props.from && props.to ? wholeMonth(props.from, props.to, todayStr.value) : null
   if (!ym) return null
   const usable = (delta: number) => {
