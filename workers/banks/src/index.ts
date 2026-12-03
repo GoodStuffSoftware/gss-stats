@@ -141,15 +141,14 @@ export async function handleScheduled(env: Env, deps: Partial<BankDeps> = {}, ct
   // production only, never run just because rows were inserted or filled. Each part has its own try/catch: a throw from one never leaves scheduled.
   const passAt = d.now()
   if (inserted > 0 || backfilled > 0 || statementsDue(passAt)) {
-    let written = 0
     try {
-      written = await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget)
+      await recategorize(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget)
     } catch {
       log('scheduled_failed', {}, 'recategorize')
     }
     if (statementsDue(passAt)) {
       try {
-        await recategorizeStatements(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget, RECAT_MAX_WRITES - written)
+        await recategorizeStatements(env.BUDGET_DB, env.PLAID_ENV ?? '', passAt, budget, RECAT_MAX_WRITES - (budget.written ?? 0))
       } catch {
         log('scheduled_failed', {}, 'recategorize_statements')
       }

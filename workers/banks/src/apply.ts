@@ -531,6 +531,8 @@ export interface QueryBudget {
   used: number
   /** Rows the tick's syncs inserted (set by syncItem): the gate for the re-categorize pass and the receipts re-match. */
   inserted?: number
+  /** Rows the re-categorize pass has written so far in this invocation (both parts add to it, per batch, so a part that throws after a batch still counts): what the statement part's write cap is measured against. */
+  written?: number
 }
 
 /**

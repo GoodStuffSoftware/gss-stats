@@ -442,6 +442,32 @@ describe('compare-and-set: a person who edits between the read and the write win
   })
 })
 
+describe('the write counter on the budget', () => {
+  it('counts what each batch wrote as it goes, so a pass that fails after a batch has still counted it', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const n = RECAT_BATCH + 20
+    run('BEGIN')
+    for (let i = 0; i < n; i++) bankRow(ZEBRA)
+    run('COMMIT')
+    let calls = 0
+    const failing = {
+      prepare: (sql: string) => db.d1.prepare(sql),
+      batch: async (stmts: any[]) => { if (++calls === 2) throw new Error('second batch failed'); return db.d1.batch(stmts) },
+    } as unknown as D1Database
+    const budget: { used: number; written?: number } = { used: 0 }
+    await expect(recategorize(failing, ENV, NOW, budget)).rejects.toThrow('second batch failed')
+    expect(budget.written).toBe(RECAT_BATCH)
+  })
+
+  it('a clean pass adds exactly the rows it returns', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    for (let i = 0; i < 3; i++) bankRow(ZEBRA)
+    const budget: { used: number; written?: number } = { used: 0 }
+    expect(await recategorize(db.d1, ENV, NOW, budget)).toBe(3)
+    expect(budget.written).toBe(3)
+  })
+})
+
 // ---- statement rows: the capped hourly pass (recategorizeStatements) -----------------------------------------------------------------
 // A statement row has statement_end set (what the statement import writes; the sync never does): no bank_txns row, or a 'matched' one.
 // The pass handles one window of them a run, from a cursor in recat_state, in the production Worker only; same order and same guards as for
@@ -638,7 +664,7 @@ describe('statement rows', () => {
     stmtRow(ZEBRA); stmtRow(QUOKKA)
     await recS()
     const line = lines.find((l) => l.includes('"recategorize_statements"'))!
-    expect(JSON.parse(line)).toMatchObject({ event: 'recategorize_statements', window: 2, taken: 2, stopped: 0, key_lookups: 2, name_lookups: 2, planned: 1, written: 1, wrapped: 1 })
+    expect(JSON.parse(line)).toMatchObject({ event: 'recategorize_statements', window: 2, taken: 2, stopped: 0, key_lookups: 2, name_lookups: 2, planned: 1, written: 1, wrapped: 0 })
     expect(Number.isInteger(JSON.parse(line).rows_read)).toBe(true)
     expect(JSON.parse(line).rows_read).toBeGreaterThan(3)
     expect(line).not.toMatch(/ZEBRA|QUOKKA/i)
@@ -684,7 +710,7 @@ describe('statement rows', () => {
     expect(await recS()).toBe(5) // the five older rows; the short window wraps the cursor
     expect(cursorRow()).toEqual({ posted_date: null, rid: null })
     expect(await recS()).toBe(0)
-    expect(stmtLogs().map((l) => l.wrapped)).toEqual([0, 1, 0])
+    expect(stmtLogs().map((l) => l.wrapped)).toEqual([0, 1, 0]) // the walk wrapped once, on the second run; the empty third run starts from the top
   })
 
   it('skips the whole part (no read at all) when the synced pass left fewer writes than a window, or the invocation is short of queries', async () => {

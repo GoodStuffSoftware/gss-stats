@@ -217,7 +217,7 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
   for (let i = 0; i < stmts.length; i += RECAT_BATCH) {
     const res = await db.batch(stmts.slice(i, i + RECAT_BATCH))
     budget.used += 1
-    for (const x of res) { written += x.meta?.changes ?? 0; rowsRead += readsOf(x) }
+    for (const x of res) { const c = x.meta?.changes ?? 0; written += c; budget.written = (budget.written ?? 0) + c; rowsRead += readsOf(x) }
   }
   // Counts only. rows_read: the D1 rows this pass read (meta.rows_read summed over its queries).
   log('recategorize', { candidates: cand.length, planned: stmts.length, written, rows_read: rowsRead })
@@ -228,7 +228,7 @@ const skip = (code: string, counts: Record<string, number> = {}): number => { lo
 
 /**
  * The statement part: one window of statement rows from the cursor (see the header). `writesLeft` = what the synced pass left of
- * RECAT_MAX_WRITES. Production Worker only. Never throws for a missing recat_state table (migration 0010 not applied yet): it skips and logs.
+ * RECAT_MAX_WRITES (the caller reads budget.written, which the synced pass adds to per batch, so a throw after a batch still counts). Production Worker only. Never throws for a missing recat_state table (migration 0010 not applied yet): it skips and logs.
  * Returns the number of rows written.
  */
 export async function recategorizeStatements(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }, writesLeft = RECAT_MAX_WRITES): Promise<number> {
@@ -305,13 +305,14 @@ export async function recategorizeStatements(db: D1Database, environment: string
   }
   // 7. the cursor moves BEFORE the writes (a row that cannot be written cannot hold the walk): to the last row taken, or back to the newest when the window was short
   const last = taken[taken.length - 1]
-  const wrapped = !stopped && win.length < STMT_WINDOW
-  await saveCursor(wrapped || !last ? null : [str(last.posted_date), Number(last.rid)])
+  const atEnd = !stopped && win.length < STMT_WINDOW
+  const wrapped = cursor !== null && atEnd // the log says wrapped only for a walk that came back round (a short window from the start is the whole table, not a wrap)
+  await saveCursor(atEnd || !last ? null : [str(last.posted_date), Number(last.rid)])
   let written = 0
   if (stmts.length > 0) {
     const res = await db.batch(stmts)
     budget.used += 1
-    for (const x of res) { written += x.meta?.changes ?? 0; rowsRead += readsOf(x) }
+    for (const x of res) { const c = x.meta?.changes ?? 0; written += c; budget.written = (budget.written ?? 0) + c; rowsRead += readsOf(x) }
   }
   log('recategorize_statements', { window: win.length, taken: taken.length, stopped: stopped ? 1 : 0, key_lookups: keys.size, name_lookups: names.size, planned: stmts.length, written, wrapped: wrapped ? 1 : 0, rows_read: rowsRead })
   return written

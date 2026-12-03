@@ -200,10 +200,22 @@ describe('the re-categorize pass: when the statement part rides along', () => {
   })
 
   it('the statement part is given what the synced part left of the write cap, and the same budget', async () => {
-    mocked(recategorize).mockResolvedValue(120)
+    mocked(recategorize).mockImplementation(async (_d, _e, _n, budget) => { if (budget) budget.written = 120; return 120 })
     await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(5) })
     expect(stmtPasses()[0]![4]).toBe(RECAT_MAX_WRITES - 120)
     expect(stmtPasses()[0]![3]).toBe(passes()[0]![3]) // one QueryBudget for the tick
+  })
+
+  it('a synced part that throws after writing a batch still counts: the statement part gets the cap minus what was written, not the whole cap', async () => {
+    mocked(recategorize).mockImplementation(async (_d, _e, _n, budget) => { if (budget) budget.written = 100; throw new Error('second batch failed') })
+    await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(5) })
+    expect(stmtPasses()).toHaveLength(1)
+    expect(stmtPasses()[0]![4]).toBe(RECAT_MAX_WRITES - 100)
+  })
+
+  it('a synced part that wrote nothing leaves the statement part the whole cap', async () => {
+    await handleScheduled(live({ PLAID_ENV: 'production' }), { now: at(5) })
+    expect(stmtPasses()[0]![4]).toBe(RECAT_MAX_WRITES)
   })
 
   it('either part failing is logged without data and does not stop the other', async () => {
@@ -231,7 +243,7 @@ describe('a pass with 2,500 statement candidates (production, minute 5)', () => 
   let fdb: FakeBudgetDb
   const run = (sql: string, ...v: unknown[]) => void (fdb.sqlite.prepare(sql) as any).run(...v)
   const N = 2500
-  const PER = 25 // stuck rows per merchant: with its 2 evidence rows, under STMT_MERCHANT_ROWS_MAX
+  const PER = 25 // stuck rows per merchant, each with 2 evidence rows
   const merchant = (m: number) => `${String.fromCharCode(65 + Math.floor(m / 26))}${String.fromCharCode(65 + (m % 26))}Q HOWLER STORE` // a distinct merchant key per m
 
   beforeEach(async () => {
