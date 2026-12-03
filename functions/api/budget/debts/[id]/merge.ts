@@ -4,19 +4,21 @@
 // statements; keepId is the statement side of the same real account (src/lib/budget/debtType.ts findDebtDuplicates is the rule, re-checked here
 // from the live rows, so a stale page cannot merge two different accounts). Owner of the copy's bank Item only. 503 where the BANKS binding is
 // missing (the dev preview shares the production D1 and must never rewrite bank mappings).
-// Check order: 404 (either id is not an active debt), 400 not_duplicate, 403 not_owner, 409 item_not_active, 400 kind_mismatch (the bank
+// Check order: 503 (no BANKS binding), 400 (body or keepId), 404 (malformed copy id, or either id is not an active debt), 400 not_duplicate, 403 not_owner, 409 item_not_active, 400 kind_mismatch (the bank
 // account's type must fit keepId's kind, as the Banks route requires). D1 only, ONE batch; every statement after the first is guarded by
 // "the feed now maps to keepId, set by this batch", so a feed that changed between the reads and the batch leaves everything as it was (409 changed):
 //   a. the feed is mapped to keepId (the Banks route's own update, guarded to the copy's own `on` feed): sync_from = the day after keepId's
-//      newest row, read BEFORE the rows below move, so every row that moves is on or after sync_from and the sync keeps owning it;
-//   b. the copy's transactions dated after keepId's newest row move to keepId (the payments and purchases of the gap; their bank_txns
-//      mappings point at the same rows, so the resync modifies them in place on keepId and a pending row posts in place there). Only the
-//      account changes: a person's category, kind, note or edit stays. Rows on or before that date stay on the copy (the statements cover them);
+//      newest row, read BEFORE the rows below move, so every posted row that moves is on or after sync_from and the sync keeps owning it;
+//   b. the copy's transactions dated after keepId's newest row, and every pending one, move to keepId (the payments and purchases of the gap;
+//      their bank_txns mappings point at the same rows, so the resync modifies them in place on keepId and a pending row posts in place there).
+//      Only the account changes: a person's category, kind, note or edit stays. Posted rows on or before that date stay on the copy (the
+//      statements cover them);
+//   b2. a moved posted row within 3 days of a same-amount statement row of keepId is flagged possible_duplicate (the Worker's boundary rule);
 //   c. payments linked to the copy as the debt (debt_account_id) are linked to keepId;
 //   d. the copy's balances (the bank's and any typed) are copied to keepId, so the newest balance shows at once (keepId's own day wins);
 //   e. the copy is archived (every read, total and chart ignores archived accounts);
 //   f. the Item's cursor is reset and a sync requested, as the Banks route does when it turns a feed on.
-// Nothing is deleted. A retry after success is 404 (the copy is archived).
+// Rules scoped to the copy (rules.account_id) stop applying: new bank rows land on keepId, where only global rules match. Nothing is deleted. A retry after success is 404 (the copy is archived).
 // REVERSAL: set accounts.archived = 0 on the copy; turn the feed off, then PATCH /api/budget/banks/accounts/:id with accountId = the copy;
 // move the rows back: UPDATE transactions SET account_id = <copy> WHERE id IN (SELECT txn_id FROM bank_txns WHERE bank_account_id = <the bank
 // account> AND role = 'inserted') AND account_id = <keep> (rows the bank inserted on keep after the merge move too: reassign by date if that matters),
@@ -37,9 +39,20 @@ export const MERGE_MAP_SQL = `UPDATE bank_accounts SET account_id = ?1, sync = '
            sync_from = (SELECT date(MAX(posted_date), '+1 day') FROM transactions WHERE account_id = ?1) WHERE id = ?3 AND account_id = ?4 AND sync = 'on'`
 // The guard of every later statement: this batch's own mapping is in place (?1 keep, ?2 now, ?3 bank account).
 const MAPPED = `EXISTS (SELECT 1 FROM bank_accounts WHERE id = ?3 AND account_id = ?1 AND sync = 'on' AND updated_at = ?2)`
-// ?1 keep, ?2 now, ?3 bank account, ?4 copy. The scalar subquery is uncorrelated: evaluated once, before any row moves. A keep with no rows takes them all.
+// ?1 keep, ?2 now, ?3 bank account, ?4 copy. The copy's rows dated on or after this batch's own sync_from (the day after the keep's newest row,
+// set by the mapping just above, so it cannot shift while the rows move), plus every pending row whatever its date (a pending row posts in
+// place on the copy's row; left behind, it would vanish from every total). A keep with no rows has no sync_from and takes them all.
 export const MOVE_GAP_SQL = `UPDATE transactions SET account_id = ?1, updated_at = ?2
-  WHERE account_id = ?4 AND posted_date > COALESCE((SELECT MAX(posted_date) FROM transactions WHERE account_id = ?1), '0000-00-00') AND ${MAPPED}`
+  WHERE account_id = ?4 AND (pending = 1 OR posted_date >= COALESCE((SELECT sync_from FROM bank_accounts WHERE id = ?3), '0000-00-00')) AND ${MAPPED}`
+// The Worker never inserts a bank row within 3 days of a same-amount statement row (it matches it, or flags it possible_duplicate when it is
+// ambiguous), but this move bypasses that: a moved posted row within 3 days of a same-amount statement row of the keep is flagged for a person
+// instead of guessed at. Moved rows are exactly `account_id = keep AND updated_at = now`. ?1 keep, ?2 now, ?3 bank account.
+export const FLAG_BOUNDARY_SQL = `UPDATE transactions SET needs_review = 1, review_reason = 'possible_duplicate'
+  WHERE account_id = ?1 AND updated_at = ?2 AND pending = 0
+    AND posted_date <= date((SELECT sync_from FROM bank_accounts WHERE id = ?3), '+2 day')
+    AND EXISTS (SELECT 1 FROM transactions k WHERE k.account_id = ?1 AND k.posted_date < (SELECT sync_from FROM bank_accounts WHERE id = ?3)
+                  AND k.posted_date >= date(transactions.posted_date, '-3 day') AND k.amount_cents = transactions.amount_cents)
+    AND ${MAPPED}`
 export const MOVE_DEBT_LINK_SQL = `UPDATE transactions SET debt_account_id = ?1 WHERE debt_account_id = ?4 AND ${MAPPED}`
 export const COPY_BALANCES_SQL = `INSERT INTO debt_balances (account_id, as_of, balance_cents, apr_bp, entered_at, entered_by)
   SELECT ?1, as_of, balance_cents, apr_bp, entered_at, entered_by FROM debt_balances WHERE account_id = ?4 AND ${MAPPED}
@@ -77,6 +90,7 @@ export const onRequest = defineRoute({
       res = await db.batch([
         db.prepare(MERGE_MAP_SQL).bind(keepId, now, bank.bank_account_id, copyId),
         db.prepare(MOVE_GAP_SQL).bind(...guarded),
+        db.prepare(FLAG_BOUNDARY_SQL).bind(keepId, now, bank.bank_account_id),
         db.prepare(MOVE_DEBT_LINK_SQL).bind(...guarded),
         db.prepare(COPY_BALANCES_SQL).bind(...guarded),
         db.prepare(ARCHIVE_SQL).bind(...guarded),

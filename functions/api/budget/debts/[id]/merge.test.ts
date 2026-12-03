@@ -213,6 +213,69 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect(accountOf(pend)).toBe('heloc-a')
   })
 
+  // ---- the boundary flag and the pending rows (review F1, item 2) ----------------------------------------------------------
+
+  const review = (id: string) => db.get<{ needs_review: number; review_reason: string | null }>('SELECT needs_review, review_reason FROM transactions WHERE id = ?', id)!
+  const totalRows = () => db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions')!.n
+  const CLEAN = { needs_review: 0, review_reason: null }
+
+  it('flags a moved posted row within 3 days of a same-amount statement row of the keep as possible_duplicate; far, other-amount and pending rows are not flagged', async () => {
+    const stmt = insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-20', amount_cents: -5000 }) // the keep's newest day
+    const near = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-22', amount_cents: -5000 })
+    const edge = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-23', amount_cents: -5000 }) // exactly 3 days after the statement row
+    const far = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-25', amount_cents: -5000 }) // 5 days: the Worker would insert it
+    const otherAmount = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-22', amount_cents: -5001 })
+    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-22', amount_cents: -5000 })
+    db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${pend}'`)
+    const total = totalRows()
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect([near, edge, far, otherAmount, pend, gapId].map(accountOf)).toEqual(Array(6).fill('heloc-a')) // all moved: nothing is lost or left behind
+    expect(review(near)).toEqual({ needs_review: 1, review_reason: 'possible_duplicate' })
+    expect(review(edge)).toEqual({ needs_review: 1, review_reason: 'possible_duplicate' })
+    for (const id of [far, otherAmount, pend, gapId, stmt]) expect(review(id)).toEqual(CLEAN)
+    expect(totalRows()).toBe(total) // moved, never copied: no row is counted twice
+  })
+
+  it('no flag for a copy row more than 3 days from every same-amount statement row of the keep', async () => {
+    insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-18', amount_cents: -5000 }) // the keep's newest row stays 11-20 (the beforeEach one)
+    const a = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-22', amount_cents: -5000 }) // 4 days after the 11-18 row
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect(accountOf(a)).toBe('heloc-a')
+    expect(review(a)).toEqual(CLEAN)
+  })
+
+  it('the flag is part of the one batch: when it fails, the rows, the feed and the balances are all unchanged', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-20', amount_cents: -5000 })
+    const near = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-22', amount_cents: -5000 })
+    db.exec(`CREATE TRIGGER abort_flag BEFORE UPDATE OF review_reason ON transactions BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`)
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(500)
+    untouched() // the gap row, the mapping, the balances, the archive and the cursor rolled back
+    expect(feed().sync_from).toBeNull()
+    expect(accountOf(near)).toBe('bk-copy')
+    expect(review(near)).toEqual(CLEAN)
+    db.exec('DROP TRIGGER abort_flag')
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect(review(near)).toEqual({ needs_review: 1, review_reason: 'possible_duplicate' })
+  })
+
+  it('a pending copy row dated on or before the keep\'s newest row moves too (it would vanish otherwise) and posts in place on the keep', async () => {
+    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-18' }) // before the keep's newest row (11-20)
+    db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${pend}'`)
+    const posted = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-18' }) // a posted row of the same date stays: the statement covers it
+    seedBankTxn(db, { plaidTxnId: 'plaid-pend-old', txnId: pend, bankAccountId: BANK })
+    const total = totalRows()
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect(accountOf(pend)).toBe('heloc-a')
+    expect(accountOf(posted)).toBe('bk-copy')
+    expect(review(pend)).toEqual(CLEAN)
+    expect(totalRows()).toBe(total)
+    const plan = await planFor([plaidTxn('plaid-post-old', { pendingTransactionId: 'plaid-pend-old', postedDate: '2026-11-23' })])
+    expect(plan.inserts).toEqual([]) // no second row
+    expect(plan.inPlace).toMatchObject([{ oldPlaidId: 'plaid-pend-old', newPlaidId: 'plaid-post-old', txnId: pend }])
+    expect(accountOf(pend)).toBe('heloc-a')
+  })
+
   // ---- balances (review S2) -----------------------------------------------------------------------------------------------
 
   it('copies every balance of the copy, a person\'s typed one too; a balance the keep already has for that day wins', async () => {
@@ -258,6 +321,21 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect((await json<{ error: string }>(res)).error).toBe('item_not_active')
     expect(archived('bk-copy')).toBe(0)
     expect(feed()).toMatchObject({ account_id: 'bk-copy', sync: 'on' })
+    expect(accountOf(gapId)).toBe('bk-copy')
+  })
+
+  it('the order of 403 and 409: a revoked Item with a non-owner is 403 not_owner; item_not_active comes before kind_mismatch', async () => {
+    db.exec(`UPDATE bank_items SET status = 'revoked', token_ct = NULL, token_iv = NULL, key_id = NULL, sync_cursor = NULL WHERE id = '${ITEM}'`)
+    const notOwner = await merge('bk-copy', { keepId: 'heloc-a' }, 'someone-else@example.com')
+    expect(notOwner.status).toBe(403)
+    expect((await json<{ error: string }>(notOwner)).error).toBe('not_owner')
+    // a revoked Item AND a card feed onto a loan-kind keep: the Item is reported first
+    db.exec("UPDATE bank_accounts SET type = 'credit', subtype = 'credit card' WHERE id = '" + BANK + "'")
+    db.exec("UPDATE accounts SET kind = 'loan', debt_type = 'line_of_credit' WHERE id = 'heloc-a'")
+    const both = await merge('bk-copy', { keepId: 'heloc-a' })
+    expect(both.status).toBe(409)
+    expect((await json<{ error: string }>(both)).error).toBe('item_not_active')
+    expect(archived('bk-copy')).toBe(0)
     expect(accountOf(gapId)).toBe('bk-copy')
   })
 
