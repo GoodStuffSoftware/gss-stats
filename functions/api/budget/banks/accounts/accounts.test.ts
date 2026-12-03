@@ -105,6 +105,7 @@ describe('sync on with an existing Budget account', () => {
     ['credit', 'card-a'],
     ['credit', 'loc-a'],
     ['loan', 'loan-a'],
+    ['loan', 'loc-a'], // a home-equity line is a Plaid loan; the statements call it a line of credit
   ])('a %s bank account may feed %s', async (type, target) => {
     db.exec(`UPDATE bank_accounts SET type = '${type}' WHERE id = '${BA}'`)
     expect((await patch({ sync: 'on', accountId: target })).status).toBe(200)

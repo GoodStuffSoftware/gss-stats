@@ -23,6 +23,10 @@ describe('planAutomatch', () => {
     expect(planAutomatch([bank('b1', '1111')], [acct('a1', 'checking', '1111')], new Set(['a1'])).size).toBe(0)
     expect([...planAutomatch([bank('b1', '1111')], [acct('a1', 'checking', '1111'), acct('a2', 'checking', '1111')], new Set(['a1']))]).toEqual([['b1', 'a2']])
   })
+  it('a bank loan matches the one line of credit with its last 4, and stays unmatched when a loan and a line share it', () => {
+    expect([...planAutomatch([bank('b1', '0009', 'loan')], [acct('a1', 'line_of_credit', '0009'), acct('a2', 'checking', '0009')], none)]).toEqual([['b1', 'a1']])
+    expect(planAutomatch([bank('b1', '0009', 'loan')], [acct('a1', 'line_of_credit', '0009'), acct('a2', 'loan', '0009')], none).size).toBe(0)
+  })
   it('does not match across account types', () => {
     expect(planAutomatch([bank('b1', '1111', 'credit')], [acct('a1', 'checking', '1111')], none).size).toBe(0)
     expect([...planAutomatch([bank('b1', '1111', 'credit')], [acct('a1', 'checking', '1111'), acct('a2', 'card', '1111')], none)]).toEqual([['b1', 'a2']])
