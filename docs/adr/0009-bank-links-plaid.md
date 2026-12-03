@@ -250,21 +250,27 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   80% of the ends, so it holds more than P of them, its block covers the middle, every other row is inside the ends, and c's share of the
   full history is at least its share of the ends): never a different category. (iii) the full history says c and the other categories hold at
   most 2P/5 = 12 rows: the ends say c. **EDGE-S** (the safe side): T at least 60, the full history says c, and the others hold more than 12
-  rows (so c has 52 or more): the ends say nothing, the row goes to keywords and then Needs review (the README says so too). A keyword
-  category can then replace what `HISTORY_SQL` would have said, which the 14a5174c guard used to stop; a backlog row already went through the
-  keyword map when it was imported, so usually nothing changes. **EDGE-N**: `HISTORY_SQL` also reaches the rows an active rule of another key
+  rows (so c has 52 or more): the ends say nothing, but the lookup was cut short, so the row is left as it is: no keyword guess, because the
+  full history might decide and a keyword could name another category (a rule still files it first). The pass tells a cut-short lookup by its
+  two ends sharing no entry (the range holds 60 or more; exactly 60 counts too, the safe side), from the same evidence read, no extra read; the
+  run log counts such rows as `cut_short` (a count only). A merchant with fewer than 60 filings that is split is not cut short: the ends are its
+  whole history, it is undecided in `HISTORY_SQL` too, and it goes on to keywords then Needs review as there. Where exact parity is impossible
+  the pass therefore files nothing, for EDGE-S as for EDGE-N. **EDGE-N**: `HISTORY_SQL` also reaches the rows an active rule of another key
   filed (`historyKeysFor` adds that rule's key for a text whose shown name is the rule's display name) and counts them under
   `storeNameKey(merchant_name)`, the display name. The name range (`lower(merchant_name) = the shown name`) finds them only when SQLite's
-  `lower()` of the stored name equals its folded form; for a display name with a double or edge space or an upper-case non-ASCII letter it
+  `lower()` of the stored name equals its folded form; for a display name with a double or edge space or a non-ASCII character it
   misses them, tallies a subset, and could name another category (2 manual groceries rows in range and 20 rule-filed dining rows missed: groceries
   where `HISTORY_SQL` says dining). The pass does not guess there. `nameUnreadable` (recategorize.ts) finds the case from the active rules it
-  already read (no extra read): such a rule of another key, or any such rule when the shown name has a non-ASCII letter or is 120 characters
-  long. The row is then looked up by name nowhere and may be filed only by a rule or by its own key's evidence (exact, and it stops the lookup
+  already read (no extra read): such a rule of another key, or any such rule when the shown name has a non-ASCII character or is 120 characters
+  long (these last two are guards: a display name is capped at 60 characters and a shown name from a statement description is ASCII, so neither
+  arises today; the unit test pins them). The row is then looked up by name nowhere and may be filed only by a rule or by its own key's evidence (exact, and it stops the lookup
   there); no history from the name range and no keyword guess, so it stays as it is. Not detectable from memory and accepted: a row of that
   rule's key whose stored name is not the display name, differs from it only by extra spaces, and so folds to the same shown name (the sync and
-  the classifier both collapse spaces before storing, so none is expected). Separately `HISTORY_SQL` is batch-dependent (other rows' keys in the
+  the classifier collapse spaces before storing, so it arises only from rows filed under an earlier display name of that key, since edited or
+  switched off, that had irregular spacing). Separately `HISTORY_SQL` is batch-dependent (other rows' keys in the
   same read); that is another effect, no worse than today, and a one-row read is the reference here. `workers/banks/test/stmtParity.test.ts`
-  runs both reads on real SQLite over 300 made-up merchants (the EDGE-S edge) and pins EDGE-N with a made-up rule whose display name is
+  runs both reads on real SQLite over 300 made-up merchants (the EDGE-S edge), pins EDGE-S in the pass (a keyword the exact answer would have
+  overridden is not said, a rule still files, the log counts it) and pins EDGE-N with a made-up rule whose display name is
   double-spaced (the folded form agrees, the double-spaced form files nothing, a keyword is not said, the row's own key evidence and an own-key
   rule still decide).
 - **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 3,684 rows read a run

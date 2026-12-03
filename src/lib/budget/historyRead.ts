@@ -54,16 +54,24 @@ export const historyFromRows = (rows: Row[]): History => buildHistory(rows.map((
  * name v) with lo and hi, JSON arrays of [rowid, category_id, category_source]: the first and the last entries of that lookup's evidence
  * index range. The tally is lo and hi together, deduplicated by rowid (a short range appears in both), with buildHistory's filters: only
  * 'manual' and 'rule' rows, never an empty category. A lookup with no evidence rows gets no tally (the next tier may then decide).
+ * `cut`, when given, collects the lookups cut short (EDGE-S): both ends hold entries and share none, so the range has 60 or more entries
+ * (exactly 60 counts as cut, the safe side) and the tally is a sample. A cut lookup that stays undecided is not a "no": see recategorize.ts.
  */
-export function historyFromEnds(rows: Row[]): History {
+export function historyFromEnds(rows: Row[], cut?: { byKey: Set<string>; byName: Set<string> }): History {
   const h = emptyHistory()
   for (const x of rows) {
     const seen = new Set<string>()
     const tally = { total: 0, manual: 0, byCategory: new Map<string, number>() }
-    for (const col of [x.lo, x.hi]) {
-      const list = typeof col === 'string' ? (JSON.parse(col) as unknown) : []
-      if (!Array.isArray(list)) continue
-      for (const e of list as unknown[]) {
+    const lists = [x.lo, x.hi].map((col) => {
+      const l = typeof col === 'string' ? (JSON.parse(col) as unknown) : []
+      return Array.isArray(l) ? (l as unknown[]) : []
+    })
+    const ridOf = (e: unknown): string => (Array.isArray(e) ? s((e as unknown[])[0]) : '')
+    if (cut && lists[0].length > 0 && lists[1].length > 0 && !lists[1].some((e) => lists[0].some((f) => ridOf(f) === ridOf(e)))) {
+      ;(Number(x.by_key) === 1 ? cut.byKey : cut.byName).add(s(x.v))
+    }
+    for (const list of lists) {
+      for (const e of list) {
         if (!Array.isArray(e)) continue
         const [rid, cat, src] = e as [unknown, unknown, unknown]
         if (seen.has(s(rid))) continue

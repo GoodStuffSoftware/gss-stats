@@ -4,7 +4,7 @@
 // confidence, because they share one classifier and one history layer. If one door drifts (a different order, a different
 // confidence), a person sees the same store filed two ways. D1 is the fake over the real migrations; every merchant, amount and
 // id here is made up.
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
 import { merchantKey, storeNameKey } from '../../../src/lib/budget/merchant'
 import { lookupHistory, lookupOf } from '../../../src/lib/budget/history'
@@ -12,7 +12,7 @@ import { normalizeDescription } from '../../../src/lib/budget/normalize'
 import { HISTORY_SQL, historyArgs, historyFromEnds, historyFromRows } from '../../../src/lib/budget/historyRead'
 import { planImportDetailed } from '../../../src/lib/budget/import'
 import { SQL, accountsOf, decide, rulesOf, type State } from '../src/apply'
-import { STMT_EVIDENCE_ENDS, STMT_EVIDENCE_SQL, recategorizeStatements } from '../src/recategorize'
+import { STMT_EVIDENCE_ENDS, STMT_EVIDENCE_SQL, nameUnreadable, recategorizeStatements } from '../src/recategorize'
 import type { BankTxn } from '../src/sync'
 
 const NOW = new Date('2026-12-02T05:05:00Z')
@@ -214,6 +214,23 @@ describe('the bounded evidence read gives the exact answer, or none (the safe si
     expect(await sampled(BIG)).toBeNull() // the ends hold 47 of 60 (78%)
   })
 
+  it('EDGE-S, in the pass: a cut-short lookup that stays undecided files no keyword the exact answer would have overridden; a rule still speaks; the log counts it', async () => {
+    const lines: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' ')))
+    run('BEGIN')
+    seedRows(SUPERMARKET, [...manual('dining', 7), ...manual('fuel', 6), ...manual('shopping', 60)]) // 60 of 73 a person filed as shopping
+    run('COMMIT')
+    expect((await exact(SUPERMARKET))?.categoryId).toBe('shopping') // HISTORY_SQL: 82%
+    expect(await sampled(SUPERMARKET)).toBeNull() // the ends hold 47 of 60 (78%): undecided, and the keyword map says groceries
+    expect((await viaDecide(SUPERMARKET, -7001)).categoryId).toBe('shopping') // the synced door reads the whole range
+    expect((await viaPass(SUPERMARKET, -7002)).categoryId).toBeNull() // never the keyword's groceries; the row stays as it is
+    const line = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.event === 'recategorize_statements')!
+    expect(line).toMatchObject({ taken: 1, key_only: 0, cut_short: 1, planned: 0, written: 0 })
+    run(`INSERT INTO merchant_rules (id, merchant_key, set_category_id, confidence, review, source, active, created_at, created_by)
+         VALUES ('rule-edges-000001', ?, 'fuel', 90, 0, 'edit', 1, ?, 'owner@example.com')`, keyOf(SUPERMARKET).key, OLD)
+    expect((await viaPass(SUPERMARKET, -7003)).categoryId).toBe('fuel') // rules come first
+  })
+
   it('a key with evidence and no clear answer stops there: it does not fall through to a clear shown-name range', async () => {
     run('BEGIN')
     seedRows(BIG, [...manual('fuel', 3), ...manual('shopping', 2)]) // the key's own evidence: split
@@ -336,5 +353,74 @@ describe('EDGE-N: a rule of another key whose display name is not in the folded 
     expect((await viaPass(SHOP, -6004)).categoryId).toBe('fuel')
     addRule('Own Rule Store', keyOf(SHOP).key, 'shopping') // rules come first
     expect((await viaPass(SHOP, -6005)).categoryId).toBe('shopping')
+  })
+
+  // Edge spaces: the one reason besides double spaces that a rule can raise today (a display name is at most 60 characters, so the 120-character reason
+  // cannot arise, and a shown name from a description is ASCII, so neither can the non-ASCII one; the unit test below pins those two as guards). Rows of
+  // the rule's key carry the name in a form SQLite's lower() does not fold to the shown name, so the bare name range would tally a subset (2 manual
+  // groceries) and say groceries.
+  /** 20 dining rows the rule filed (stored under `stored`), 2 manual groceries under another key (stored in the folded form); then the rule. */
+  function seedCase(desc: string, display: string, stored: string): void {
+    run('BEGIN')
+    seedRows(desc, mkRows(20, { cat: 'dining', src: 'rule' }), { key: RULE_KEY, name: stored })
+    seedRows(desc, manual('groceries', 2), { key: 'made-up-other-key', name: storeNameKey(lookupOf(desc).name) })
+    run('COMMIT')
+    addRule(display)
+  }
+  async function bareName(desc: string): Promise<string | undefined> {
+    const n = storeNameKey(lookupOf(desc).name)
+    return lookupHistory(historyFromEnds(await read(STMT_EVIDENCE_SQL, '[]', JSON.stringify([n]))), [], [lookupOf(desc).name])?.categoryId
+  }
+  const LONG = `made up ${('qzxjkv' + 'wpbnmhgdtrflscyaeiou'.repeat(6)).slice(0, 112)}` // 120 characters, lower case
+  it('edge spaces: HISTORY_SQL says dining, the bare range says groceries, the pass says nothing', async () => {
+    const display = ` ${lookupOf(SHOP).name} `
+    expect(storeNameKey(display), 'the display folds to the shown name').toBe(storeNameKey(lookupOf(SHOP).name))
+    seedCase(SHOP, display, display)
+    expect((await exactWithRules(SHOP))?.categoryId).toBe('dining')
+    expect(await bareName(SHOP)).toBe('groceries')
+    expect((await viaPass(SHOP, -6006)).categoryId).toBeNull()
+  })
+
+  it('nameUnreadable: each reason flags a rule, and a display name in the folded form does not', () => {
+    const rule = (displayName: string, key = 'made-up-key') => ({ id: 'r', merchantKey: key, displayName, active: true }) as unknown as Parameters<typeof nameUnreadable>[0][number]
+    const flagged = (d: string): boolean => nameUnreadable([rule(d)]).size === 1
+    expect(flagged('Made Up Corner'), 'title case: SQLite lower() folds it').toBe(false)
+    expect(flagged('MADE UP CORNER'), 'upper case ASCII: lower() folds it').toBe(false)
+    expect(flagged('made up'.padEnd(119, 'x')), '119 characters').toBe(false)
+    expect(flagged('Made  Up'), 'a double space').toBe(true)
+    expect(flagged(' Made Up '), 'edge spaces').toBe(true)
+    expect(flagged('made up caf\u00e9'), 'a non-ASCII character in an already lower-case name').toBe(true)
+    expect(flagged('made up\u2019s'), 'a non-ASCII punctuation mark').toBe(true)
+    expect(flagged(LONG), '120 characters').toBe(true)
+    expect(nameUnreadable([{ ...rule(' Made Up '), active: false }]).size, 'an inactive rule says nothing').toBe(0)
+    expect([...nameUnreadable([rule('Made  Up', 'k1'), rule(' made up', 'k2')]).get('made up') ?? []].sort(), 'keys per shown name').toEqual(['k1', 'k2'])
+  })
+
+  // Two defences cover this and each covers the other's gap: the batch's name history is emptied for a risky row (ctxKeyOnly), and planUpdate's key-only
+  // gate refuses a keyword. Removing one alone leaves this and the keyword test green; removing both turns both red.
+  it('a risky row reads the key only: another row of the batch that reads the same shown name does not give it a name history', async () => {
+    // A (MADE UP) is risky: the rule of key B displays its name with a double space. B (SP MADE UP) is the rule key's own row, not risky,
+    // and reads the same shown name; the batch's name read must not reach A.
+    const A = 'MADE UP'
+    const B = 'SP MADE UP'
+    expect(lookupOf(A).name).toBe(lookupOf(B).name)
+    expect(lookupOf(A).key).not.toBe(lookupOf(B).key)
+    run('BEGIN')
+    seedRows(B, mkRows(20, { cat: 'dining', src: 'rule' }), { name: doubled(A) }) // stored under B's own key, in the display's form
+    seedRows(A, manual('groceries', 2), { key: 'made-up-other-key' })
+    run('COMMIT')
+    addRule(doubled(A), lookupOf(B).key)
+    const ids = [A, B].map((d, i) => {
+      const id = nextId(), mk = keyOf(d)
+      run(`INSERT INTO transactions (id, account_id, import_id, posted_date, amount_cents, description, merchant_key, merchant_name, kind, kind_source, category_id,
+         category_source, confidence, needs_review, review_reason, included, updated_at, updated_by, statement_end)
+         VALUES (?, 'chk', 'imp-new', ?, ?, ?, ?, ?, 'spend', 'auto', NULL, 'none', 30, 1, 'low_confidence', 1, ?, 'tool:build-load-sql', '2026-11-30')`,
+        id, POSTED, -(6100 + i), d, mk.key, mk.name, OLD)
+      return id
+    })
+    await recategorizeStatements(db.d1, 'production', NOW, { used: 0 })
+    const cat = (id: string) => db.get<{ category_id: string | null }>('SELECT category_id FROM transactions WHERE id = ?', id)!.category_id
+    expect(cat(ids[1]), 'B: its own key has evidence').toBe('dining')
+    expect(cat(ids[0]), 'A: key-only, no key evidence, no keyword: nothing, not the groceries of the name range').toBeNull()
   })
 })

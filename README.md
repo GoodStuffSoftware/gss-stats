@@ -2921,10 +2921,12 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     hour (the ticks in the first ten minutes; a pass that runs only because a sync inserted rows leaves them out) takes the next 40
     statement rows still uncategorized or in Needs review for low confidence or a hidden merchant, newest first, from where the last
     run stopped (a cursor in `recat_state`), and starts again from the newest when it runs out. Statement rows get the full order above
-    whatever the merchant's size: past purchases are read from the first and last 30 of the merchant's manual or rule filings, so a
-    merchant whose past filings are split (more than 12 in other categories among 60 or more) gets no answer from past purchases and goes on
-    to the keyword map, then Needs review; so does a merchant whose shown name an unusually spaced rule display name makes unreadable (it
-    is filed only by a rule or by its own past filings, never by a keyword guess). A full cycle over U statement rows still stuck takes about U/40 hours at best and U/12 at worst (formula in
+    whatever the merchant's size: past purchases are read from the first and last 30 of the merchant's manual or rule filings. A
+    merchant whose past filings are split goes on to the keyword map, then Needs review. When it has 60 or more filings and those first and
+    last 30 give no clear answer (the whole history might), the row is left as it is: no keyword guess, though a rule still files it. The
+    same holds for a merchant whose shown name a rule of another merchant displays in an unusual form (odd or edge spacing, a non-ASCII
+    character, a very long name): only a rule or the merchant's own past filings file it, never past purchases under the name or a keyword
+    guess; otherwise it stays as it is. A full cycle over U statement rows still stuck takes about U/40 hours at best and U/12 at worst (formula in
     ADR 0009), not one run. One run reads at most 3,684 rows (about 2,940 in practice), so about 88,000 rows a day at most, 1.77% of the
     5 million daily read budget; the synced pass no longer walks statement rows at all. Either kind: it never changes a category set by
     hand, nor touches a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account).
