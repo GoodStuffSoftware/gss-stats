@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { addDays, daysBetween, formatRange, isIsoDate, localToday, parseSmartDate, weekday, ymd } from './smartDate'
+﻿import { describe, expect, it } from 'vitest'
+import { addDays, daysBetween, formatRange, isIsoDate, localToday, parseSmartDate, stepMonth, weekday, wholeMonth, ymd } from './smartDate'
 
 // Fri 27 Nov 2026, local time. Local-constructor dates so the tests do not depend on the machine's time zone.
 const NOW = new Date(2026, 10, 27, 14, 30)
@@ -225,3 +225,60 @@ describe('date helpers', () => {
     expect(localToday(new Date(2026, 0, 1, 0, 0))).toBe('2026-01-01')
   })
 })
+
+describe('parseSmartDate: month spans', () => {
+  it.each([
+    ['June and July', '2026-06-01', '2026-07-31'],
+    ['june-july', '2026-06-01', '2026-07-31'],
+    ['March to present', '2026-03-01', '2026-11-27'],
+    ['March to now', '2026-03-01', '2026-11-27'],
+    ['march through may', '2026-03-01', '2026-05-31'],
+    ['since March', '2026-03-01', '2026-11-27'],
+    ['Jan to Mar 2025', '2025-01-01', '2025-03-31'],
+    ['last 3 months', '2026-09-01', '2026-11-27'],
+    ['this year', '2026-01-01', '2026-11-27'],
+    ['from Oct to Dec', '2025-10-01', '2025-12-31'], // no year: Dec means the most recent Dec, last year's
+    ['Oct to Dec 2026', '2026-10-01', '2026-11-27'], // would run past today: ends today
+    ['Nov 2025 to Feb 2026', '2025-11-01', '2026-02-28'],
+    ['Dec to Feb', '2025-12-01', '2026-02-28'], // crosses a year end
+    ['present', '2026-11-27', '2026-11-27'],
+    ['now', '2026-11-27', '2026-11-27'],
+  ])('%s', (text, from, to) => expect(dates(text)).toEqual([from, to]))
+
+  it('a month with no year is the most recent one that is not in the future (typed in January: last year)', () => {
+    const jan = new Date(2026, 0, 10, 9, 0)
+    expect(dates('June and July', jan)).toEqual(['2025-06-01', '2025-07-31'])
+    expect(dates('March to present', jan)).toEqual(['2025-03-01', '2026-01-10'])
+    expect(dates('Dec to Jan', jan)).toEqual(['2025-12-01', '2026-01-10'])
+  })
+
+  it('existing inputs still read the same', () => {
+    expect(dates('Oct 1 to Nov 15')).toEqual(['2026-10-01', '2026-11-15'])
+    expect(dates('Oct 1-Nov 15')).toEqual(['2026-10-01', '2026-11-15'])
+    expect(dates('March')).toEqual(['2026-03-01', '2026-03-31'])
+  })
+
+  it('rejects a span that starts in the future or text that is not a span', () => {
+    expect(dates('Jan 2027 to Mar 2027')).toContain('starts after today')
+    expect(dates('june and')).toContain("Couldn't read")
+    expect(dates('june to blorp')).toContain("Couldn't read")
+    expect(dates('June to July 1850')).toContain("Couldn't read")
+  })
+})
+
+describe('wholeMonth / stepMonth', () => {
+  it('knows a whole month, or the current month so far', () => {
+    expect(wholeMonth('2026-10-01', '2026-10-31', '2026-11-27')).toEqual({ year: 2026, month: 10 })
+    expect(wholeMonth('2026-11-01', '2026-11-27', '2026-11-27')).toEqual({ year: 2026, month: 11 })
+    expect(wholeMonth('2026-10-01', '2026-10-30', '2026-11-27')).toBeNull()
+    expect(wholeMonth('2026-10-02', '2026-10-31', '2026-11-27')).toBeNull()
+    expect(wholeMonth('2026-09-01', '2026-10-31', '2026-11-27')).toBeNull()
+  })
+  it('steps across the year end and stops at the current month', () => {
+    expect(stepMonth({ year: 2026, month: 12 }, 1, '2027-03-15')).toMatchObject({ from: '2027-01-01', to: '2027-01-31' })
+    expect(stepMonth({ year: 2026, month: 1 }, -1, '2026-11-27')).toMatchObject({ from: '2025-12-01', to: '2025-12-31' })
+    expect(stepMonth({ year: 2026, month: 10 }, 1, '2026-11-27')).toMatchObject({ from: '2026-11-01', to: '2026-11-27' })
+    expect(stepMonth({ year: 2026, month: 11 }, 1, '2026-11-27')).toBeNull()
+  })
+})
+
