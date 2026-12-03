@@ -263,6 +263,11 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   UPDATEs touch and the evidence-index writes for rule-filed rows, the pessimistic figure is 4,004 (96,096 a day, 1.92%). Every cap is a
   constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence searches) is pinned
   before and after `ANALYZE`.
+- **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
+  made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,
+  and the plan is the pinned one (four `SEARCH x USING COVERING INDEX idx_txn_evid_*`, no sort, no scan of `transactions`). Local D1 reports no
+  `meta.rows_read` (only a duration), so the figure above is the cap arithmetic, not a counted read; the first production runs log
+  `rows_read` in `recategorize_statements`, which is where to check it.
 - **One write cap.** The synced part and the statement part share `RECAT_MAX_WRITES` (500): each adds its batches to `budget.written` as
   it writes, so a synced part that throws after a batch still counts, and the statement part is given 500 minus what was written.
 - **The backlog bound.** Each taken row adds at most one key and one name, so a run takes at least 12 eligible rows however many lookups they
