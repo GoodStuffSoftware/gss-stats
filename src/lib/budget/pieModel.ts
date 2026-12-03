@@ -2,9 +2,9 @@
 // then merchant or account, then purchase) and the debt pie. Colours come from colors.ts, the same function the
 // table's category dots use. More than MAX_SLICES slices fold into one bucket ("6 smaller categories": never
 // the word "Other", which is a real category's name); picking the bucket lists what it holds.
-import type { ChartConfiguration } from 'chart.js'
+import type { ChartConfiguration, ChartDataset } from 'chart.js'
 import type { PieSlice } from '../../components/charts/DrillPie.vue'
-import { CATEGORY_PALETTE, categoryColor, OTHER_COLOR, shadeOf } from './colors'
+import { CATEGORY_PALETTE, categoryColor, OTHER_COLOR, paletteSlot, shadeOf } from './colors'
 import { formatAmount } from './tableModel'
 import type { Category, DebtSlice, SummaryResponse, SummarySlice } from './types'
 import type { DrillStep } from './viewState'
@@ -111,21 +111,57 @@ export function debtSlices(debts: DebtSlice[], max = MAX_SLICES): { slices: PieS
   return { slices: foldSlices(slices, max, 'debts'), noBalance, settled, cosigned }
 }
 
-/** The "Yearly interest by type" bar chart (Assets page): one bar per entry. Pure: data in, Chart.js config out. */
-export function interestBarConfig(bars: Array<{ label: string; cents: number }>, dark: boolean): ChartConfiguration {
+/** One bar of the "Yearly interest by debt type" chart: the type's label, its yearly total, and the debts that make it up (biggest first). */
+export interface InterestBarInput { label: string; cents: number; parts: Array<{ accountId: string; name: string; cents: number }> }
+
+/**
+ * The "Yearly interest by debt type" bar chart (Assets page): one bar per type, stacked by debt. Pure: data in, Chart.js config out.
+ * One dataset per debt (non-null only at its own bar), so a tap on a segment names that one debt; the tooltip footer gives the bar's total.
+ */
+export function interestBarConfig(bars: InterestBarInput[], dark: boolean): ChartConfiguration {
   const ink = dark ? '#A89F92' : '#8A8278'
   const grid = dark ? 'rgba(255,255,255,0.08)' : '#E7E2D7'
+  const datasets: Array<ChartDataset<'bar', Array<number | null>>> = []
+  bars.forEach((b, bi) => {
+    b.parts.forEach((p) => {
+      datasets.push({
+        label: p.name,
+        data: bars.map((_, i) => (i === bi ? p.cents / 100 : null)),
+        backgroundColor: paletteSlot(datasets.length),
+        borderRadius: 3,
+        stack: 'interest',
+      })
+    })
+  })
   return {
     type: 'bar',
-    data: { labels: bars.map((b) => b.label), datasets: [{ data: bars.map((b) => b.cents / 100), backgroundColor: '#E0722C', borderRadius: 3 }] },
+    data: { labels: bars.map((b) => b.label), datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: (ctx) => formatAmount(Math.round(Number(ctx.raw) * 100)) } } },
+      interaction: { mode: 'nearest', intersect: true },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          mode: 'nearest',
+          intersect: true,
+          callbacks: {
+            label: (ctx) => `${ctx.dataset.label ?? ''}: ${formatAmount(Math.round(Number(ctx.raw) * 100))}`,
+            footer: (items) => (items[0] && bars[items[0].dataIndex] ? `Total ${formatAmount(bars[items[0].dataIndex].cents)}` : ''),
+          },
+        },
+      },
       scales: {
-        x: { ticks: { color: ink }, grid: { display: false } },
-        y: { beginAtZero: true, ticks: { color: ink, callback: (v) => formatAmount(Math.round(Number(v) * 100)) }, grid: { color: grid } },
+        x: { stacked: true, ticks: { color: ink }, grid: { display: false } },
+        y: { stacked: true, beginAtZero: true, ticks: { color: ink, callback: (v) => formatAmount(Math.round(Number(v) * 100)) }, grid: { color: grid } },
       },
     },
   } as ChartConfiguration
+}
+
+/** The chart's text equivalent: each type with its yearly total and the debts in it, e.g. "Yearly interest by debt type, about: Mortgage $1,200 (Home loan ••0006 $1,200); ...". */
+export function interestAriaLabel(bars: InterestBarInput[]): string {
+  if (!bars.length) return 'Yearly interest by debt type, about'
+  const each = bars.map((b) => `${b.label} ${formatAmount(b.cents)} (${b.parts.map((p) => `${p.name} ${formatAmount(p.cents)}`).join('; ')})`)
+  return `Yearly interest by debt type, about: ${each.join('; ')}`
 }

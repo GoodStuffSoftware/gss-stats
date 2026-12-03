@@ -16,7 +16,7 @@ const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
 })
 const debt = (o: Partial<AssetsResponse['debts'][number]> & { accountId: string }): AssetsResponse['debts'][number] => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
-  aprBp: null, creditLimitCents: null, aprSource: null, ...o,
+  aprBp: null, creditLimitCents: null, aprSource: null, debtType: o.kind === 'loan' ? 'loan' : o.kind === 'external_debt' ? 'other' : 'card', debtTypeFrom: 'account', ...o,
 })
 const DATA: AssetsResponse = {
   assetsCents: 1_500_000, debtsCents: 300_000, netWorthCents: 1_200_000, cosignedCents: 90_000,
@@ -33,6 +33,7 @@ const DATA: AssetsResponse = {
     debt({ accountId: 'd3', label: 'Cosigned note', kind: 'loan', balanceCents: 90_000, cosigned: true, aprBp: 500, aprSource: 'typed' }),
   ],
   firstDay: '2026-11-01',
+  possibleDuplicates: [],
 }
 let fetchMock: ReturnType<typeof vi.fn>
 const mounted: VueWrapper[] = []

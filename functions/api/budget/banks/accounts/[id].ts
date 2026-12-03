@@ -3,7 +3,7 @@
 // PATCH /api/budget/banks/accounts/:id: set up or stop the feed for one bank account (plan 3.1). Owner of the account's Item only.
 // Body (at most 2 KB) `{ sync: 'on' | 'off', accountId?, newAccount?: { name, kind, personId } }`.
 //   on:  exactly one of `accountId` (an existing Budget account) or `newAccount` (made here). The kind must fit the bank's account
-//        type (depository: checking or savings; credit: card or line_of_credit; loan: loan), else 400 kind_mismatch. A Budget
+//        type (depository: checking or savings; credit: card or line_of_credit; loan: loan or line_of_credit), else 400 kind_mismatch. A Budget
 //        account that already has another bank feed on is 409 account_taken. `sync_from` is the day after the newest row the
 //        Budget account already has (NULL when it has none), so the statement load and the bank never both write a day. The Item's
 //        cursor is reset (the next run is a `resync`: mapped rows are skipped by Plaid id) and a sync is requested.
@@ -11,6 +11,7 @@
 // D1 only. One batch, so the account, the mapping and the cursor reset land together or not at all.
 
 import type { AccountKind } from '../../../../../src/lib/budget/types'
+import { BANK_TYPE_FITS } from '../../../../../src/lib/budget/bankAutomatch'
 import { budgetJson } from '../../../../_lib/budgetAccess'
 import { BudgetHttpError, badRequest, defineRoute, isAccountId, notFound, readJsonObject } from '../../../../_lib/budgetDb'
 import { BANK_ACCOUNT_ID_RE, LIVE_ITEM_STATUSES, itemNotActive, requireBanks } from '../../../../_lib/banks'
@@ -24,8 +25,8 @@ export const TAKEN_SQL = "SELECT 1 AS x FROM bank_accounts WHERE account_id = ? 
 export const MAP_SQL = `UPDATE bank_accounts SET account_id = ?1, sync = 'on', updated_at = ?2,
            sync_from = (SELECT date(MAX(posted_date), '+1 day') FROM transactions WHERE account_id = ?1) WHERE id = ?3`
 
-/** Budget account kinds a Plaid account type may feed. */
-const FITS: Record<string, readonly AccountKind[]> = { depository: ['checking', 'savings'], credit: ['card', 'line_of_credit'], loan: ['loan'] }
+/** Budget account kinds a Plaid account type may feed: one definition (bankAutomatch.ts), shared with the Banks page. */
+const FITS = BANK_TYPE_FITS
 const DEBT_KINDS: readonly string[] = ['card', 'line_of_credit', 'loan']
 /** Cards count in spending; a line of credit or loan only shows under debts (the convention of the synthetic and real accounts). */
 const IN_SPENDING_KINDS: readonly string[] = ['checking', 'savings', 'card']

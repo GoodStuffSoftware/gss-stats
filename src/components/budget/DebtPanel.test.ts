@@ -8,7 +8,7 @@ import DebtPanel from './DebtPanel.vue'
 
 const debt = (id: string, balance: number | null, extra: Partial<DebtSlice> = {}): DebtSlice => ({
   accountId: id, label: `Debt ${id}`, kind: 'loan', last4: null, personId: null, balanceCents: balance, asOf: balance === null ? null : '2026-10-31',
-  source: balance === null ? null : 'statement', aprBp: null, creditLimitCents: null, ...extra,
+  source: balance === null ? null : 'statement', aprBp: null, creditLimitCents: null, debtType: 'loan', debtTypeFrom: 'account', ...extra,
 })
 const DEBTS = [debt('a', 90000, { last4: '0001', aprBp: 1999 }), debt('b', 250000), debt('c', null), debt('d', 0)]
 

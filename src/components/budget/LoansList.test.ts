@@ -8,7 +8,7 @@ import LoansList from './LoansList.vue'
 
 const base = (o: Partial<LoanRow>): LoanRow => ({
   accountId: 'x', label: 'X', kind: 'loan', last4: null, personId: 'p1', balanceCents: null, asOf: null, source: null,
-  aprBp: null, creditLimitCents: null, terms: null, latest: null, promos: [], payments: [], ...o,
+  aprBp: null, creditLimitCents: null, debtType: 'loan', debtTypeFrom: 'account', terms: null, latest: null, promos: [], payments: [], ...o,
 })
 const terms = (o: object) => ({ accountId: 'x', originalCents: null, openedOn: null, maturityOn: null, termMonths: null,
   paymentCents: null, paymentEvery: null, cosigned: false, updatedAt: '', updatedBy: '', ...o })

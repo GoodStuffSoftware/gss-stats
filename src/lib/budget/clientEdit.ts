@@ -4,6 +4,7 @@
 // so the app's 401 handling (session.ts isAuthError) recognises it. A 401 or a network failure runs the
 // confirming session probe (the same one src/api.ts runs) before the error is rethrown.
 import { checkSessionExpired, isAuthError, isNetworkError } from '../../session'
+import type { DebtType } from './debtType'
 import type { ApiError, AssetRow, AssetType, BudgetErrorCode, CategoryCreateRequest, CategoryCreateResponse, RuleFromEdit, RuleResponse, SimilarApply, SimilarApplyResponse, SimilarResponse, Txn, TxnPage, TxnPatch, TxnPatchResponse, TaxType, TxnQuery } from './types'
 
 export class BudgetApiError extends Error {
@@ -137,4 +138,13 @@ export function deleteManualAssetValue(id: string, asOf: string): Promise<unknow
 /** PATCH /assets/linked/:bankAccountId: how a linked bank account counts in Assets (null resets a field). */
 export function patchLinkedAsset(bankAccountId: string, patch: LinkedAssetPatch): Promise<unknown> {
   return call<unknown>(`/assets/linked/${encodeURIComponent(bankAccountId)}`, { method: 'PATCH', body: JSON.stringify(patch) })
+}
+
+/** PATCH /debts/:id: a person's choice of the debt's type (null returns to the type derived from the bank, the account kind or the name). */
+export function setDebtType(id: string, debtType: DebtType | null): Promise<unknown> {
+  return call<unknown>(`/debts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ debtType }) })
+}
+/** POST /debts/:copyId/merge: count one real account once (the bank-fed copy joins keepId, the statement side). Owner of the bank link only. */
+export function mergeDebt(copyId: string, keepId: string): Promise<unknown> {
+  return call<unknown>(`/debts/${encodeURIComponent(copyId)}/merge`, { method: 'POST', body: JSON.stringify({ keepId }) })
 }

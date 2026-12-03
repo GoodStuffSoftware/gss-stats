@@ -29,7 +29,7 @@ import { patchLinkedAsset, type LinkedAssetPatch } from '../../lib/budget/client
 import { fetchAssets } from '../../lib/budget/clientRead'
 import { assetDefaults } from '../../lib/budget/assets'
 import { searchWithSection } from '../../lib/budget/sectionLink'
-import { accountOptionLabel } from '../../lib/budget/bankAutomatch'
+import { BANK_TYPE_FITS, accountOptionLabel } from '../../lib/budget/bankAutomatch'
 import type { Account, AccountKind, AssetRow, AssetType, BankAccountView, BankDroppedRow, BankItemView, BanksStatus, Person, TaxType } from '../../lib/budget/types'
 import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
@@ -61,7 +61,7 @@ const STATUS_WORDS: Record<string, string> = {
   revoked: 'Access revoked',
 }
 /** Budget account kinds a bank account type may feed (the server's rule, so the picker only offers what it accepts). */
-const FITS: Record<string, AccountKind[]> = { depository: ['checking', 'savings'], credit: ['card', 'line_of_credit'], loan: ['loan'] }
+const FITS = BANK_TYPE_FITS
 
 async function load() {
   failed.value = false

@@ -19,7 +19,7 @@ import LoansPage from './LoansPage.vue'
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const row = (o: Partial<LoanRow>): LoanRow => ({
   accountId: 'x', label: 'X', kind: 'loan', last4: null, personId: 'p1', balanceCents: null, asOf: null, source: null,
-  aprBp: null, creditLimitCents: null, terms: null, latest: null, promos: [], payments: [], ...o,
+  aprBp: null, creditLimitCents: null, debtType: 'loan', debtTypeFrom: 'account', terms: null, latest: null, promos: [], payments: [], ...o,
 })
 const DATA: LoansResponse = {
   months: ['2026-08', '2026-09', '2026-10'],

@@ -39,7 +39,7 @@ const SUMMARY: SummaryResponse = {
 }
 const EMPTY_PAGE = { rows: [], nextCursor: null }
 const DEBTS: DebtSlice[] = [
-  { accountId: 'acct-1', label: 'Card A', kind: 'card', last4: '0001', personId: 'p1', balanceCents: 90000, asOf: '2026-10-31', source: 'statement', aprBp: 1999, creditLimitCents: 500000 },
+  { accountId: 'acct-1', label: 'Card A', kind: 'card', last4: '0001', personId: 'p1', balanceCents: 90000, asOf: '2026-10-31', source: 'statement', aprBp: 1999, creditLimitCents: 500000, debtType: 'card', debtTypeFrom: 'account' },
 ]
 
 const EMPTY_ASSETS = { assetsCents: 0, debtsCents: 0, netWorthCents: 0, cosignedCents: 0, byType: [], byTax: { taxable: 0, retirement: 0, property: 0 }, assets: [], debts: [], firstDay: null }

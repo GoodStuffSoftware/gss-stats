@@ -322,7 +322,7 @@ describe('DebtDetail and LoansList agree', () => {
     const w = await mountDetail({ accountId: 'acct-5' })
     const list = mount(LoansList, { props: { loading: false, failed: false, data: { months: [], debts: [{
       accountId: 'acct-5', label: 'Loan C', kind: 'external_debt', last4: null, personId: 'p1', balanceCents: 1_000_000, asOf: '2026-10-31',
-      source: 'manual', aprBp: 1200, creditLimitCents: null, terms, latest: null, promos: [], payments: [] }] } } })
+      source: 'manual', aprBp: 1200, creditLimitCents: null, debtType: 'other', debtTypeFrom: 'unknown', terms, latest: null, promos: [], payments: [] }] } } })
     expect(w.get('[data-testid="debt-rate"]').text()).toBe('12.00% APR')
     expect(list.get('[data-row-key=acct-5]').text()).toContain('12.00%')
     const month = /\((\w{3} \d{4})\)/.exec(w.get('[data-testid="payoff-months"]').text())![1]!

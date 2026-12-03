@@ -5,8 +5,8 @@
 // institution, so type is the only narrowing both sides know.
 import type { AccountKind } from './types'
 
-/** Budget account kinds a Plaid account type may feed (the same rule the server's PATCH applies). */
-export const BANK_TYPE_FITS: Record<string, readonly AccountKind[]> = { depository: ['checking', 'savings'], credit: ['card', 'line_of_credit'], loan: ['loan'] }
+/** Budget account kinds a Plaid account type may feed (the same rule the server's PATCH applies, and the Banks page's picker). A Plaid `loan` also feeds a line of credit: a home-equity line is a Plaid loan. */
+export const BANK_TYPE_FITS: Record<string, readonly AccountKind[]> = { depository: ['checking', 'savings'], credit: ['card', 'line_of_credit'], loan: ['loan', 'line_of_credit'] }
 
 export interface MatchBankRow { id: string; mask: string | null; type: string }
 export interface MatchBudgetAccount { id: string; kind: string; last4: string | null }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { debtInterestSummary, monthlyInterestCents, monthlyPaymentCents, monthsToPayoff, payoffMonth, totalOwed, yearlyInterestCents } from './loanMath'
+import type { DebtType } from './debtType'
+import { debtAprChoice, debtInterestSummary, type InterestDebt, monthlyInterestCents, monthlyPaymentCents, monthsToPayoff, payoffMonth, totalOwed, yearlyInterestCents } from './loanMath'
 
 describe('monthsToPayoff', () => {
   it('amortises with interest (rounded up)', () => {
@@ -115,23 +116,56 @@ describe('yearlyInterestCents', () => {
   })
 })
 
+const D = (accountId: string, debtType: DebtType, balanceCents: number | null, aprBp: number | null, extra: Partial<InterestDebt> = {}): InterestDebt =>
+  ({ accountId, debtType, label: `Debt ${accountId}`, last4: null, balanceCents, aprBp, ...extra })
+
 describe('debtInterestSummary', () => {
-  it('sums rated own debts per kind, counts the unrated, and leaves cosigned out of everything', () => {
+  it('sums rated own debts per type, counts the unrated, and leaves cosigned out of everything', () => {
     const r = debtInterestSummary([
-      { kind: 'card', balanceCents: 100_000, aprBp: 1999 },
-      { kind: 'card', balanceCents: 50_000, aprBp: 2400 },
-      { kind: 'loan', balanceCents: 200_000, aprBp: null },
-      { kind: 'loan', balanceCents: 90_000, aprBp: 500, cosigned: true },
-      { kind: 'loan', balanceCents: 300_000, aprBp: 0 },
+      D('a', 'card', 100_000, 1999), D('b', 'card', 50_000, 2400), D('c', 'loan', 200_000, null),
+      D('d', 'loan', 90_000, 500, { cosigned: true }), D('e', 'loan', 300_000, 0),
     ])
     expect(r.yearlyCents).toBe(19_992 + 12_000 + 0)
     expect(r.withoutRate).toBe(1)
-    expect(r.byKind).toEqual([{ kind: 'card', cents: 31_992 }, { kind: 'loan', cents: 0 }])
+    expect(r.byKind.map((b) => [b.kind, b.cents])).toEqual([['card', 31_992], ['loan', 0]])
+  })
+
+  it('two mortgages are one bar with two parts (biggest first) that sum to the bar; a name carries the last 4', () => {
+    const r = debtInterestSummary([
+      D('m1', 'mortgage', 100_000, 1200, { label: 'Home loan', last4: '0006' }),
+      D('m2', 'mortgage', 400_000, 1200, { label: 'Cabin loan' }),
+      D('c1', 'card', 10_000, 1000),
+    ])
+    const m = r.byKind.find((b) => b.kind === 'mortgage')!
+    expect(m.parts).toEqual([{ accountId: 'm2', name: 'Cabin loan', cents: 48_000 }, { accountId: 'm1', name: 'Home loan ••0006', cents: 12_000 }])
+    expect(m.parts.reduce((n, p) => n + p.cents, 0)).toBe(m.cents)
+    expect(r.byKind[0]!.kind).toBe('mortgage')
+  })
+
+  it('a rateless debt adds to withoutRate and to no part', () => {
+    const r = debtInterestSummary([D('x', 'auto', 500_000, null), D('y', 'auto', 100_000, 600)])
+    expect(r.withoutRate).toBe(1)
+    expect(r.byKind).toEqual([{ kind: 'auto', cents: 6000, parts: [{ accountId: 'y', name: 'Debt y', cents: 6000 }] }])
   })
 
   it('counts a rated debt with no balance among those left out, never as $0', () => {
-    const r = debtInterestSummary([{ kind: 'card', balanceCents: null, aprBp: 1999 }, { kind: 'card', balanceCents: 100_000, aprBp: 1999 }])
+    const r = debtInterestSummary([D('a', 'card', null, 1999), D('b', 'card', 100_000, 1999)])
     expect(r.withoutRate).toBe(1)
     expect(r.yearlyCents).toBe(19_992)
+  })
+})
+
+describe('debtAprChoice', () => {
+  it('the newest candidate that has a rate wins: a newer rateless bank row does not hide the statement rate', () => {
+    const r = debtAprChoice([{ asOf: '2026-10-31', source: 'statement', aprBp: 650 }, { asOf: '2026-11-30', source: 'bank', aprBp: null }], 999)
+    expect(r).toEqual({ aprBp: 650, source: 'statement' })
+  })
+  it('the account rate is used only when no candidate has a rate', () => {
+    expect(debtAprChoice([{ asOf: '2026-11-30', source: 'bank', aprBp: null }], 999)).toEqual({ aprBp: 999, source: 'account' })
+    expect(debtAprChoice([], null)).toEqual({ aprBp: null, source: null })
+  })
+  it('a tie on the date goes to the statement; a newer rated typed balance wins over an older statement', () => {
+    expect(debtAprChoice([{ asOf: '2026-11-30', source: 'manual', aprBp: 700 }, { asOf: '2026-11-30', source: 'statement', aprBp: 650 }], null)).toEqual({ aprBp: 650, source: 'statement' })
+    expect(debtAprChoice([{ asOf: '2026-10-31', source: 'statement', aprBp: 650 }, { asOf: '2026-11-30', source: 'manual', aprBp: 700 }], null)).toEqual({ aprBp: 700, source: 'typed' })
   })
 })

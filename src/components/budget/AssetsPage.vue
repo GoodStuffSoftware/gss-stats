@@ -10,6 +10,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchAssets } from '../../lib/budget/clientRead'
 import { fetchArchivedAssets } from '../../lib/budget/clientEdit'
 import { paletteSlot } from '../../lib/budget/colors'
+import { DEBT_TYPE_LABEL } from '../../lib/budget/debtType'
 import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
 import { formatApr, interestBarConfig } from '../../lib/budget/pieModel'
 import { searchWithSection } from '../../lib/budget/sectionLink'
@@ -53,7 +54,6 @@ const TAX_CHIP: Record<TaxGroup, string> = { taxable: 'Taxable', retirement: 'Ta
 const APR_SOURCE: Record<NonNullable<AprSource>, string> = {
   statement: 'from statement', bank: 'from bank', typed: 'entered', account: 'from account',
 }
-const KIND_LABEL: Record<string, string> = { card: 'Card', loan: 'Loan', line_of_credit: 'Line of credit', external_debt: 'Other debt' }
 const TOP_LABEL = 'All assets'
 
 // ── Editor (typed-in assets) ──────────────────────────────────────────────────────────────────────────────
@@ -196,7 +196,7 @@ const ASSET_COLUMNS: Col<AssetRow>[] = [
 ]
 const DEBT_COLUMNS: Col<DebtRow>[] = [
   { key: 'label', label: 'Debt', cell: (d) => (d.last4 ? `${d.label} ••${d.last4}` : d.label) },
-  { key: 'kind', label: 'Type', cell: (d) => kindLabel(d.kind) },
+  { key: 'kind', label: 'Type', cell: (d) => DEBT_TYPE_LABEL[d.debtType] },
   { key: 'balance', label: 'Balance', num: true, cell: (d) => debtBalance(d) },
   { key: 'rate', label: 'Rate', testid: 'debt-rate', cell: (d) => rateText(d) },
   { key: 'rateSource', label: 'Rate source', cell: (d) => (d.aprBp !== null && d.aprSource ? APR_SOURCE[d.aprSource] : '') },
@@ -218,8 +218,7 @@ const affix = (v: string | undefined, d: DebtRow) => (d.aprBp === null || yearly
 const rateText = (d: DebtRow) => (d.aprBp === null ? 'Rate not known' : formatApr(d.aprBp))
 // ── Interest ─────────────────────────────────────────────────────────────────────────────────────────────
 const interest = computed(() => debtInterestSummary((data.value?.debts ?? []).map((d) => ({ ...d, cosigned: !!d.cosigned }))))
-const kindLabel = (k: string) => KIND_LABEL[k] ?? (k ? k.charAt(0).toUpperCase() + k.slice(1).replace(/_/g, ' ') : k)
-const interestBars = computed(() => interest.value.byKind.map((b) => ({ label: kindLabel(b.kind), cents: b.cents })))
+const interestBars = computed(() => interest.value.byKind.map((b) => ({ label: DEBT_TYPE_LABEL[b.kind], cents: b.cents, parts: b.parts })))
 const interestConfig = computed(() => interestBarConfig(interestBars.value, props.dark))
 // ── Compare ──────────────────────────────────────────────────────────────────────────────────────────────
 // The row's Compare control picks that asset in the panel below and brings the panel into view. Nothing is saved.

@@ -81,7 +81,7 @@ describe('foldSlices', () => {
 describe('debtSlices', () => {
   const debt = (id: string, balance: number | null, extra: Partial<DebtSlice> = {}): DebtSlice => ({
     accountId: id, label: `Debt ${id}`, kind: 'loan', last4: null, personId: null, balanceCents: balance, asOf: null, source: null,
-    aprBp: null, creditLimitCents: null, ...extra,
+    aprBp: null, creditLimitCents: null, debtType: 'loan', debtTypeFrom: 'account', ...extra,
   })
   it('one slice per debt with a balance, biggest first; no balance and paid off are listed apart', () => {
     const r = debtSlices([debt('a', 100000, { last4: '0001', aprBp: 1999 }), debt('b', null), debt('c', 0), debt('d', 250000)])

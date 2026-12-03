@@ -34,6 +34,8 @@ function personSql(p: Person, i: number): string {
     `ON CONFLICT(id) DO UPDATE SET label = excluded.label;`
 }
 
+// The ON CONFLICT list below never names debt_type, debt_type_by or debt_type_at (migration 0011): a person's choice of a debt's type
+// (PATCH /api/budget/debts/:id) survives every statement re-import. Keep it that way; a test runs this SQL over a chosen type.
 function accountSql(a: Account, i: number): string {
   return `INSERT INTO accounts (id, label, kind, person_id, last4, is_debt, in_spending, credit_limit_cents, apr_bp, sort) VALUES (` +
     `${list([sqlStr(a.id), sqlStr(a.label), sqlStr(a.kind), sqlStr(a.personId), sqlStr(a.last4), sqlBool(a.isDebt), sqlBool(a.inSpending),

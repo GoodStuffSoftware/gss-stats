@@ -11,7 +11,7 @@ const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
 })
 const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
-  aprBp: null, creditLimitCents: null, aprSource: null, ...o,
+  aprBp: null, creditLimitCents: null, aprSource: null, debtType: o.kind === 'loan' ? 'loan' : o.kind === 'external_debt' ? 'other' : 'card', debtTypeFrom: 'account', ...o,
 })
 const ASSETS = [
   asset({ id: 'brk', label: 'Brokerage A', balanceCents: 1_000_000 }),
