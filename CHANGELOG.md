@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.98.0] — 2026-12-02
+
 ### Added
 - **Debt types** — each debt on the Assets page shows a type such as Mortgage, Home equity or Auto loan and where it came from, and you can set it yourself.
 - **Interest by debt** — each bar in the yearly interest chart is split by debt, and tapping a segment names the debt and its share.
