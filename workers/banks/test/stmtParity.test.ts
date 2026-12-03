@@ -6,12 +6,13 @@
 // id here is made up.
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
-import { merchantKey } from '../../../src/lib/budget/merchant'
+import { merchantKey, storeNameKey } from '../../../src/lib/budget/merchant'
+import { lookupHistory, lookupOf } from '../../../src/lib/budget/history'
 import { normalizeDescription } from '../../../src/lib/budget/normalize'
-import { HISTORY_SQL, historyArgs, historyFromRows } from '../../../src/lib/budget/historyRead'
+import { HISTORY_SQL, historyArgs, historyFromEnds, historyFromRows } from '../../../src/lib/budget/historyRead'
 import { planImportDetailed } from '../../../src/lib/budget/import'
 import { SQL, accountsOf, decide, rulesOf, type State } from '../src/apply'
-import { recategorizeStatements } from '../src/recategorize'
+import { STMT_EVIDENCE_ENDS, STMT_EVIDENCE_SQL, recategorizeStatements } from '../src/recategorize'
 import type { BankTxn } from '../src/sync'
 
 const NOW = new Date('2026-12-02T05:05:00Z')
@@ -143,5 +144,137 @@ describe('a synced row, a statement row at load and a statement row in the pass 
     expect(a.categoryId).toBe('shopping')
     expect(await viaImport(GROCER, -5238)).toEqual(a)
     expect(await viaPass(GROCER, -5239)).toEqual(a)
+  })
+})
+
+// ---- the statement pass reads a bounded sample of the evidence (STMT_EVIDENCE_SQL), not all of it: what that costs in answers -------------------
+// The reference is the exact tally (HISTORY_SQL, which the load tool and the synced pass read). The statement pass's sample is the first and
+// last STMT_EVIDENCE_ENDS entries of the merchant's evidence index range. Contract (ADR 0009 "Amended 0.94.0"): it is exact for a merchant with
+// fewer than 2 x STMT_EVIDENCE_ENDS evidence rows; for more, it never files a category the exact tally would not (EDGE-S: it may give
+// none when the other categories hold more than 12 rows), and it gives the exact category whenever they hold 12 or fewer.
+type Spec = { cat: string | null; src: 'manual' | 'rule' | 'auto' | 'none'; kind?: string }
+const mkRows = (n: number, spec: Spec): Spec[] => Array.from({ length: n }, () => spec)
+
+/** Evidence-index rows (or any rows) for a merchant: one transaction per spec, in order; `as` overrides the stored merchant key and name. */
+function seedRows(desc: string, specs: readonly Spec[], as?: { key?: string; name?: string }): void {
+  const mk = keyOf(desc)
+  for (const s of specs) {
+    run(
+      `INSERT INTO transactions (id, account_id, import_id, posted_date, amount_cents, description, merchant_key, merchant_name, kind, kind_source, category_id,
+         category_source, confidence, needs_review, updated_at, updated_by) VALUES (?, 'chk', 'imp-old', '2026-10-05', ?, ?, ?, ?, ?, 'auto', ?, ?, 90, 0, ?, 'seed@example.com')`,
+      nextId(), -(5000 + seq), desc, as?.key ?? mk.key, as?.name ?? mk.name, s.kind ?? 'spend', s.cat, s.src, OLD)
+  }
+}
+
+/** The exact answer: HISTORY_SQL over the same data, tallied by the history layer, looked up as the classifier looks it up. */
+async function exact(desc: string): Promise<{ categoryId: string; tier: string } | null> {
+  const mk = lookupOf(desc)
+  const args = historyArgs([desc], [])
+  const h = historyFromRows(args ? await read(HISTORY_SQL, JSON.stringify(args.keys), JSON.stringify(args.names)) : [])
+  return lookupHistory(h, [mk.key], [mk.name])
+}
+/** The statement pass's answer: STMT_EVIDENCE_SQL for the one key and the one shown name, tallied by historyFromEnds. */
+async function sampled(desc: string): Promise<{ categoryId: string; tier: string } | null> {
+  const mk = lookupOf(desc)
+  const rows = await read(STMT_EVIDENCE_SQL, JSON.stringify(mk.key === '' ? [] : [mk.key]), JSON.stringify([storeNameKey(mk.name)]))
+  return lookupHistory(historyFromEnds(rows), [mk.key], [mk.name])
+}
+
+const BIG = 'MADE UP BIG MERCHANT'
+const manual = (cat: string, n: number): Spec[] => mkRows(n, { cat, src: 'manual' })
+
+describe('the bounded evidence read gives the exact answer, or none (the safe side)', () => {
+  it.each([
+    ['500 auto rows and 3 a person filed as groceries (the old rules-only case)', [...mkRows(500, { cat: 'shopping', src: 'auto' }), ...manual('groceries', 3)], 'groceries'],
+    ['300 filed under one category', manual('shopping', 300), 'shopping'],
+    ['300 under one category and one stray', [...manual('shopping', 150), ...manual('fuel', 1), ...manual('shopping', 150)], 'shopping'],
+    ['59 rows, 5 strays (a short range: both ends overlap)', [...manual('shopping', 54), ...manual('dining', 5)], 'shopping'],
+    ['60 rows, 5 strays (the ends just meet)', [...manual('shopping', 55), ...manual('dining', 5)], 'shopping'],
+    ['61 rows, 5 strays (one row unread)', [...manual('shopping', 56), ...manual('dining', 5)], 'shopping'],
+    ['100 rows and exactly 12 others, 6 below and 6 above in the index order (exact)', [...manual('dining', 6), ...manual('groceries', 88), ...manual('shopping', 6)], 'groceries'],
+    ['a single row a person filed', manual('fuel', 1), 'fuel'],
+    ['a single row a rule filed', mkRows(1, { cat: 'fuel', src: 'rule' }), null],
+    ['a 3-2 split', [...manual('fuel', 3), ...manual('shopping', 2)], null],
+    ['50 transfers a person filed as groceries do not count; the one spend row does', [...mkRows(50, { cat: 'groceries', src: 'manual', kind: 'transfer' }), ...manual('shopping', 1)], 'shopping'],
+    ['evidence of a rule and of a person agree', [...mkRows(40, { cat: 'groceries', src: 'rule' }), ...manual('groceries', 40)], 'groceries'],
+    ['no evidence at all, only auto rows', mkRows(200, { cat: 'groceries', src: 'auto' }), null],
+  ] as Array<[string, Spec[], string | null]>)('%s', async (_label, specs, want) => {
+    run('BEGIN')
+    seedRows(BIG, specs)
+    run('COMMIT')
+    expect((await exact(BIG))?.categoryId ?? null, 'the exact tally').toBe(want)
+    expect((await sampled(BIG))?.categoryId ?? null, 'the bounded read').toBe(want)
+  })
+
+  it('EDGE-S: 13 others among 60 winners is the one place the bounded read gives none where the exact tally gives a category (never another category)', async () => {
+    run('BEGIN')
+    seedRows(BIG, [...manual('dining', 7), ...manual('groceries', 60), ...manual('shopping', 6)])
+    run('COMMIT')
+    expect((await exact(BIG))?.categoryId).toBe('groceries') // 60 of 73
+    expect(await sampled(BIG)).toBeNull() // the ends hold 47 of 60 (78%)
+  })
+
+  it('a key with evidence and no clear answer stops there: it does not fall through to a clear shown-name range', async () => {
+    run('BEGIN')
+    seedRows(BIG, [...manual('fuel', 3), ...manual('shopping', 2)]) // the key's own evidence: split
+    seedRows(BIG, manual('groceries', 100), { key: 'other-key' }) // the same shown name, another key: a clear range
+    run('COMMIT')
+    expect(await exact(BIG)).toBeNull()
+    expect(await sampled(BIG)).toBeNull()
+  })
+
+  it('a key with no evidence and a big shown-name range: the name decides', async () => {
+    run('BEGIN')
+    seedRows(BIG, manual('groceries', 100), { key: 'other-key' })
+    run('COMMIT')
+    expect(await exact(BIG)).toEqual({ categoryId: 'groceries', tier: 'name' })
+    expect(await sampled(BIG)).toEqual({ categoryId: 'groceries', tier: 'name' })
+  })
+
+  it('a property over 300 made-up merchants with 0 to 200 evidence rows of mixed sources, kinds and strays: the bounded answer is the exact answer, or none only on the EDGE-S side', async () => {
+    let state = 20260202
+    const rnd = (): number => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
+    const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(rnd() * xs.length)]
+    const CATS = ['groceries', 'shopping', 'fuel', 'dining'] as const
+    const PURITY = [1, 0.99, 0.97, 0.94, 0.9, 0.8, 0.6, 0.5] as const
+    const merchants: Array<{ desc: string; cats: Array<string | null> }> = []
+    run('BEGIN')
+    for (let i = 0; i < 300; i++) {
+      const desc = `${String.fromCharCode(65 + (i % 26), 65 + (Math.floor(i / 26) % 26))}Q PROPERTY STORE`
+      const t = rnd() < 0.15 ? Math.floor(rnd() * 6) : Math.floor(rnd() * 201)
+      const purity = pick(PURITY)
+      const dominant = pick(CATS)
+      const cats: Array<string | null> = []
+      const specs: Spec[] = []
+      for (let r = 0; r < t; r++) {
+        const src = pick(['manual', 'manual', 'manual', 'rule', 'rule', 'auto', 'none'] as const)
+        const kind = pick(['spend', 'spend', 'spend', 'spend', 'spend', 'refund', 'fee', 'transfer'] as const)
+        const cat = src === 'none' ? null : rnd() < purity ? dominant : pick(CATS.filter((c) => c !== dominant))
+        specs.push({ cat, src, kind })
+        cats.push(src !== 'manual' && src !== 'rule' || kind === 'transfer' || cat === null ? null : cat) // null = not evidence
+      }
+      seedRows(desc, specs)
+      merchants.push({ desc, cats })
+    }
+    run('COMMIT')
+    let exactHits = 0, edgeS = 0, big = 0
+    for (const m of merchants) {
+      const evidenceCats = m.cats.filter((c): c is string => c !== null)
+      const want = await exact(m.desc)
+      const got = await sampled(m.desc)
+      if (evidenceCats.length >= 2 * STMT_EVIDENCE_ENDS) big++
+      if (got !== null) { expect(got, `${m.desc} (${evidenceCats.length} evidence rows): a category the exact tally does not give`).toEqual(want); exactHits++ }
+      if (got === null && want !== null) {
+        // the safe side is only allowed where the sample is a sample: 60 or more evidence rows, and the others hold more than 12
+        const others = evidenceCats.filter((c) => c !== want.categoryId).length
+        expect(evidenceCats.length, `${m.desc}: gave none for a ${evidenceCats.length}-row merchant`).toBeGreaterThanOrEqual(2 * STMT_EVIDENCE_ENDS)
+        expect(others, `${m.desc}: gave none with only ${others} other rows`).toBeGreaterThan(12)
+        edgeS++
+      }
+      if (evidenceCats.length < 2 * STMT_EVIDENCE_ENDS) expect(got, `${m.desc}: short ranges are exact`).toEqual(want)
+    }
+    expect(big, 'the fixture has big merchants').toBeGreaterThan(80)
+    expect(exactHits, 'the fixture has answers').toBeGreaterThan(100)
+    expect(edgeS, 'the fixture reaches the safe side too (else the property proves less than it says)').toBeGreaterThan(0)
   })
 })
