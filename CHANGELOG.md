@@ -10,9 +10,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Debt types** — each debt on the Assets page shows a type such as Mortgage, Home equity or Auto loan and where it came from, and you can set it yourself.
 - **Interest by debt** — each bar in the yearly interest chart is split by debt, and tapping a segment names the debt and its share.
 - **One count per account** — when a bank-fed account looks like the same account as a statement account, Assets shows a note and a button that counts it once.
+- **Tax estimate from your W-2** — typing last year's W-2 boxes (wages, state wages and state tax, filing status, birth year) under Tax estimate details fills the what-if's federal rate, state rate and early-withdrawal penalty for retirement accounts; every figure is an estimate, not tax advice.
+- **Expected return filled in** — investment and retirement assets start with the long-run US stock average as the expected return, labelled as a past average and not a forecast.
 
 ### Changed
-- **What-if fills itself** — the payment per month, the amount to withdraw, the penalty and the tax rates start filled from your pulled data, each with its source, and stay editable.
+- **What-if fills itself** — the payment per month and the amount to withdraw start filled from your pulled data, each with its source, and stay editable; the early-withdrawal penalty starts filled for every asset, and the federal and state tax rates start at 0 for taxable cash and savings, while tax later starts at 0 for every asset except retirement accounts.
 
 ## [0.96.0] — 2026-12-02
 
