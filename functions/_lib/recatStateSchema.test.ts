@@ -14,8 +14,8 @@ const master = (d: DatabaseSync): Array<{ type: string; name: string; sql: strin
   d.prepare(`SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name <> 'd1_migrations' ORDER BY type, name`).all() as never
 
 describe('0010 recat_state', () => {
-  it('is the newest file here, applies over everything before it, and is additive (only the table and four indexes are new)', () => {
-    expect(files.at(-1)).toBe(FILE)
+  it('is in the series, applies over everything before it, and is additive (only the table and four indexes are new)', () => {
+    expect(files).toContain(FILE)
     const d = before()
     const was = master(d)
     d.exec(SQL_0010)

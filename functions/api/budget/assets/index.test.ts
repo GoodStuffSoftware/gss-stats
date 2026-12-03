@@ -124,6 +124,46 @@ describe('aprSource', () => {
   })
 })
 
+describe('debt type and possible duplicates', () => {
+  const real = (id: string, kind: string, last4: string | null) =>
+    db.sqlite.prepare(`INSERT INTO accounts (id, label, kind, person_id, last4, is_debt, in_spending, sort) VALUES (?, ?, ?, 'alex', ?, 1, 0, 5)`).run(id, `Debt ${id}`, kind, last4)
+  const fed = (id: string, accountId: string, o: { subtype?: string; mask?: string } = {}) =>
+    seedBankAccount(db, { id, itemId: 'i000000000000a001', type: 'loan', subtype: o.subtype ?? 'home equity', mask: o.mask ?? '0009', sync: 'on', accountId, plaidAccountId: `fake_${id}` })
+  const stmt = (id: string) =>
+    db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents) VALUES ('${id}', '2026-11-01', '${day(2)}', 100000)`)
+
+  it('each debt carries its type and where it came from (the bank subtype, the account kind, a person\'s choice)', async () => {
+    real('stmt-loc', 'line_of_credit', '0009'); real('bk-heloc', 'loan', '0009'); real('card-1', 'card', '0003')
+    fed('b000000000000c009', 'bk-heloc')
+    db.exec("UPDATE accounts SET debt_type = 'auto', debt_type_by = 'x@example.com' WHERE id = 'card-1'")
+    const by = Object.fromEntries((await load()).debts.map((d) => [d.accountId, [d.debtType, d.debtTypeFrom]]))
+    expect(by).toEqual({ 'stmt-loc': ['line_of_credit', 'account'], 'bk-heloc': ['home_equity', 'bank'], 'card-1': ['auto', 'person'] })
+  })
+
+  it('lists the pair: keep = the statement side, copy = the bank-fed side with no statements', async () => {
+    real('stmt-loc', 'line_of_credit', '0009'); real('bk-heloc', 'loan', '0009'); stmt('stmt-loc')
+    fed('b000000000000c009', 'bk-heloc')
+    expect((await load()).possibleDuplicates).toEqual([{ keepId: 'stmt-loc', copyId: 'bk-heloc' }])
+  })
+
+  it('no pair when the bank side has a statement, both are bank-fed, a third shares the last 4, or the types are unrelated', async () => {
+    real('stmt-loc', 'line_of_credit', '0009'); real('bk-heloc', 'loan', '0009'); stmt('stmt-loc'); stmt('bk-heloc')
+    fed('b000000000000c009', 'bk-heloc')
+    expect((await load()).possibleDuplicates).toEqual([])
+    db.exec("DELETE FROM statements WHERE account_id = 'bk-heloc'")
+    expect((await load()).possibleDuplicates.length).toBe(1)
+    real('third', 'line_of_credit', '0009')
+    expect((await load()).possibleDuplicates).toEqual([])
+    db.exec("DELETE FROM accounts WHERE id = 'third'")
+    fed('b000000000000c010', 'stmt-loc', { mask: '0009' })
+    expect((await load()).possibleDuplicates).toEqual([]) // both bank-fed
+    db.exec("DELETE FROM bank_accounts WHERE id = 'b000000000000c010'")
+    expect((await load()).possibleDuplicates.length).toBe(1)
+    db.exec("UPDATE accounts SET debt_type = 'student' WHERE id = 'bk-heloc'; UPDATE accounts SET debt_type = 'card' WHERE id = 'stmt-loc'") // student vs card: no shared family
+    expect((await load()).possibleDuplicates).toEqual([])
+  })
+})
+
 describe('stale and canEdit', () => {
   it('stale: a balance older than 3 days, or an Item that needs reconnecting; fresh is not', async () => {
     bank('b000000000000c001', { asOf: iso(1) })

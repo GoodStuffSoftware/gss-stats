@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { CATEGORY_PALETTE, NONE_COLOR, OTHER_COLOR, shadeOf } from './colors'
-import { debtSlices, foldSlices, formatApr, MAX_SLICES, OTHER_KEY, purchaseLabel, shortDate, spendingSlices } from './pieModel'
+import { debtSlices, foldSlices, formatApr, interestAriaLabel, interestBarConfig, type InterestBarInput, MAX_SLICES, OTHER_KEY, purchaseLabel, shortDate, spendingSlices } from './pieModel'
 import { rowDotColor } from './tableModel'
 import { UNCATEGORIZED, type Category, type DebtSlice, type SummaryResponse, type Txn } from './types'
 
@@ -102,6 +102,60 @@ describe('debtSlices', () => {
   it('formats a rate from basis points', () => {
     expect(formatApr(1999)).toBe('19.99%')
     expect(formatApr(0)).toBe('0.00%')
+  })
+})
+
+describe('interestBarConfig / interestAriaLabel', () => {
+  const bars: InterestBarInput[] = [
+    { label: 'Mortgage', cents: 150_000, parts: [{ accountId: 'm1', name: 'Home loan ••0006', cents: 100_000 }, { accountId: 'm2', name: 'Second loan ••0010', cents: 50_000 }] },
+    { label: 'Card', cents: 123_400, parts: [{ accountId: 'c1', name: 'Card A ••0003', cents: 123_400 }] },
+  ]
+  const cfg = (dark = false) => interestBarConfig(bars, dark) as unknown as {
+    type: string
+    data: { labels: string[]; datasets: Array<{ label: string; data: Array<number | null>; backgroundColor: string; stack: string }> }
+    options: {
+      interaction: { mode: string; intersect: boolean }
+      plugins: { legend: { display: boolean }; tooltip: { mode: string; intersect: boolean; callbacks: { label: (c: unknown) => string; footer: (i: unknown[]) => string } } }
+      scales: { x: { stacked: boolean }; y: { stacked: boolean } }
+    }
+  }
+
+  it('one dataset per debt, stacked on one stack; each is non-null only at its own bar', () => {
+    const c = cfg()
+    expect(c.type).toBe('bar')
+    expect(c.data.labels).toEqual(['Mortgage', 'Card'])
+    expect(c.data.datasets.map((d) => d.label)).toEqual(['Home loan ••0006', 'Second loan ••0010', 'Card A ••0003'])
+    expect(c.data.datasets.map((d) => d.data)).toEqual([[1000, null], [500, null], [null, 1234]])
+    expect(new Set(c.data.datasets.map((d) => d.stack))).toEqual(new Set(['interest']))
+    expect(new Set(c.data.datasets.map((d) => d.backgroundColor)).size).toBe(3) // one colour per debt
+    expect(c.options.scales.x.stacked).toBe(true)
+    expect(c.options.scales.y.stacked).toBe(true)
+    expect(c.options.plugins.legend.display).toBe(false)
+    expect(c.options.interaction).toEqual({ mode: 'nearest', intersect: true })
+    expect(c.options.plugins.tooltip).toMatchObject({ mode: 'nearest', intersect: true })
+  })
+
+  it('the tooltip names the one debt and its amount; the footer gives the bar total', () => {
+    const t = cfg().options.plugins.tooltip.callbacks
+    expect(t.label({ dataset: { label: 'Home loan ••0006' }, raw: 1000 })).toBe('Home loan ••0006: $1,000.00')
+    expect(t.footer([{ dataIndex: 0 }])).toBe('Total $1,500.00')
+    expect(t.footer([{ dataIndex: 1 }])).toBe('Total $1,234.00')
+    expect(t.footer([])).toBe('')
+  })
+
+  it('one debt per bar still draws one dataset; no bars give no datasets; dark mode changes only the ink', () => {
+    const one = interestBarConfig([bars[1]], false) as unknown as { data: { datasets: unknown[] } }
+    expect(one.data.datasets.length).toBe(1)
+    const none = interestBarConfig([], false) as unknown as { data: { datasets: unknown[] } }
+    expect(none.data.datasets).toEqual([])
+    expect(cfg(true).data.datasets).toEqual(cfg(false).data.datasets)
+  })
+
+  it('the text equivalent lists each type with its total and its debts', () => {
+    expect(interestAriaLabel(bars)).toBe(
+      'Yearly interest by debt type, about: Mortgage $1,500.00 (Home loan ••0006 $1,000.00; Second loan ••0010 $500.00); Card $1,234.00 (Card A ••0003 $1,234.00)',
+    )
+    expect(interestAriaLabel([])).toBe('Yearly interest by debt type, about')
   })
 })
 

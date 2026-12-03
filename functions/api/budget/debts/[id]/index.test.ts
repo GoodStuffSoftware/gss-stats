@@ -1,7 +1,11 @@
-// GET /api/budget/debts/:id on the node:sqlite D1 fake (synthetic data).
+// GET and PATCH /api/budget/debts/:id on the node:sqlite D1 fake (synthetic data).
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { DebtDetail } from '../../../../../src/lib/budget/types'
+import { emptyContext, syntheticRequest } from '../../../../../src/lib/budget/__fixtures__/synthetic'
+import { planImport } from '../../../../../src/lib/budget/import'
+import { renderPlanSql } from '../../../../../src/lib/budget/sqlFile'
+import type { AssetsResponse, DebtDetail } from '../../../../../src/lib/budget/types'
 import { callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb } from '../../../../_lib/testing/budgetDb'
+import { onRequest as assetsRoute } from '../../assets/index'
 import { onRequest } from './index'
 
 let db: FakeBudgetDb
@@ -66,12 +70,78 @@ describe('GET /api/budget/debts/:id', () => {
     }
   })
 
-  it('only GET and HEAD (405 with Allow), 403 without identity', async () => {
-    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+  it('only GET, PATCH and HEAD (405 with Allow), 403 without identity', async () => {
+    for (const method of ['POST', 'PUT', 'DELETE']) {
       const res = await callRoute(onRequest, db, '/api/budget/debts/card-a', { method, params: { id: 'card-a' }, body: {} })
       expect(res.status).toBe(405)
-      expect(res.headers.get('Allow')).toBe('GET, HEAD')
+      expect(res.headers.get('Allow')).toBe('GET, PATCH, HEAD')
     }
     expect((await get('card-a', { email: null })).status).toBe(403)
+    expect((await patch('card-a', { debtType: 'card' }, { email: null })).status).toBe(403)
+  })
+})
+
+const patch = (id: string, body: unknown, over: { email?: string | null } = {}) =>
+  callRoute(onRequest, db, `/api/budget/debts/${id}`, { method: 'PATCH', params: { id }, body, ...over })
+const assetDebt = async (id: string) =>
+  (await json<AssetsResponse>(await callRoute(assetsRoute as never, db, '/api/budget/assets'))).debts.find((d) => d.accountId === id)!
+const stored = (id: string) => db.get<{ debt_type: string | null; debt_type_by: string | null; debt_type_at: string | null }>(
+  'SELECT debt_type, debt_type_by, debt_type_at FROM accounts WHERE id = ?', id)!
+
+describe('PATCH /api/budget/debts/:id (a person sets the debt type)', () => {
+  it('sets the type, stamps who and when, and the assets read shows it as the person\'s choice', async () => {
+    expect(await assetDebt('loc-a')).toMatchObject({ debtType: 'line_of_credit', debtTypeFrom: 'account' })
+    const res = await patch('loc-a', { debtType: 'mortgage' })
+    expect(res.status).toBe(200)
+    expect(await json(res)).toEqual({ ok: true, debtType: 'mortgage' })
+    expect(stored('loc-a')).toMatchObject({ debt_type: 'mortgage', debt_type_by: 'user-a@example.com' })
+    expect(stored('loc-a').debt_type_at).toMatch(/^\d{4}-\d\d-\d\dT/)
+    expect(await assetDebt('loc-a')).toMatchObject({ debtType: 'mortgage', debtTypeFrom: 'person' })
+  })
+
+  it('null clears the choice and the derived type returns', async () => {
+    await patch('loc-a', { debtType: 'auto' })
+    const res = await patch('loc-a', { debtType: null })
+    expect(res.status).toBe(200)
+    expect(stored('loc-a').debt_type).toBeNull()
+    expect(await assetDebt('loc-a')).toMatchObject({ debtType: 'line_of_credit', debtTypeFrom: 'account' })
+  })
+
+  it('400 for an unknown type, a missing field or a non-string value; nothing is written', async () => {
+    for (const body of [{ debtType: 'boat' }, {}, { debtType: 7 }, { debtType: '' }]) {
+      const res = await patch('loc-a', body)
+      expect(res.status, JSON.stringify(body)).toBe(400)
+    }
+    expect(stored('loc-a').debt_type).toBeNull()
+  })
+
+  it('404 for an account that is not a debt, an unknown or malformed id, or an archived debt', async () => {
+    for (const id of ['chk-a', 'nope', "x'; --", 'a'.repeat(100)]) {
+      const res = await patch(id, { debtType: 'card' })
+      expect(res.status, id).toBe(404)
+      expect((await json<{ error: string }>(res)).error).toBe('not_found')
+    }
+    db.exec("UPDATE accounts SET archived = 1 WHERE id = 'loc-a'")
+    expect((await patch('loc-a', { debtType: 'card' })).status).toBe(404)
+    expect(stored('chk-a').debt_type).toBeNull()
+  })
+
+  it('migration 0011: the column accepts NULL and each debt type and rejects anything else; the by-column is 1 to 254 characters', () => {
+    const set = (v: string | null) => db.sqlite.prepare("UPDATE accounts SET debt_type = ? WHERE id = 'loc-a'").run(v)
+    for (const v of [null, 'mortgage', 'home_equity', 'auto', 'student', 'card', 'line_of_credit', 'personal', 'loan', 'other']) expect(() => set(v), String(v)).not.toThrow()
+    for (const v of ['boat', '', 'Mortgage']) expect(() => set(v), v).toThrow()
+    expect(() => db.exec("UPDATE accounts SET debt_type_by = '' WHERE id = 'loc-a'")).toThrow()
+    expect(() => db.sqlite.prepare("UPDATE accounts SET debt_type_by = ? WHERE id = 'loc-a'").run('x'.repeat(255))).toThrow()
+    expect(() => db.exec("UPDATE accounts SET debt_type_by = 'a@example.com', debt_type_at = '2026-12-01T00:00:00.000Z' WHERE id = 'loc-a'")).not.toThrow()
+  })
+
+  it('a statement re-import (changed kind and label) keeps the person\'s choice', async () => {
+    await patch('loc-a', { debtType: 'home_equity' })
+    const plan = await planImport(syntheticRequest('imp-synth-1', true), emptyContext(), 'x@example.com', '2026-12-06T10:00:00.000Z')
+    const accounts = plan.accounts.map((a) => (a.id === 'loc-a' ? { ...a, kind: 'loan' as const, label: 'Renamed line' } : a))
+    db.exec(renderPlanSql({ ...plan, accounts, txns: [], statements: [], pairs: [], rules: [], categories: [], rowsIn: 0 }))
+    expect(db.get('SELECT kind, label FROM accounts WHERE id = ?', 'loc-a')).toEqual({ kind: 'loan', label: 'Renamed line' }) // the re-import did run
+    expect(stored('loc-a')).toMatchObject({ debt_type: 'home_equity', debt_type_by: 'user-a@example.com' })
+    expect(await assetDebt('loc-a')).toMatchObject({ debtType: 'home_equity', debtTypeFrom: 'person' })
   })
 })
