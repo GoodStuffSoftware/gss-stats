@@ -586,11 +586,14 @@ function headDown(col: EditableColumn<R>, e: PointerEvent) {
   window.addEventListener('pointermove', pressMove)
   window.addEventListener('pointerup', pressUp)
   window.addEventListener('pointercancel', pressCancel)
+  window.addEventListener('blur', pressAbort)
+  window.addEventListener('keydown', pressKey)
   // Non-passive: once a column is lifted a touch move must not scroll the page (it cannot be stopped after the browser starts to scroll).
   window.addEventListener('touchmove', pressTouchMove, { passive: false })
 }
 function pressMove(e: PointerEvent) {
   if (!press || e.pointerId !== press.id) return
+  if (!press.touch && e.buttons === 0) { pressEnd(false); return } // the button was released outside the window
   press.x = e.clientX
   press.y = e.clientY
   if (dragKey.value !== null) {
@@ -610,6 +613,12 @@ function pressUp(e: PointerEvent) {
   if (!press || e.pointerId !== press.id) return
   pressEnd(true)
 }
+function pressAbort() {
+  pressEnd(false)
+}
+function pressKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') pressEnd(false)
+}
 function pressCancel(e: PointerEvent) {
   if (!press || e.pointerId !== press.id) return
   pressEnd(false)
@@ -624,6 +633,8 @@ function pressEnd(drop: boolean) {
   window.removeEventListener('pointermove', pressMove)
   window.removeEventListener('pointerup', pressUp)
   window.removeEventListener('pointercancel', pressCancel)
+  window.removeEventListener('blur', pressAbort)
+  window.removeEventListener('keydown', pressKey)
   window.removeEventListener('touchmove', pressTouchMove)
   const lifted = dragKey.value !== null
   dragKey.value = null
