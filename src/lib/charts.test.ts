@@ -301,23 +301,27 @@ describe('outside labels', () => {
     tail,
     geom: { cx: 260, cy: 200, innerRadius: 80, outerRadius: 140, startAngle: mid - span / 2, endAngle: mid + span / 2 },
   })
-  const rectOf = (l: ReturnType<typeof placeOutsideLabels>[number]) => {
-    const w = l.nameW + (l.tail ? 4 + l.tailW : 0)
+  const rectsOf = (l: ReturnType<typeof placeOutsideLabels>[number]) => {
+    const twoLine = l.tail !== '' && l.tailY !== l.y
+    const w = twoLine ? l.nameW : l.nameW + (l.tail ? 4 + l.tailW : 0)
     const x0 = l.side === 1 ? l.x : l.x - w
-    return { x0, x1: x0 + w, y0: l.y - 6.5, y1: l.y + 6.5 }
+    const rects = [{ x0, x1: x0 + w, y0: l.y - 6.5, y1: l.y + 6.5 }]
+    if (twoLine) rects.push({ x0: l.tailX, x1: l.tailX + l.tailW, y0: l.tailY - 6.5, y1: l.tailY + 6.5 })
+    return rects
   }
   // An independent check: no two boxes overlap, every box is inside the chart and clear of the ring.
-  function expectClean(labels: ReturnType<typeof placeOutsideLabels>) {
-    const rects = labels.map(rectOf)
+  function expectClean(labels: ReturnType<typeof placeOutsideLabels>, ring = { cx: 260, cy: 200, r: 140 }, size = SIZE) {
+    for (const l of labels) if (l.tail && l.tailY === l.y) expect(l.tailX).toBeCloseTo(l.side === 1 ? l.x + l.nameW + 4 : l.x - l.tailW, 9) // one line: beside the name
+    const rects = labels.flatMap(rectsOf)
     rects.forEach((r, i) => {
       expect(r.x0).toBeGreaterThanOrEqual(0)
-      expect(r.x1).toBeLessThanOrEqual(SIZE.w)
+      expect(r.x1).toBeLessThanOrEqual(size.w)
       expect(r.y0).toBeGreaterThanOrEqual(0)
-      expect(r.y1).toBeLessThanOrEqual(SIZE.h)
+      expect(r.y1).toBeLessThanOrEqual(size.h)
       // the point of the box nearest the ring's centre is clear of the ring
-      const nx = Math.min(Math.max(260, r.x0), r.x1)
-      const ny = Math.min(Math.max(200, r.y0), r.y1)
-      expect(Math.hypot(nx - 260, ny - 200)).toBeGreaterThanOrEqual(140)
+      const nx = Math.min(Math.max(ring.cx, r.x0), r.x1)
+      const ny = Math.min(Math.max(ring.cy, r.y0), r.y1)
+      expect(Math.hypot(nx - ring.cx, ny - ring.cy)).toBeGreaterThanOrEqual(ring.r)
       rects.slice(i + 1).forEach((o) => {
         const apart = r.x1 <= o.x0 || o.x1 <= r.x0 || r.y1 <= o.y0 || o.y1 <= r.y0
         expect(apart).toBe(true)
@@ -341,6 +345,7 @@ describe('outside labels', () => {
     expect(spreadRows([198, 199], 15, 10, 200)).toEqual([185, 200]) // and from the bottom
     expect(spreadRows([1, 2, 3, 4], 15, 10, 50)).toBeNull() // 4 rows need 45 px, 40 are there
     expect(spreadRows([], 15, 10, 50)).toEqual([])
+    expect(spreadRows([50, 40], 15, 0, 200)).toEqual([37.5, 52.5]) // list order kept: the second row stays below the first
   })
 
   it('a small slice on each side gets its name and share on a leader that starts on its edge', () => {
@@ -377,21 +382,61 @@ describe('outside labels', () => {
     expect(placeOutsideLabels([slice(0, 0.1, 0, 'Home & garden', '4%')], { w: 430, h: 400 }, FONTS, measure)).toEqual([])
   })
 
-  it('the share goes first: the whole name is shown when it fits without the share, and is cut only when even it does not', () => {
+  it('the share goes on the row under the whole name when it does not fit beside it; the name is cut only when even it does not fit', () => {
     const name = 'Home & garden' // 78 px; the share adds 16 more
-    const wide = { w: 495, h: 400 } // 82 px of room: the name fits, the name and the share do not
-    const [bare] = placeOutsideLabels([slice(0, 0.1, 0, name, '4%')], wide, FONTS, measure)
-    expect(bare.name).toBe(name)
-    expect(bare.tail).toBe('')
-    expect(bare.tailW).toBe(0)
-    expect(bare.x + bare.nameW).toBeLessThanOrEqual(wide.w)
-    const roomy = { w: 520, h: 400 } // room for both: nothing is dropped
+    const wide = { w: 495, h: 400 } // 81 px of room: the name fits, the name and the share do not
+    const [two] = placeOutsideLabels([slice(0, 0.1, 0, name, '4%')], wide, FONTS, measure)
+    expect(two).toMatchObject({ name, tail: '4%', x: 412, y: 200, nameW: 78, tailW: 12, tailX: 478, tailY: 215 })
+    expect(two.tailX + two.tailW).toBe(two.x + two.nameW) // flush with the name's end
+    expect(Math.max(...two.line.map(([x]) => x))).toBeLessThan(two.tailX) // its own leader never reaches the share
+    expectClean([two], undefined, wide)
+    const roomy = { w: 520, h: 400 } // room for both on one row: unchanged
     const [both] = placeOutsideLabels([slice(0, 0.1, 0, name, '4%')], roomy, FONTS, measure)
-    expect([both.name, both.tail]).toEqual([name, '4%'])
-    const tight = { w: 485, h: 400 } // 72 px: not even the bare name fits, so it is cut and keeps its share
+    expect([both.name, both.tail, both.tailY]).toEqual([name, '4%', both.y])
+    const tight = { w: 485, h: 400 } // 72 px: not even the bare name fits, so it is cut and keeps its share beside it: unchanged
     const [cut] = placeOutsideLabels([slice(0, 0.1, 0, name, '4%')], tight, FONTS, measure)
     expect(cut.name.endsWith('…')).toBe(true)
-    expect(cut.tail).toBe('4%')
+    expect([cut.tail, cut.tailY]).toEqual(['4%', cut.y])
+  })
+
+  it('on the left the share row is flush with the name\'s outer (left) end', () => {
+    const geom = { cx: 235, cy: 200, innerRadius: 80, outerRadius: 140, startAngle: Math.PI - 0.05, endAngle: Math.PI + 0.05 }
+    const [l] = placeOutsideLabels([{ index: 0, name: 'Home & garden', tail: '4%', geom }], SIZE, FONTS, measure)
+    expect(l).toMatchObject({ side: -1, x: 83, name: 'Home & garden', tail: '4%', nameW: 78, tailX: 5 })
+    expect(l.y).toBeCloseTo(200, 6)
+    expect(l.tailY).toBeCloseTo(215, 6)
+    expect(l.tailX).toBe(l.x - l.nameW)
+    expectClean([l], { cx: 235, cy: 200, r: 140 })
+  })
+
+  it('with no room for a second row the share is left off and the whole name stays', () => {
+    const geom = { cx: 50, cy: 15, innerRadius: 5, outerRadius: 10, startAngle: -0.05, endAngle: 0.05 }
+    const [l] = placeOutsideLabels([{ index: 0, name: 'Home & garden', tail: '4%', geom }], { w: 154, h: 30 }, FONTS, measure)
+    expect([l.name, l.tail, l.tailW]).toEqual(['Home & garden', '', 0])
+  })
+
+  it('a phone-width donut (made-up shares): the share that does not fit beside its name goes on the row below', () => {
+    const W = 256
+    const R = 76.5
+    const widths: Record<string, number> = { Savings: 41, Retirement: 54, '3%': 14, '10%': 21 }
+    const m = (_f: string, t: string) => widths[t] ?? t.length * 6
+    let a = -Math.PI / 2
+    const cands = ([[0, 'Savings', 0.03, '3%'], [1, 'Retirement', 0.1, '10%']] as const).map(([index, name, share, tail]) => {
+      const startAngle = a
+      a += share * 2 * Math.PI
+      return { index, name, tail, geom: { cx: W / 2, cy: W / 2, innerRadius: R * 0.58, outerRadius: R, startAngle, endAngle: a } }
+    })
+    const [sav, ret] = placeOutsideLabels(cands, { w: W, h: W }, FONTS, m)
+    expect([sav.name, sav.tail, ret.name, ret.tail]).toEqual(['Savings', '3%', 'Retirement', '10%'])
+    expect(sav.tailY).toBe(sav.y) // Savings stays on one row
+    expect(sav.y).toBeCloseTo(40.593, 2) // was 41.414: moved up to make room
+    expect(ret.x).toBeCloseTo(180.458, 2)
+    expect(ret.y).toBeCloseTo(55.593, 2)
+    expect(ret.tailX).toBeCloseTo(213.458, 2)
+    expect(ret.tailY).toBeCloseTo(70.593, 2)
+    expect(ret.tailX + ret.tailW).toBeCloseTo(ret.x + ret.nameW, 9)
+    expect(Math.max(...ret.line.map(([x]) => x))).toBeLessThan(ret.tailX)
+    expectClean([sav, ret], { cx: 128, cy: 128, r: 76.5 }, { w: W, h: W })
   })
 
   it('a full pie of small slices stays clean', () => {
@@ -403,6 +448,7 @@ describe('outside labels', () => {
   describe('the plugin', () => {
     function draw(items: { name: string; sub: string[]; tail?: string }[], arcs: object[], outside: object | undefined, width = SIZE.w) {
       const texts: string[] = []
+      const fills: [string, number, number][] = []
       let strokes = 0
       const ctx: any = {
         save() {},
@@ -414,11 +460,11 @@ describe('outside labels', () => {
         lineTo() {},
         stroke: () => strokes++,
         measureText: (t: string) => ({ width: t.length * 6 }),
-        fillText: (t: string) => texts.push(t),
+        fillText: (t: string, x: number, y: number) => { texts.push(t); fills.push([t, x, y]) },
       }
       const chart: any = { ctx, width, height: SIZE.h, data: { datasets: [{ backgroundColor: arcs.map(() => '#E9C46A') }] }, getDatasetMeta: () => ({ data: arcs }) }
       arcLabelsPlugin({ 0: items }, { fit: true, nameFont: FONTS.name, subFont: FONTS.tail, ...(outside ? { outside } : {}) } as never).afterDatasetsDraw(chart)
-      return { texts: texts.join('|'), strokes }
+      return { texts: texts.join('|'), strokes, fills }
     }
     const arc = (mid: number, span: number) => ({ x: 260, y: 200, innerRadius: 80, outerRadius: 140, startAngle: mid - span / 2, endAngle: mid + span / 2 })
     const OUT = { ink: '#111111', line: '#555555' }
@@ -435,11 +481,19 @@ describe('outside labels', () => {
       expect(r.strokes).toBe(1)
     })
 
-    it('draws the whole name alone when only the share would not fit with it', () => {
+    it('draws the share under the whole name when it would not fit beside it, and beside it when it does', () => {
       const long = [{ name: 'Home & garden', sub: ['$80.00 · 3%', '$80.00', '3%'], tail: '3%' }]
-      expect(draw(long, [arc(-0.1, 0.1)], OUT, 495).texts).toContain('Home & garden')
-      expect(draw(long, [arc(-0.1, 0.1)], OUT, 495).texts).not.toContain('3%')
-      expect(draw(long, [arc(-0.1, 0.1)], OUT, 520).texts).toContain('Home & garden|3%')
+      const at = (r: ReturnType<typeof draw>, t: string) => r.fills.find(([s]) => s === t)!
+      const narrow = draw(long, [arc(-0.1, 0.1)], OUT, 495)
+      expect(narrow.texts).toContain('Home & garden|3%')
+      const [, nx, ny] = at(narrow, 'Home & garden')
+      const [, tx, ty] = at(narrow, '3%')
+      expect(ty).toBeCloseTo(ny + 15, 6) // the next row
+      expect(tx + 12).toBeCloseTo(nx + 78, 6) // flush with the name's end
+      const wide = draw(long, [arc(-0.1, 0.1)], OUT, 520)
+      expect(wide.texts).toContain('Home & garden|3%')
+      expect(at(wide, '3%')[2]).toBe(at(wide, 'Home & garden')[2]) // same row
+      expect(at(wide, '3%')[1]).toBeCloseTo(at(wide, 'Home & garden')[1] + 78 + 4, 6)
     })
 
     it('without the option nothing is drawn outside, and while not ready nothing is', () => {

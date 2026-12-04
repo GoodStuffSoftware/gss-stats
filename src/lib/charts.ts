@@ -362,11 +362,12 @@ export function fitArcLabel(g: ArcGeom, item: ArcItem, fonts: { name: string; su
 }
 
 // ── Outside labels (opt-in: ArcLabelOptions.outside, with `fit`) ───────────────────────────────────────
-// A slice that got no label inside gets one outside the ring, at the end of a short leader line: its name and its share (when
-// the room is short the share goes first, and the name is cut with an ellipsis only when even it does not fit). Labels sit in a column on each side of the ring, one row
-// per label, as near their slice's own height as the rows allow (spreadRows). A label is never drawn over another,
-// over the ring or past the chart's edge: when there is no room for all of them, the smallest slices' labels go
-// (placeOutsideLabels).
+// A slice that got no label inside gets one outside the ring, at the end of a short leader line: its name and its share. When the
+// share does not fit beside the whole name it goes on the row under the name, flush with the name's outer end, where the rows have
+// room (for every such label on that side, or for none); failing that the share is left off, and the name is cut with an ellipsis
+// only when even it does not fit. Labels sit in a column on each side of the ring, one row per line, as near their slice's own height
+// as the rows allow (spreadRows). A label is never drawn over another, over the ring or past the chart's edge: when there is no room
+// for all of them, the smallest slices' labels go (placeOutsideLabels).
 export interface OutsideCandidate {
   index: number
   name: string
@@ -381,12 +382,15 @@ export interface OutsideLabel {
   line: [number, number][]
   x: number
   y: number
-  /** The name as drawn (maybe cut with an ellipsis) and the tail after it ('' and 0 wide when the share was dropped so
-   * the whole name fits). */
+  /** The name as drawn (maybe cut with an ellipsis) and the share ('' and 0 wide when it was left off). */
   name: string
   tail: string
   nameW: number
   tailW: number
+  /** Where the share is drawn: its left edge and its row's centre. Beside the name on the same row (tailY === y), or on the row under
+   * the whole name, flush with the name's outer end (tailY = y + one row). x and y when there is no share. */
+  tailX: number
+  tailY: number
 }
 const OUT_LEAD = 8 // px a leader runs radially out of the ring when it has to bend around
 const OUT_CLEAR = 3 // px kept between the ring and any label
@@ -408,7 +412,7 @@ export function ellipsize(text: string, maxW: number, measure: (t: string) => nu
   return null
 }
 
-/** Rows `pitch` apart, in the order of `ideal` (ascending), each as near its ideal centre as the others allow
+/** Rows `pitch` apart, in the given order (normally ascending `ideal`; a row listed after another is always placed below it), each as near its ideal centre as the others allow
  * (colliding rows are pooled around the mean of their ideals), all within lo..hi; null when they cannot fit. */
 export function spreadRows(ideal: number[], pitch: number, lo: number, hi: number): number[] | null {
   const n = ideal.length
@@ -451,6 +455,31 @@ export function placeOutsideLabels(
   const hi = size.h - OUT_EDGE - h / 2
   const result: OutsideLabel[] = []
   type Row = { c: OutsideCandidate; mid: number; span: number; ideal: number }
+  /** Pass 2 for one side: every label whose share pass 1 left off gets a second row for it, under the name. All or nothing: null (keep
+   * pass 1) when the rows do not fit, a share row does not sit right under its name, or any label would come out worse than in pass 1. */
+  const withShareLines = (group: Row[], first: OutsideLabel[], side: 1 | -1): OutsideLabel[] | null => {
+    const two = group.map((g, k) => first[k].tail === '' && g.c.tail !== '')
+    if (!two.some(Boolean)) return null
+    const rows: number[] = []
+    const at: number[] = []
+    group.forEach((g, k) => {
+      at.push(rows.length)
+      rows.push(g.ideal)
+      if (two[k]) rows.push(g.ideal + pitch)
+    })
+    const ys = spreadRows(rows, pitch, lo, hi)
+    if (!ys) return null
+    const out: OutsideLabel[] = []
+    for (let k = 0; k < group.length; k++) {
+      const y = ys[at[k]]
+      const tailY = two[k] ? ys[at[k] + 1] : undefined
+      if (tailY !== undefined && Math.abs(tailY - y - pitch) > 0.5) return null
+      const label = fitOutsideLabel(group[k].c, group[k].mid, y, side, h, size.w, fonts, measure, tailY)
+      if (!label || label.name !== first[k].name || (first[k].tail !== '' && label.tail === '')) return null
+      out.push(label)
+    }
+    return out
+  }
   for (const side of [1, -1] as const) {
     let group: Row[] = cands
       .filter((c) => c.geom.endAngle > c.geom.startAngle && (Math.cos((c.geom.startAngle + c.geom.endAngle) / 2) >= 0 ? 1 : -1) === side)
@@ -474,7 +503,7 @@ export function placeOutsideLabels(
         else failed = group[k]
       }
       if (!failed) {
-        result.push(...labels)
+        result.push(...(withShareLines(group, labels, side) ?? labels))
         break
       }
       const dropped: Row = failed
@@ -484,7 +513,8 @@ export function placeOutsideLabels(
   return result.sort((a, b) => a.index - b.index)
 }
 
-/** One label at height `y` on `side`: its leader and its text, or null when the room is too small for the name. */
+/** One label at height `y` on `side`: its leader and its text, or null when the room is too small for the name. With `tailY` the share
+ * goes on its own row at that height, under the whole name and flush with the name's outer end (null when either does not fit there). */
 function fitOutsideLabel(
   c: OutsideCandidate,
   mid: number,
@@ -494,15 +524,15 @@ function fitOutsideLabel(
   width: number,
   fonts: { name: string; tail: string },
   measure: ArcLabelMeasure,
+  tailY?: number,
 ): OutsideLabel | null {
   const g = c.geom
   const cos = Math.cos(mid)
   const sin = Math.sin(mid)
   const p0: [number, number] = [g.cx + (g.outerRadius + 1) * cos, g.cy + (g.outerRadius + 1) * sin]
-  // the label's box must clear the ring: judged at its edge nearest the ring's centre line
-  const dyMin = Math.max(0, Math.abs(y - g.cy) - h / 2)
-  const clear = Math.sqrt(Math.max(0, (g.outerRadius + OUT_CLEAR) ** 2 - dyMin ** 2))
-  const qx = g.cx + side * Math.max(clear, Math.abs(p0[0] - g.cx) + 3)
+  // a row's box must clear the ring: judged at its edge nearest the ring's centre line
+  const clearAt = (rowY: number) => Math.sqrt(Math.max(0, (g.outerRadius + OUT_CLEAR) ** 2 - Math.max(0, Math.abs(rowY - g.cy) - h / 2) ** 2))
+  const qx = g.cx + side * Math.max(clearAt(y), Math.abs(p0[0] - g.cx) + 3)
   const q: [number, number] = [qx, y]
   const t: [number, number] = [qx + side * OUT_TICK, y]
   // a leader that would double back into the ring bends around it first
@@ -512,16 +542,25 @@ function fitOutsideLabel(
   const start = t[0] + side * OUT_PAD
   const room = side === 1 ? width - OUT_EDGE - start : start - OUT_EDGE
   const nameOf = (s: string) => measure(fonts.name, s)
-  // The whole name beats the share: when the name would be cut to leave room for the share, the share goes first,
-  // and the name is cut only when even the bare name does not fit.
+  // The whole name beats the share: when the name would be cut to leave room for the share, the share goes under the name, or failing
+  // that is left off, and the name is cut only when even the bare name does not fit.
   const tailW = measure(fonts.tail, c.tail)
   const fullW = nameOf(c.name)
+  if (tailY !== undefined) {
+    if (!c.tail || fullW > room || tailW > room) return null
+    const blockW = Math.max(fullW, tailW)
+    const tailX = side === 1 ? start + blockW - tailW : start - blockW
+    const inner = side === 1 ? tailX : tailX + tailW
+    if (side * (inner - g.cx) < clearAt(tailY)) return null
+    return { index: c.index, side, line, x: start, y, name: c.name, tail: c.tail, nameW: fullW, tailW, tailX, tailY }
+  }
   if (fullW > room - tailW - OUT_SPACE && fullW <= room) {
-    return { index: c.index, side, line, x: start, y, name: c.name, tail: '', nameW: fullW, tailW: 0 }
+    return { index: c.index, side, line, x: start, y, name: c.name, tail: '', nameW: fullW, tailW: 0, tailX: start, tailY: y }
   }
   const name = ellipsize(c.name, room - tailW - OUT_SPACE, nameOf)
   if (name === null) return null
-  return { index: c.index, side, line, x: start, y, name, tail: c.tail, nameW: nameOf(name), tailW }
+  const nameW = nameOf(name)
+  return { index: c.index, side, line, x: start, y, name, tail: c.tail, nameW, tailW, tailX: side === 1 ? start + nameW + OUT_SPACE : start - tailW, tailY: y }
 }
 
 /** Per-plugin look. The defaults are the nested doughnut's, unchanged. */
@@ -610,12 +649,13 @@ export function arcLabelsPlugin(itemsByDataset: Record<number, ArcItem[]>, look:
       ctx.beginPath()
       l.line.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
       ctx.stroke()
-      const x0 = l.side === 1 ? l.x : l.x - (l.nameW + (l.tail ? OUT_SPACE + l.tailW : 0))
+      const twoLine = l.tail !== '' && l.tailY !== l.y
+      const x0 = l.side === 1 ? l.x : l.x - (l.tail && !twoLine ? l.nameW + OUT_SPACE + l.tailW : l.nameW)
       ctx.font = outsideFont
       ctx.fillText(l.name, x0, l.y)
       if (l.tail) {
         ctx.font = subFont
-        ctx.fillText(l.tail, x0 + l.nameW + OUT_SPACE, l.y)
+        ctx.fillText(l.tail, l.tailX, l.tailY)
       }
     }
     ctx.restore()
