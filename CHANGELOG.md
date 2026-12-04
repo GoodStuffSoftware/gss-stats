@@ -10,6 +10,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Merging a duplicate debt flags pending look-alikes too** — a pending bank row that moves with the merge is marked for review when a statement row of the same amount sits within 3 days of it.
 - **The debt type picker reads in full on a phone** — the first choice is now "Automatic", with a line under the box saying it takes the type from the bank, the account or its name.
 - **Pie labels outside the ring keep their share** — when the share does not fit beside a name it goes on the line under the name instead of being dropped, where the rows have room.
+- **The amount to withdraw starts at the smallest that covers the ticked debts** — it could start a cent or a few above that amount.
 
 ## [0.98.0] — 2026-12-02
 

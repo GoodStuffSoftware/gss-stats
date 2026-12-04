@@ -137,9 +137,23 @@ describe('withdraw gross-up', () => {
     expect(inHand(679_687)).toBe(500_000)
     expect(solveWithdrawCents(500_000, 10_000_000, f, 4, 10)).toBe(679_687)
   })
-  it('the federal rate at that amount is 12.44 and the panel box amount (defaultWithdrawCents) sits a few cents higher', () => {
+  it('the federal rate is 12.44 at the solved amount; the box follows that shown rate, and the rate there is 12.44 too', () => {
     expect(incrementalRatePct(T26, 'single', 6_000_000, 679_687)).toBe(12.44)
     expect(defaultWithdrawCents(500_000, 10_000_000, 12.44, 4, 10)).toBe(679_718)
+    expect(incrementalRatePct(T26, 'single', 6_000_000, 679_718)).toBe(12.44)
+  })
+  it('the solve is the smallest covering amount on the bracket table too (brute force)', () => {
+    const f = (w: number) => federalCents(T26, 'single', 6_000_000, w)
+    const inHand = (w: number) => w - f(w) - Math.round((w * 4) / 100) - Math.round((w * 10) / 100)
+    const MAXD = 600_000
+    const minW: number[] = []
+    for (let w = 0; minW.length <= MAXD; w++) {
+      const got = inHand(w)
+      while (minW.length <= MAXD && got >= minW.length) minW.push(w)
+    }
+    const bad: number[] = []
+    for (let d = 1; d <= MAXD; d += 97) if (solveWithdrawCents(d, 10_000_000, f, 4, 10) !== minW[d]) bad.push(d)
+    expect(bad).toEqual([])
   })
   it('a balance that cannot cover the debt gives the whole balance; tax and penalty that take everything give null', () => {
     expect(solveWithdrawCents(500_000, 300_000, f, 4, 10)).toBe(300_000)

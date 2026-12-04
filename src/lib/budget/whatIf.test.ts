@@ -13,8 +13,8 @@ describe('withdrawal breakdown', () => {
     expect(withdrawalBreakdown(200_000, 20, 5, 10)).toEqual({ federalCents: 40_000, stateCents: 10_000, penaltyCents: 20_000, inHandCents: 130_000 })
   })
   it('default amount covers the debts after tax and penalty, capped at the balance', () => {
-    // $1,000 owed, 35% out: 1000 / 0.65 = 1538.46..., rounded up to the cent = $1,538.47.
-    expect(defaultWithdrawCents(100_000, 1_000_000, 20, 5, 10)).toBe(153_847)
+    // $1,000 owed at 20 / 5 / 10: at $1,538.46 the parts $307.69 + $76.92 + $153.85 leave exactly $1,000.00 (a plain ceil gave a cent more).
+    expect(defaultWithdrawCents(100_000, 1_000_000, 20, 5, 10)).toBe(153_846)
     expect(defaultWithdrawCents(100_000, 100_000, 20, 5, 10)).toBe(100_000) // capped at the balance
     expect(defaultWithdrawCents(100_000, 100_000, 60, 30, 10)).toBeNull() // tax and penalty take it all
   })
@@ -279,5 +279,24 @@ describe('the default amount', () => {
     // $1,000.08 owed at 22 / 4.95 / 10: a plain ceil gave $1,586.17, which left 1 cent owed.
     const w = defaultWithdrawCents(100_008, 10_000_000, 22, 4.95, 10)!
     expect(withdrawalBreakdown(w, 22, 4.95, 10).inHandCents).toBeGreaterThanOrEqual(100_008)
+  })
+})
+
+describe('the default amount is the smallest that covers', () => {
+  it('matches a brute-force search for every debt up to $200.00 at several rate sets', () => {
+    const MAXD = 20_000
+    const bad: string[] = []
+    for (const [fed, st, pen] of [[12, 4, 10], [20, 5, 10], [22, 4.95, 10], [33.33, 7.77, 10], [37, 4, 10], [24, 6.5, 20]]) {
+      const minW: number[] = [] // minW[d] = the smallest w whose in hand is >= d
+      for (let w = 0; minW.length <= MAXD; w++) {
+        const got = withdrawalBreakdown(w, fed, st, pen).inHandCents
+        while (minW.length <= MAXD && got >= minW.length) minW.push(w)
+      }
+      for (let d = 1; d <= MAXD; d++) {
+        const w = defaultWithdrawCents(d, 10_000_000, fed, st, pen)
+        if (w !== minW[d]) bad.push(`${fed}/${st}/${pen} d=${d}: ${w} vs ${minW[d]}`)
+      }
+    }
+    expect(bad).toEqual([])
   })
 })

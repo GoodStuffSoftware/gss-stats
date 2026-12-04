@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_W_CENTS, federalAuto, federalBasisCents, PAY_LABEL, penaltyAuto, returnAuto, stateAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from './compareDefaults'
 import { householdFor } from './taxEstimate'
+import { defaultWithdrawCents } from './whatIf'
 import type { AssetRow, AssetType, TaxProfile, TaxType } from './types'
 
 const asset = (assetType: AssetType, taxType: TaxType | null): AssetRow => ({
@@ -71,6 +72,7 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
     expect(federalBasisCents(a, null, NOW, { debtCents: 100_000, statePct: 4, penaltyPct: 10 })).toBe(DEFAULT_W_CENTS)
     // $1,000 at 12% federal + 4% state + 10% penalty: about 1000 / 0.74; at $1,351.34 the parts are 162.16 + 54.05 + 135.13, leaving exactly $1,000.00.
     expect(federalBasisCents(a, HH, NOW, { debtCents: 100_000, statePct: 4, penaltyPct: 10 })).toBe(135_134)
+    expect(defaultWithdrawCents(100_000, 500_000, 12, 4, 10)).toBe(135_134) // the box at the shown 12% gives the same amount (F7)
   })
 })
 
