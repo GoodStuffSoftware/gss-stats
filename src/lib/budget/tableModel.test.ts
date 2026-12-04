@@ -79,7 +79,7 @@ describe('helpers', () => {
     const keys = (o?: { phoneTable?: boolean }) => budgetColumns(CATS, ACCOUNTS, o).map((c) => c.key)
     expect(keys({ phoneTable: true }).slice(0, 3)).toEqual(['postedDate', 'merchant', 'amountCents'])
     expect(keys({ phoneTable: true })).toHaveLength(keys().length)
-    expect(keys()).toEqual(['postedDate', 'merchant', 'note', 'account', 'category', 'amountCents', 'included'])
+    expect(keys()).toEqual(['postedDate', 'merchant', 'note', 'receipts', 'account', 'category', 'amountCents', 'included'])
     expect(keys({ phoneTable: false })).toEqual(keys())
   })
   it('columns: the phone table asks for Date, Merchant and Amount widths that fit a 390px screen together (the other columns scroll)', () => {

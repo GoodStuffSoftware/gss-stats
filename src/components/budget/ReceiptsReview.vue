@@ -17,6 +17,7 @@ import { receiptText } from '../../lib/budget/tableModel'
 import { receiptLabel, type ReceiptView } from '../../lib/budget/receiptView'
 import {
   applyReceipts,
+  skipText,
   deleteUpload,
   dismissReceipt,
   fetchReceipts,
@@ -44,23 +45,11 @@ const TABS = [
   { value: 'photos', label: 'My photos', testid: 'rr-tab-photos' },
 ]
 
-/** Plain words for each reason the server skipped a match. */
-const SKIP_TEXT: Record<string, string> = {
-  stale: 'Changed since loaded, refresh and try again.',
-  txn_linked: 'That bank row already has a receipt.',
-  incomplete_group: 'Part of a split purchase is missing, so none of it was linked.',
-  group_blocked: 'Another part of this split purchase cannot be linked, so none of it was.',
-  conflict: 'This receipt was already linked to another bank row, or a row changed meanwhile. Refresh and try again.',
-  too_many: 'This purchase is split over too many charges to apply here.',
-  not_found: 'This match is no longer there.',
-  not_suggested: 'This match is no longer a suggestion.',
-}
 /** Plain words for a photo's state in the My photos tab. */
 const STATE_TEXT: Record<string, string> = {
   pending: 'Being read', error: 'Could not be read', skipped: 'Not a receipt', no_total: 'No total found',
   dismissed: 'Dismissed', suggested: 'Match suggested', unmatched: 'No match yet', applied: 'Applied',
 }
-const skipText = (reason: string) => SKIP_TEXT[reason] ?? 'Not applied.'
 
 const tab = ref<ReceiptsListStatus>('suggested')
 const receipts = ref<ReceiptRow[]>([])

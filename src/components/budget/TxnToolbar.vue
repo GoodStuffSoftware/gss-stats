@@ -5,10 +5,13 @@
 // Props: modelValue (the prefs), rows (what the table has loaded: the choices come from them), categories, accounts,
 // people, shown (rows after the toolbar), bounds (the page's period: the date field stays inside it).
 // Emits: update:modelValue (a whole new prefs object).
-// The row is ONE line at every width: [lead] [search] [Filters]. It measures its own width (ResizeObserver) and folds, in
+// The row is ONE line at every width: [lead] [search] [Filters] [Columns]. It measures its own width (ResizeObserver) and folds, in
 // order (lib/budget/toolbarFold.ts): the lead (slot `lead`, the Cards | Table switch; it gets `collapsed` so it can fold into
 // one dropdown), then the search into an icon button that pops its field out under the row. The Filters button (a count shows
 // how many are on) always stays; its panel (the filter lists, dates, sort, "N of M" and Clear) is a pop-out, never in the row.
+// The Columns button (always stays too) pops out the list of table columns: a show/hide checkbox and move up/down buttons on each
+// (they work by touch, no drag needed), and Reset to default. It edits `TxnViewPrefs.columns` (lib/budget/txnColumns.ts) like the
+// filters edit the rest, so it is remembered the same way; Clear in the Filters panel leaves it alone.
 // Escape or a tap outside closes a pop-out and Escape returns focus to the button that opened it.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, useSlots, watch } from 'vue'
 import type { Account, Category, Person, Txn, TxnFacets } from '../../lib/budget/types'
@@ -17,6 +20,7 @@ import {
   type Choice, type TxnSortKey, type TxnViewPrefs,
 } from '../../lib/budget/txnView'
 import { foldLevel, type FoldLevel } from '../../lib/budget/toolbarFold'
+import { canHide, defaultColumnPrefs, isDefaultColumns, isHidden, moveColumn, setColumnShown, txnColumnLabel } from '../../lib/budget/txnColumns'
 import { useFlyout } from '../ui/useFlyout'
 import SmartDateRange from '../ui/SmartDateRange.vue'
 import ComboBox from '../ui/ComboBox.vue'
@@ -103,7 +107,28 @@ function toggle(key: ListKey, value: string) {
 }
 function clearAll() {
   open.value = null
-  emit('update:modelValue', { ...defaultTxnViewPrefs(), sameAmount: props.modelValue.sameAmount })
+  emit('update:modelValue', { ...defaultTxnViewPrefs(), sameAmount: props.modelValue.sameAmount, columns: props.modelValue.columns })
+}
+
+// ---- Columns: which table columns show, and their order. -------------------------------------------------------------
+const cols = computed(() => props.modelValue.columns)
+const colsChanged = computed(() => !isDefaultColumns(cols.value))
+function setCols(next: typeof cols.value) {
+  if (next !== cols.value) set({ columns: next })
+}
+function toggleCol(id: string, shown: boolean) {
+  setCols(setColumnShown(cols.value, id, shown))
+}
+async function moveCol(id: string, dir: -1 | 1) {
+  setCols(moveColumn(cols.value, id, dir))
+  // The button that was pressed may have just become the end of the list (disabled): focus goes to its twin so the keyboard keeps its place.
+  await nextTick()
+  const first = root.value?.querySelector<HTMLButtonElement>(`[data-testid="txn-col-${dir < 0 ? 'up' : 'down'}-${id}"]`)
+  const twin = root.value?.querySelector<HTMLButtonElement>(`[data-testid="txn-col-${dir < 0 ? 'down' : 'up'}-${id}"]`)
+  ;(first && !first.disabled ? first : twin)?.focus()
+}
+function resetCols() {
+  setCols(defaultColumnPrefs())
 }
 
 // Typing is reflected at once (the table narrows as you type).
@@ -134,6 +159,7 @@ const root = ref<HTMLElement | null>(null)
 const rowEl = ref<HTMLElement | null>(null)
 const leadEl = ref<HTMLElement | null>(null)
 const toggleEl = ref<HTMLElement | null>(null)
+const colsToggleEl = ref<HTMLElement | null>(null)
 const level = ref<FoldLevel>(0)
 const rootWidth = ref(0)
 const seen = { lead: 0, leadFolded: 0 } // the lead's width in each form, remembered once it has been drawn that way
@@ -152,7 +178,7 @@ function measure() {
     lead: lead ? seen.lead || LEAD_GUESS : 0,
     leadFolded: lead ? seen.leadFolded || LEAD_FOLDED_GUESS : 0,
     searchMin: SEARCH_MIN,
-    filters: toggleEl.value?.offsetWidth || 90,
+    filters: (toggleEl.value?.offsetWidth || 90) + GAP + (colsToggleEl.value?.offsetWidth || 84),
     gap: GAP,
   })
   if (next !== level.value) level.value = next
@@ -176,10 +202,12 @@ const placeholder = computed(() => (level.value >= 1 || (rootWidth.value > 0 && 
 // ---- Pop-outs: the Filters panel, the folded search field, one filter list inside the panel. One open at a time. --------
 const open = ref<ListKey | null>(null)
 const panelOpen = ref(false)
+const colsOpen = ref(false)
 const searchOpen = ref(false)
 const searchBtn = ref<HTMLElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
 const { style: panelStyle } = useFlyout(rowEl, panelOpen, { maxWidth: 544, align: 'end' })
+const { style: colsStyle } = useFlyout(rowEl, colsOpen, { maxWidth: 360, align: 'end' })
 const { style: searchStyle } = useFlyout(rowEl, searchOpen)
 const searchFolded = computed(() => level.value >= 2)
 watch(searchFolded, (f) => {
@@ -188,13 +216,24 @@ watch(searchFolded, (f) => {
 
 function togglePanel() {
   panelOpen.value = !panelOpen.value
-  if (panelOpen.value) searchOpen.value = false
-  else open.value = null
+  if (panelOpen.value) {
+    searchOpen.value = false
+    colsOpen.value = false
+  } else open.value = null
+}
+function toggleCols() {
+  colsOpen.value = !colsOpen.value
+  if (colsOpen.value) {
+    panelOpen.value = false
+    searchOpen.value = false
+    open.value = null
+  }
 }
 async function toggleSearch() {
   searchOpen.value = !searchOpen.value
   if (!searchOpen.value) return
   panelOpen.value = false
+  colsOpen.value = false
   open.value = null
   await nextTick()
   searchInput.value?.focus()
@@ -204,13 +243,14 @@ function closeSearch(refocus: boolean) {
   if (refocus) searchBtn.value?.focus()
 }
 
-const anyOpen = computed(() => !!open.value || panelOpen.value || searchOpen.value)
+const anyOpen = computed(() => !!open.value || panelOpen.value || searchOpen.value || colsOpen.value)
 function onDocPointer(e: Event) {
   const t = e.target as Element | null
   if (open.value && !t?.closest?.('.tt-dd')) open.value = null
   if (!root.value?.contains(t)) {
     panelOpen.value = false
     searchOpen.value = false
+    colsOpen.value = false
   }
 }
 function onDocKey(e: KeyboardEvent) {
@@ -223,6 +263,9 @@ function onDocKey(e: KeyboardEvent) {
   } else if (panelOpen.value) {
     panelOpen.value = false
     toggleEl.value?.focus()
+  } else if (colsOpen.value) {
+    colsOpen.value = false
+    colsToggleEl.value?.focus()
   } else if (searchOpen.value) {
     closeSearch(true)
   }
@@ -288,6 +331,17 @@ onBeforeUnmount(() => {
         data-testid="txn-filters-toggle"
         @click="togglePanel"
       >Filters{{ activeCount ? ` · ${activeCount}` : '' }}</button>
+      <button
+        ref="colsToggleEl"
+        type="button"
+        class="tt-toggle"
+        :class="{ 'tt-toggle-on': colsChanged }"
+        :aria-expanded="colsOpen"
+        aria-controls="txn-tt-cols"
+        title="Choose and order the table's columns"
+        data-testid="txn-columns-toggle"
+        @click="toggleCols"
+      >Columns</button>
     </div>
     <!-- The count is announced whether or not the panel is open; the visible copy lives inside the panel. -->
     <p class="tt-live" aria-live="polite" data-testid="txn-count">{{ countText }}<template v-if="partial && active"> (loading the rest of the period…)</template></p>
@@ -304,6 +358,41 @@ onBeforeUnmount(() => {
         data-testid="txn-search"
         @keydown.enter.prevent="closeSearch(true)"
       />
+    </div>
+    <div v-show="colsOpen" id="txn-tt-cols" class="tt-flyout tt-colspanel" :style="colsStyle" role="group" aria-label="Table columns" data-testid="txn-columns-panel">
+      <p class="tt-colhint">Tick a column to show it. Use the arrows to move it. At least one stays on.</p>
+      <ul class="tt-collist">
+        <li v-for="(id, i) in cols.order" :key="id" class="tt-col" data-testid="txn-col-row">
+          <label class="tt-col-name">
+            <input
+              type="checkbox"
+              class="tt-col-check"
+              :checked="!isHidden(cols, id)"
+              :disabled="!isHidden(cols, id) && !canHide(cols, id)"
+              :data-testid="`txn-col-toggle-${id}`"
+              @change="toggleCol(id, ($event.target as HTMLInputElement).checked)"
+            />
+            <span>{{ txnColumnLabel(id) }}</span>
+          </label>
+          <button
+            type="button"
+            class="tt-col-move"
+            :aria-label="`Move ${txnColumnLabel(id)} up`"
+            :disabled="i === 0"
+            :data-testid="`txn-col-up-${id}`"
+            @click="moveCol(id, -1)"
+          >↑</button>
+          <button
+            type="button"
+            class="tt-col-move"
+            :aria-label="`Move ${txnColumnLabel(id)} down`"
+            :disabled="i === cols.order.length - 1"
+            :data-testid="`txn-col-down-${id}`"
+            @click="moveCol(id, 1)"
+          >↓</button>
+        </li>
+      </ul>
+      <button type="button" class="tt-btn tt-colreset" :disabled="!colsChanged" data-testid="txn-cols-reset" @click="resetCols">Reset to default</button>
     </div>
     <div v-show="panelOpen" id="txn-tt-panel" class="tt-flyout tt-panel" :style="panelStyle" role="group" aria-label="Filters and sort">
       <p class="tt-count" data-testid="txn-count-panel">
@@ -384,6 +473,59 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.tt-colhint {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
+}
+.tt-collist {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.tt-col {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid rgb(var(--line));
+}
+.tt-col-name {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.tt-col-check {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+}
+/* A finger needs a 44px target; the arrows sit at the row's right edge. */
+.tt-col-move {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid rgb(var(--line-2));
+  border-radius: 9px;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+.tt-col-move:disabled,
+.tt-colreset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.tt-colreset {
+  cursor: pointer;
+}
 .txn-toolbar {
   display: flex;
   flex-direction: column;

@@ -682,3 +682,39 @@ describe('EditableTable markdown notes (opt-ins markdown, multiline, hasPeek)', 
     })
   })
 })
+
+describe('header drag to reorder (opt-in)', () => {
+  const ths = (w: VueWrapper) => w.findAll('thead th')
+  it('has no drag handles unless reorderable', async () => {
+    const w = await mountTable()
+    expect(w.find('[data-testid="col-drag"]').exists()).toBe(false)
+  })
+  it('dropping a header on the left half of another emits reorder with that column as the target', async () => {
+    const w = await mountTable({ reorderable: true })
+    expect(w.findAll('[data-testid="col-drag"]')).toHaveLength(COLUMNS.length)
+    await w.findAll('[data-testid="col-drag"]')[2].trigger('dragstart')
+    await ths(w)[0].trigger('dragover', { clientX: -1 })
+    await ths(w)[0].trigger('drop')
+    expect(w.emitted('reorder')).toEqual([['note', 'name']])
+  })
+  it('dropping on the right half of the last header means "at the end"', async () => {
+    const w = await mountTable({ reorderable: true })
+    await w.findAll('[data-testid="col-drag"]')[0].trigger('dragstart')
+    await ths(w)[2].trigger('dragover', { clientX: 5 })
+    await ths(w)[2].trigger('drop')
+    expect(w.emitted('reorder')).toEqual([['name', null]])
+  })
+  it('dropping a column where it already is emits nothing, and a drop with no drag does nothing', async () => {
+    const w = await mountTable({ reorderable: true })
+    await w.findAll('[data-testid="col-drag"]')[1].trigger('dragstart')
+    await ths(w)[1].trigger('dragover', { clientX: -1 })
+    await ths(w)[1].trigger('drop')
+    await ths(w)[0].trigger('drop')
+    expect(w.emitted('reorder')).toBeUndefined()
+  })
+  it('the card layout has no header to drag', async () => {
+    width = 400
+    const w = await mountTable({ reorderable: true })
+    expect(w.find('[data-testid="col-drag"]').exists()).toBe(false)
+  })
+})

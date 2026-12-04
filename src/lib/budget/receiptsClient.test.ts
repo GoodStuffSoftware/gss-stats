@@ -6,8 +6,10 @@ import {
   disconnectReceipts,
   dismissReceipt,
   fetchOriginal,
+  fetchReceiptData,
   fetchReceiptLinks,
   fetchReceipts,
+  skipText,
   originalUrlOf,
   fetchReceiptsStatus,
   receiptsMessage,
@@ -84,6 +86,23 @@ describe('receiptsClient requests', () => {
     const links = await fetchReceiptLinks(['t1'])
     expect(links.t1.merchant).toBe('Acme Hardware')
     expect(lastCall()).toMatchObject({ url: '/api/budget/email/links', body: { txnIds: ['t1'] } })
+  })
+  it('receipt data is one request that returns the applied links and the suggestions', async () => {
+    reply({ links: { t1: { merchant: 'Acme Hardware', items: [] } }, suggestions: { t2: [{ matchId: 4, rule: 'exact', score: 90, proposedCategoryId: null, proposedCategory: null, link: { merchant: 'Corner Shop', items: [] } }] } })
+    const data = await fetchReceiptData(['t1', 't2'])
+    expect(data.links.t1.merchant).toBe('Acme Hardware')
+    expect(data.suggestions.t2[0].matchId).toBe(4)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(lastCall()).toMatchObject({ url: '/api/budget/email/links', body: { txnIds: ['t1', 't2'] } })
+  })
+  it('receipt data from an older answer with no suggestions gives an empty map', async () => {
+    reply({ links: {} })
+    expect(await fetchReceiptData(['t1'])).toEqual({ links: {}, suggestions: {} })
+  })
+  it('skip reasons have plain words, and an unknown one is still a sentence', () => {
+    expect(skipText('stale')).toMatch(/refresh/i)
+    expect(skipText('txn_linked')).toMatch(/already has a receipt/)
+    expect(skipText('something_new')).toBe('Not applied.')
   })
 })
 

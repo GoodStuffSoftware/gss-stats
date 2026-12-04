@@ -1048,7 +1048,7 @@ describe('BudgetTable phone Cards | Table switch', () => {
     expect(w.find('[data-testid="txn-view"]').exists()).toBe(false)
   })
   it('on a phone shows Cards (selected) and Table; Table swaps the card list for a sideways-scrolling table', async () => {
-    width = 390
+    width = 460 // wide enough for the whole toolbar inline (with the Columns button, the switch folds into a dropdown at 390: see the test below)
     mockFetch(() => json({ rows: [txn('t1')], nextCursor: null }))
     const w = await mountTable()
     expect(radio(w, 'cards').attributes('aria-checked')).toBe('true')
@@ -1062,7 +1062,7 @@ describe('BudgetTable phone Cards | Table switch', () => {
     expect(window.localStorage.getItem('gss-stats-budget-txn-view')).toBe('table')
   })
   it('the choice comes back after a reload', async () => {
-    width = 390
+    width = 460
     window.localStorage.setItem('gss-stats-budget-txn-view', 'table')
     mockFetch(() => json({ rows: [txn('t1')], nextCursor: null }))
     const w = await mountTable()
@@ -1070,14 +1070,14 @@ describe('BudgetTable phone Cards | Table switch', () => {
     expect(w.find('tr[data-row-key="t1"]').exists()).toBe(true)
   })
   it('an unknown saved value means Cards', async () => {
-    width = 390
+    width = 460
     window.localStorage.setItem('gss-stats-budget-txn-view', 'grid')
     mockFetch(() => json({ rows: [txn('t1')], nextCursor: null }))
     const w = await mountTable()
     expect(radio(w, 'cards').attributes('aria-checked')).toBe('true')
   })
   it('works when localStorage throws (Cards, and the switch still switches)', async () => {
-    width = 390
+    width = 460
     vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
     mockFetch(() => json({ rows: [txn('t1')], nextCursor: null }))
@@ -1087,7 +1087,7 @@ describe('BudgetTable phone Cards | Table switch', () => {
     expect(w.find('tr[data-row-key="t1"]').exists()).toBe(true)
   })
   it('the toolbar is one row: switch, search and Filters in .tt-top; N of M and Clear only inside the Filters panel', async () => {
-    width = 390
+    width = 460
     mockFetch(() => json({ rows: [txn('t1')], nextCursor: null }))
     const w = await mountTable()
     const top = w.get('.tt-top')
@@ -1109,6 +1109,16 @@ describe('BudgetTable phone Cards | Table switch', () => {
     expect(live).not.toMatch(/display:\s*none/)
     expect(live).toMatch(/clip: rect\(0 0 0 0\)/)
     expect(w.get('.tt-live').attributes('aria-live')).toBe('polite')
+  })
+  it('at 390px the toolbar is still one row: the switch and the search fold, Filters and Columns stay', async () => {
+    width = 390
+    mockFetch(() => json({ rows: [txn('t1')], nextCursor: null }))
+    const w = await mountTable()
+    const top = w.get('.tt-top')
+    expect(top.find('[data-testid="txn-view"]').exists()).toBe(true)
+    expect(top.find('[data-testid="txn-filters-toggle"]').exists()).toBe(true)
+    expect(top.find('[data-testid="txn-columns-toggle"]').exists()).toBe(true)
+    expect(w.findAll('.tt-top')).toHaveLength(1)
   })
   it('a wide screen has no switch in the toolbar', async () => {
     mockFetch(() => json({ rows: [txn('t1')], nextCursor: null }))

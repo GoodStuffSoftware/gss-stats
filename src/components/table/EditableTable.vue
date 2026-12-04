@@ -150,6 +150,9 @@ const props = withDefaults(
     resizable?: boolean
     /** localStorage key of the saved widths (no personal data in it). Without one, widths last until the page closes. */
     storageKey?: string
+    /** Opt-in, table layout, mouse: a header's label can be dragged to a new place (HTML drag and drop); the parent hears `reorder` and
+     *  owns the order. Touch and keyboard reorder through the parent's own control, so nothing here depends on a drag. */
+    reorderable?: boolean
     /** Table layout: the table is never narrower than this (px); the page scrolls sideways instead (needs `resizable`). */
     tableMinWidth?: number
     /** Opt-in checkbox column (a checkbox on each card): ticked row keys come from `selected`, changes go out as `update:selected`. */
@@ -170,6 +173,7 @@ const props = withDefaults(
     label: '',
     cardLabels: false,
     resizable: false,
+    reorderable: false,
     storageKey: '',
     tableMinWidth: 0,
     selectable: false,
@@ -178,6 +182,8 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
+  /** `reorderable`: column `key` was dropped just before column `before` (null = at the end). */
+  reorder: [key: string, before: string | null]
   edit: [rowKey: string, field: string, value: string]
   action: [rowKey: string, actionId: string]
   /** `hold` columns: a click (or keyboard focus) on a cell that has text; `el` is the cell's button. */
@@ -495,6 +501,46 @@ const thStyle = (col: EditableColumn<R>) => {
 }
 const tableStyle = computed(() => (props.resizable && props.tableMinWidth ? { minWidth: `${props.tableMinWidth}px` } : undefined))
 
+// Column reordering by dragging a header label (only when `reorderable`, table layout, mouse).
+const dragKey = ref<string | null>(null)
+/** Where the dragged column would land: the header it would go before (`before`), or the table's end (`before: null`, drawn on the last header). */
+const dropMark = ref<{ key: string; side: 'before' | 'after'; before: string | null } | null>(null)
+function dragStart(col: EditableColumn<R>, e: DragEvent) {
+  dragKey.value = col.key
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    try {
+      e.dataTransfer.setData('text/plain', col.label)
+    } catch {
+      // Some browsers refuse; the drag still works from `dragKey`.
+    }
+  }
+}
+function dragOver(col: EditableColumn<R>, i: number, e: DragEvent) {
+  if (!dragKey.value) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const after = e.clientX > r.left + r.width / 2
+  if (!after) dropMark.value = { key: col.key, side: 'before', before: col.key }
+  else {
+    const next = props.columns[i + 1]
+    dropMark.value = { key: next ? next.key : col.key, side: next ? 'before' : 'after', before: next ? next.key : null }
+  }
+}
+function dragDrop(e: DragEvent) {
+  if (!dragKey.value) return
+  e.preventDefault()
+  const key = dragKey.value
+  const mark = dropMark.value
+  dragEnd()
+  if (mark && mark.before !== key) emit('reorder', key, mark.before)
+}
+function dragEnd() {
+  dragKey.value = null
+  dropMark.value = null
+}
+
 // Scroll to and mark the highlighted row, once per key, as soon as that row is in `rows`.
 let scrolledFor: string | null = null
 function scrollToHighlight() {
@@ -543,8 +589,30 @@ function rowClass(row: R) {
               @change="toggleAll(($event.target as HTMLInputElement).checked)"
             />
           </th>
-          <th v-for="col in columns" :key="col.key" scope="col" :class="{ 'et-end': col.align === 'end' }" :style="thStyle(col)">
-            {{ col.label }}
+          <th
+            v-for="(col, i) in columns"
+            :key="col.key"
+            scope="col"
+            :class="{
+              'et-end': col.align === 'end',
+              'et-drop-before': dropMark?.key === col.key && dropMark.side === 'before',
+              'et-drop-after': dropMark?.key === col.key && dropMark.side === 'after',
+              'et-dragging': dragKey === col.key,
+            }"
+            :style="thStyle(col)"
+            @dragover="reorderable && dragOver(col, i, $event)"
+            @drop="reorderable && dragDrop($event)"
+          >
+            <span
+              v-if="reorderable"
+              class="et-hd"
+              draggable="true"
+              :title="`Drag to move the ${col.label} column`"
+              data-testid="col-drag"
+              @dragstart="dragStart(col, $event)"
+              @dragend="dragEnd"
+            >{{ col.label }}</span>
+            <template v-else>{{ col.label }}</template>
             <span
               v-if="resizable"
               class="et-resizer"
@@ -834,6 +902,19 @@ function rowClass(row: R) {
 }
 .et-resizable .et-table th {
   position: relative;
+}
+.et-hd {
+  cursor: grab;
+}
+.et-dragging {
+  opacity: 0.5;
+}
+/* Where the dragged column would land: a line on the header's edge. */
+.et-drop-before {
+  box-shadow: inset 3px 0 0 rgb(var(--amber));
+}
+.et-drop-after {
+  box-shadow: inset -3px 0 0 rgb(var(--amber));
 }
 /* The drag handle on a header's right edge: a thin line shows on hover or focus; 10 px wide to grab. */
 .et-resizer {

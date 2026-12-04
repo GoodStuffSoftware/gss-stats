@@ -4,7 +4,8 @@
 import { nextTick, reactive, ref, shallowRef } from 'vue'
 import type { EditableColumn, RowStatus, SelectOption } from '../../components/table/EditableTable.vue'
 import { BudgetApiError } from './clientEdit'
-import type { ReceiptLink } from './receiptsClient'
+import { skipText, type ApplyResponse, type ApplyItem, type ReceiptData, type ReceiptLink, type ReceiptSuggestion } from './receiptsClient'
+import { arrangeColumns, defaultColumnPrefs, isDefaultColumns, type TxnColumnPrefs } from './txnColumns'
 import { categoryColor, NONE_COLOR } from './colors'
 import {
   SPENDING_KINDS, UNCATEGORIZED,
@@ -169,13 +170,19 @@ const TXN_ID_RE = /^[0-9a-f]{32}$/
 
 /** `phoneTable`: the phone Table view puts Amount right after Merchant, so it shows without scrolling sideways.
  *  `hasReceipt`: a note cell of a row with a receipt still peeks (opens the tip) when its note is empty. */
-export function budgetColumns(categories: Category[], accounts: Account[], opts: { phoneTable?: boolean; hasReceipt?: (t: Txn) => boolean } = {}): EditableColumn<Txn>[] {
+export function budgetColumns(
+  categories: Category[],
+  accounts: Account[],
+  opts: { phoneTable?: boolean; hasReceipt?: (t: Txn) => boolean; columns?: TxnColumnPrefs } = {},
+): EditableColumn<Txn>[] {
   const accountLabel = (t: Txn) => accounts.find((a) => a.id === t.accountId)?.label ?? ''
   const cols: EditableColumn<Txn>[] = [
     { key: 'postedDate', label: 'Date', editor: null, minWidth: 80, value: (t) => formatDate(t.postedDate) },
     { key: 'merchant', label: 'Merchant', editor: null, minWidth: 140, value: (t) => t.merchantName || t.description },
     // The note (short item descriptions, or what a person typed): text-editable; BudgetTable.vue draws it, clamped.
     { key: 'note', label: 'Note', editor: 'text', editGesture: 'hold', markdown: true, multiline: true, maxLength: NOTE_MAX, minWidth: 130, value: (t) => t.note ?? '', cardLine: 2, ...(opts.hasReceipt ? { hasPeek: opts.hasReceipt } : {}) },
+    // The receipts of the row (applied, or suggested and waiting for Accept): BudgetTable.vue draws the cell.
+    { key: 'receipts', label: 'Receipts', editor: null, minWidth: 190, value: () => '', cardLine: 2 },
     { key: 'account', label: 'Account', editor: null, minWidth: 100, value: accountLabel, cardLine: 2 },
     { key: 'category', label: 'Category', editor: 'select', minWidth: 150, value: selectValueFor, options: (t) => categoryOptions(categories, t) },
     { key: 'amountCents', label: 'Amount', editor: null, align: 'end', minWidth: 90, value: (t) => formatAmount(t.amountCents), cardLine: 1 },
@@ -183,14 +190,24 @@ export function budgetColumns(categories: Category[], accounts: Account[], opts:
     // purchase counts in every spending total, pie and trend.
     { key: 'included', label: 'Included', editor: null, minWidth: 80, value: (t) => (t.included === false ? 'Excluded' : 'Included'), cardLine: 1 },
   ]
-  if (!opts.phoneTable) return cols
-  const amount = cols.findIndex((c) => c.key === 'amountCents')
-  const [a] = cols.splice(amount, 1)
-  cols.splice(2, 0, a)
+  // The saved order and the hidden columns (lib/budget/txnColumns.ts); without prefs, every column in the default order.
+  const prefs = opts.columns ?? defaultColumnPrefs()
+  const shown = arrangeColumns(cols, prefs)
+  if (!opts.phoneTable) return shown
+  // The phone Table view puts Amount right after Merchant, so it shows without scrolling sideways, unless the person has put the
+  // columns in an order of their own: that order is kept exactly (hidden columns are simply not there).
+  if (isDefaultColumns({ order: prefs.order, hidden: [] })) {
+    const amount = shown.findIndex((c) => c.key === 'amountCents')
+    if (amount >= 0) {
+      const [a] = shown.splice(amount, 1)
+      const merchant = shown.findIndex((c) => c.key === 'merchant')
+      shown.splice(merchant >= 0 ? merchant + 1 : Math.min(1, shown.length), 0, a)
+    }
+  }
   // Date, Merchant and Amount ask for their own width, so the wide (880px) table gives its slack to the other columns and
   // Amount is on screen at 390 px; the other columns scroll sideways.
   const ask: Record<string, number> = { postedDate: 84, merchant: 176, amountCents: 90 }
-  return cols.map((c) => (ask[c.key] ? { ...c, width: ask[c.key] } : c))
+  return shown.map((c) => (ask[c.key] ? { ...c, width: ask[c.key] } : c))
 }
 
 // ---- the model -------------------------------------------------------------------------------------------
@@ -206,6 +223,10 @@ export interface TableDeps {
   applySimilar?(req: SimilarApply): Promise<SimilarApplyResponse>
   /** The applied receipt of each given transaction id (at most LINK_BATCH per call). Absent = no receipt lines. */
   fetchLinks?(txnIds: string[]): Promise<Record<string, ReceiptLink>>
+  /** Applied receipts AND suggested ones of the given ids in one request (preferred over `fetchLinks` when present). */
+  fetchReceipts?(txnIds: string[]): Promise<ReceiptData>
+  /** Accept (`items`) or dismiss (`reject`) suggested matches: the same call the Receipts page makes. Absent = the column cannot act. */
+  applyReceipts?(items: ApplyItem[], reject?: number[]): Promise<ApplyResponse>
 }
 
 /** What the "Change similar purchases?" dialog shows: the row that was just changed, the category it got, and the server's list. */
@@ -254,11 +275,14 @@ export function createTxnTable(
   // Receipt links of the loaded rows, by transaction id. Each id is asked for once per load; a failure or an empty
   // answer (receipts off, or none applied) leaves the table exactly as it was, with no message.
   const links = shallowRef<Record<string, ReceiptLink>>({})
+  // Suggested receipts of the rows that have no applied one, by transaction id (the Receipts column marks them as suggestions).
+  const suggestions = shallowRef<Record<string, ReceiptSuggestion[]>>({})
   const askedLinks = new Set<string>()
   let linksToken = 0
   async function loadLinks(list: Txn[]) {
     const fetchLinks = deps.fetchLinks
-    if (!fetchLinks) return
+    const fetchReceipts = deps.fetchReceipts
+    if (!fetchLinks && !fetchReceipts) return
     const ids = list.map((r) => r.id).filter((id) => TXN_ID_RE.test(id) && !askedLinks.has(id))
     if (!ids.length) return
     const mine = linksToken
@@ -266,14 +290,26 @@ export function createTxnTable(
     for (let i = 0; i < ids.length; i += LINK_BATCH) {
       const chunk = ids.slice(i, i + LINK_BATCH)
       try {
-        const got = await fetchLinks(chunk)
+        const data: ReceiptData = fetchReceipts ? await fetchReceipts(chunk) : { links: (await fetchLinks!(chunk)) ?? {}, suggestions: {} }
         if (mine !== linksToken) return
+        const got = data?.links
         const next = { ...links.value }
         for (const id of chunk) {
           const l = got && Object.prototype.hasOwnProperty.call(got, id) ? got[id] : null
           if (l && typeof l === 'object' && !Array.isArray(l)) next[id] = l
         }
         links.value = next
+        const sug = data?.suggestions
+        if (sug && typeof sug === 'object') {
+          const nextSug = { ...suggestions.value }
+          for (const id of chunk) {
+            const list = Object.prototype.hasOwnProperty.call(sug, id) ? sug[id] : null
+            if (!Array.isArray(list) || id in next) continue
+            const ok = list.filter((x) => x && typeof x === 'object' && typeof x.matchId === 'number' && x.link && typeof x.link === 'object')
+            if (ok.length) nextSug[id] = ok
+          }
+          suggestions.value = nextSug
+        }
       } catch {
         if (mine !== linksToken) return
       }
@@ -281,6 +317,15 @@ export function createTxnTable(
   }
   /** The receipt of a row, or null. */
   const receiptOf = (id: string): ReceiptLink | null => (Object.prototype.hasOwnProperty.call(links.value, id) ? links.value[id] : null)
+  /** The suggested receipts of a row (none when it has an applied one), best match first. */
+  const suggestionsOf = (id: string): ReceiptSuggestion[] => (Object.prototype.hasOwnProperty.call(suggestions.value, id) ? suggestions.value[id] : [])
+  const withoutSuggestion = (id: string, matchId?: number) => {
+    const next = { ...suggestions.value }
+    const left = matchId === undefined ? [] : (next[id] ?? []).filter((s) => s.matchId !== matchId)
+    if (left.length) next[id] = left
+    else delete next[id]
+    suggestions.value = next
+  }
 
   function clearStates() {
     for (const k of Object.keys(rowState)) delete rowState[k]
@@ -301,6 +346,7 @@ export function createTxnTable(
     linksToken++
     askedLinks.clear()
     links.value = {}
+    suggestions.value = {}
     clearStates()
     loadError.value = null
     loadingMore.value = false
@@ -601,5 +647,70 @@ export function createTxnTable(
     }
   }
 
-  return { rows, facets, loadFacets, links, receiptOf, nextCursor, loading, loadingMore, loadError, rowState, status, similar, closeSimilar, applySimilar, load, loadMore, setSelection, setIncluded, setNote, addCategoryTo, confirmReview, useForAll }
+  /** Accept a suggested receipt for a row: the Receipts page's apply, for this one match. The row takes the category the match
+   *  proposed when the server set it (a category a person chose is kept), and the receipt becomes the row's applied one. */
+  async function acceptSuggestion(id: string, matchId: number) {
+    const apply = deps.applyReceipts
+    const i = indexOf(id)
+    const s = suggestionsOf(id).find((x) => x.matchId === matchId)
+    if (!apply || i < 0 || !s || rowState[id]?.pending) return
+    const before = rows.value[i]
+    setState(id, { pending: true })
+    try {
+      const res = await apply([{ matchId, expectedUpdatedAt: before.updatedAt }], [])
+      const a = res.applied.find((x) => x.matchId === matchId)
+      if (a) {
+        links.value = { ...links.value, [id]: s.link }
+        withoutSuggestion(id)
+        const j = indexOf(id)
+        if (j >= 0) {
+          const cur = rows.value[j]
+          rows.value[j] =
+            a.categorySet && s.proposedCategoryId
+              ? { ...cur, categoryId: s.proposedCategoryId, categorySource: 'manual', ruleId: null, needsReview: false, reviewReason: null, confidence: 100, updatedAt: a.updatedAt }
+              : { ...cur, updatedAt: a.updatedAt }
+          if (a.categorySet) markIfMoved(rows.value[j])
+        }
+        setState(id, null)
+        const kept = a.categoryKept === 'manual' || a.categoryKept === 'person_edit'
+        status.value = kept ? 'Receipt linked; your category was kept.' : a.categorySet ? 'Receipt linked, and the category was set.' : 'Receipt linked.'
+        if (a.categorySet) onEdited({ txnId: id, ruleApplied: false, reapplied: 0 })
+      } else {
+        const why = res.skipped.find((x) => x.matchId === matchId)?.reason
+        const msg = why ? skipText(why) : 'Could not link that receipt.'
+        if (why === 'not_found' || why === 'not_suggested' || why === 'txn_linked') withoutSuggestion(id, matchId)
+        setState(id, { error: msg })
+        status.value = msg
+      }
+    } catch {
+      setState(id, { error: NETWORK_MESSAGE })
+      status.value = NETWORK_MESSAGE
+    }
+  }
+
+  /** Dismiss a suggested receipt for a row (the Receipts page's Reject): the match goes, the receipt stays in the Receipts list. */
+  async function dismissSuggestion(id: string, matchId: number) {
+    const apply = deps.applyReceipts
+    if (!apply || rowState[id]?.pending || !suggestionsOf(id).some((x) => x.matchId === matchId)) return
+    setState(id, { pending: true })
+    try {
+      const res = await apply([], [matchId])
+      if (res.rejected.includes(matchId)) {
+        withoutSuggestion(id, matchId)
+        setState(id, null)
+        status.value = 'Suggestion dismissed.'
+      } else {
+        const why = res.skipped.find((x) => x.matchId === matchId)?.reason
+        const msg = why ? skipText(why) : 'Could not dismiss that suggestion.'
+        if (why === 'not_found' || why === 'not_suggested') withoutSuggestion(id, matchId)
+        setState(id, { error: msg })
+        status.value = msg
+      }
+    } catch {
+      setState(id, { error: NETWORK_MESSAGE })
+      status.value = NETWORK_MESSAGE
+    }
+  }
+
+  return { rows, facets, loadFacets, links, receiptOf, suggestions, suggestionsOf, acceptSuggestion, dismissSuggestion, nextCursor, loading, loadingMore, loadError, rowState, status, similar, closeSimilar, applySimilar, load, loadMore, setSelection, setIncluded, setNote, addCategoryTo, confirmReview, useForAll }
 }

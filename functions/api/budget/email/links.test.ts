@@ -3,7 +3,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { BudgetEnv } from '../../../_lib/budgetAccess'
 import { createBudgetDb, insertTxn, testTxnId, type FakeBudgetDb } from '../../../_lib/testing/budgetDb'
-import { LINKS_SQL, MAX_LINK_TXNS, onRequest } from './links'
+import { LINKS_SQL, MAX_LINK_TXNS, MAX_SUGGESTIONS, SUGGESTIONS_SQL, onRequest } from './links'
 
 const A = 'user-a@example.com'
 const B = 'user-b@example.com'
@@ -177,7 +177,7 @@ describe('email/links: access and validation', () => {
   it('an empty list is an empty answer', async () => {
     const res = await post(A, { txnIds: [] }, 'fields')
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ links: {} })
+    expect(await res.json()).toEqual({ links: {}, suggestions: {} })
   })
   it('duplicate ids collapse', async () => {
     const { ta } = seed()
@@ -191,5 +191,108 @@ describe('email/links: query plan', () => {
     const plan = db.explain(LINKS_SQL, [A, JSON.stringify([testTxnId(1)]), 1, A]).join('\n')
     expect(plan, plan).not.toMatch(/SCAN (receipt_matches|receipts|receipt_items|email_connections|categories)/)
     expect(plan, plan).toMatch(/USING (COVERING )?INDEX (idx_match_applied|idx_match_txn)|USING INDEX idx_match/)
+  })
+})
+
+// ---- suggestions: the Transactions Receipts column's pending matches ------------------------------------------------------
+
+type Answer = { links: Record<string, Record<string, any>>; suggestions: Record<string, Array<Record<string, any>>> }
+const ans = async (res: Response): Promise<Answer> => (await res.json()) as Answer
+/** A receipt that is still a suggestion (the helper above makes applied ones). */
+function suggestedReceipt(id: string, connection: string, msg: string, merchant: string): void {
+  receipt(id, connection, msg, merchant)
+  db.sqlite.prepare("UPDATE receipts SET status = 'suggested' WHERE id = ?").run(id)
+}
+function matchWith(receiptId: string, txn: string, over: { status?: string; score?: number; proposed?: string | null; rule?: string } = {}): void {
+  db.sqlite
+    .prepare(
+      `INSERT INTO receipt_matches (receipt_id, txn_id, group_key, rule, share_cents, score, status, proposed_category_id, txn_updated_at, created_at) VALUES (?, ?, ?, ?, 1234, ?, ?, ?, ?, ?)`,
+    )
+    .run(receiptId, txn, `g-${receiptId}-${txn.slice(-4)}`, over.rule ?? 'exact', over.score ?? 90, over.status ?? 'suggested', over.proposed ?? null, NOW, NOW)
+}
+
+describe('email/links: suggestions', () => {
+  it('returns the caller\'s own suggested receipts for a row with no applied receipt, best score first, with items and the proposed category', async () => {
+    conn(CONN_A, A, SECRET_SUB)
+    const t = insertTxn(db)
+    suggestedReceipt('r0000000000000001', CONN_A, MSG_A, 'Shop A')
+    suggestedReceipt('r0000000000000002', CONN_A, MSG_B, 'Shop B')
+    matchWith('r0000000000000001', t, { score: 60, rule: 'near' })
+    matchWith('r0000000000000002', t, { score: 95, proposed: 'groceries' })
+    const r = await ans(await post(A, { txnIds: [t] }, 'fields'))
+    expect(r.links).toEqual({})
+    const list = r.suggestions[t]
+    expect(list.map((s) => s.link.merchant)).toEqual(['Shop B', 'Shop A'])
+    expect(list[0]).toMatchObject({ rule: 'exact', score: 95, proposedCategoryId: 'groceries', proposedCategory: 'Groceries' })
+    expect(typeof list[0].matchId).toBe('number')
+    expect(list[0].link.gmailMsgId).toBe(MSG_B)
+    expect(list[0].link.items.map((i: { description: string }) => i.description)).toEqual(['first item', 'second item'])
+    expect(list[1].proposedCategory).toBeNull()
+  })
+
+  it('never returns another person\'s suggestions, in any share mode', async () => {
+    conn(CONN_A, A, SECRET_SUB)
+    conn(CONN_B, B, 'sub-bbbb')
+    const t = insertTxn(db)
+    suggestedReceipt('r0000000000000001', CONN_B, MSG_B, 'Shop B')
+    matchWith('r0000000000000001', t)
+    for (const share of [undefined, 'none', 'fields', 'fields_and_link']) {
+      const r = await ans(await post(A, { txnIds: [t] }, share))
+      expect(r.suggestions, String(share)).toEqual({})
+    }
+    expect(Object.keys((await ans(await post(B, { txnIds: [t] }, 'none'))).suggestions)).toEqual([t])
+  })
+
+  it('a row with an applied receipt carries no suggestions; rejected, superseded and applied matches are not suggestions', async () => {
+    conn(CONN_A, A, SECRET_SUB)
+    const t = [insertTxn(db), insertTxn(db), insertTxn(db)]
+    suggestedReceipt('r0000000000000001', CONN_A, MSG_A, 'Shop A')
+    receipt('r0000000000000002', CONN_A, MSG_B, 'Shop B') // applied receipt
+    suggestedReceipt('r0000000000000003', CONN_A, '38c3f2a9b7d4e603', 'Shop C')
+    matchWith('r0000000000000001', t[0]) // t[0] also has an applied match below, so its suggestion is moot
+    matchWith('r0000000000000002', t[0], { status: 'applied' })
+    matchWith('r0000000000000003', t[1], { status: 'rejected' })
+    matchWith('r0000000000000003', t[2], { status: 'superseded' })
+    const r = await ans(await post(A, { txnIds: t }, 'fields'))
+    expect(Object.keys(r.links)).toEqual([t[0]])
+    expect(r.suggestions).toEqual({})
+  })
+
+  it('a suggestion whose receipt is no longer suggested (dismissed) is not offered', async () => {
+    conn(CONN_A, A, SECRET_SUB)
+    const t = insertTxn(db)
+    suggestedReceipt('r0000000000000001', CONN_A, MSG_A, 'Shop A')
+    matchWith('r0000000000000001', t)
+    db.sqlite.prepare("UPDATE receipts SET status = 'dismissed' WHERE id = 'r0000000000000001'").run()
+    expect((await ans(await post(A, { txnIds: [t] }, 'fields'))).suggestions).toEqual({})
+  })
+
+  it('at most MAX_SUGGESTIONS per row', async () => {
+    conn(CONN_A, A, SECRET_SUB)
+    const t = insertTxn(db)
+    for (let n = 1; n <= MAX_SUGGESTIONS + 2; n++) {
+      const id = `r${String(n).padStart(16, '0')}`
+      suggestedReceipt(id, CONN_A, `${n}8c3f2a9b7d4e60${n}`.slice(0, 16), `Shop ${n}`)
+      matchWith(id, t, { score: 50 + n })
+    }
+    const list = (await ans(await post(A, { txnIds: [t] }, 'fields'))).suggestions[t]
+    expect(list).toHaveLength(MAX_SUGGESTIONS)
+    expect(list[0].score).toBe(50 + MAX_SUGGESTIONS + 2)
+  })
+
+  it('403 with no identity returns no suggestion data; the suggestions are not readable without the Budget identity', async () => {
+    conn(CONN_A, A, SECRET_SUB)
+    const t = insertTxn(db)
+    suggestedReceipt('r0000000000000001', CONN_A, MSG_A, 'Shop A')
+    matchWith('r0000000000000001', t)
+    const res = await post(null, { txnIds: [t] }, 'fields')
+    expect(res.status).toBe(403)
+    expect(await res.text()).not.toContain('Shop A')
+  })
+
+  it('the suggestions read is a keyed lookup: no scan of the receipt tables or the match table', () => {
+    const plan = db.explain(SUGGESTIONS_SQL, [JSON.stringify([testTxnId(1)]), A]).join('\n')
+    expect(plan, plan).not.toMatch(/SCAN (receipt_matches|receipts|receipt_items|email_connections|categories)/)
+    expect(plan, plan).toMatch(/USING (COVERING )?INDEX idx_match/)
   })
 })

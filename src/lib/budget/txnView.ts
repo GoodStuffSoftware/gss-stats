@@ -4,6 +4,7 @@
 // `parseTxnViewPrefs(raw, true)`), so the schema lives here once. Nothing from it ever goes in the URL.
 import type { Account, Category, Person, Txn, TxnFacets } from './types'
 import { storeNameKey } from './merchant'
+import { defaultColumnPrefs, normalizeColumns, parseColumnsStrict, type TxnColumnPrefs } from './txnColumns'
 import { UNCATEGORIZED } from './types'
 
 export const TXN_SORT_KEYS = ['date', 'merchant', 'category', 'account', 'amount'] as const
@@ -27,6 +28,9 @@ export interface TxnViewPrefs {
   /** "Same amount only" in the similar-purchases dialog, as last chosen per merchant key (true = on). A capped map, oldest dropped first;
    *  not a filter of the table, so it never counts as "something active". An old saved blob without it reads as {}. */
   sameAmount: Record<string, boolean>
+  /** Which table columns show and in what order (lib/budget/txnColumns.ts). Not a filter: it never counts as "something active", and Clear keeps it.
+   *  An old saved blob without it reads as the default (every column, the default order). */
+  columns: TxnColumnPrefs
 }
 
 export const SEARCH_MAX = 100
@@ -56,7 +60,7 @@ export function fitPrefs(p: TxnViewPrefs): TxnViewPrefs | null {
 }
 
 export function defaultTxnViewPrefs(): TxnViewPrefs {
-  return { search: '', merchants: [], categories: [], accounts: [], people: [], from: '', to: '', sortKey: 'date', sortDir: 'desc', sameAmount: {} }
+  return { search: '', merchants: [], categories: [], accounts: [], people: [], from: '', to: '', sortKey: 'date', sortDir: 'desc', sameAmount: {}, columns: defaultColumnPrefs() }
 }
 
 /** True when the sort differs from the default (newest first, which is the order the server pages in). */
@@ -74,7 +78,7 @@ export function anythingActive(p: TxnViewPrefs): boolean {
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/
-const FIELDS: readonly string[] = ['search', 'merchants', 'categories', 'accounts', 'people', 'from', 'to', 'sortKey', 'sortDir', 'sameAmount']
+const FIELDS: readonly string[] = ['search', 'merchants', 'categories', 'accounts', 'people', 'from', 'to', 'sortKey', 'sortDir', 'sameAmount', 'columns']
 
 function strList(v: unknown, strict: boolean): string[] | null {
   if (!Array.isArray(v)) return strict ? null : []
@@ -130,6 +134,9 @@ export function parseTxnViewPrefs(raw: unknown, strict = false): TxnViewPrefs | 
   if (strict && lists.some((l) => l === null)) return null
   const sameAmount = sameAmountMap(o.sameAmount, strict)
   if (strict && sameAmount === null) return null
+  // `columns` is optional even strictly: a page loaded before it existed still saves its filters (and so stores the default columns).
+  const columns = o.columns === undefined ? defaultColumnPrefs() : strict ? parseColumnsStrict(o.columns) : normalizeColumns(o.columns)
+  if (strict && columns === null) return null
   const searchOk = typeof o.search === 'string' && o.search.length <= SEARCH_MAX
   const fromOk = typeof o.from === 'string' && (o.from === '' || ISO.test(o.from))
   const toOk = typeof o.to === 'string' && (o.to === '' || ISO.test(o.to))
@@ -147,6 +154,7 @@ export function parseTxnViewPrefs(raw: unknown, strict = false): TxnViewPrefs | 
     sortKey: keyOk ? (o.sortKey as TxnSortKey) : d.sortKey,
     sortDir: dirOk ? (o.sortDir as TxnSortDir) : d.sortDir,
     sameAmount: sameAmount ?? {},
+    columns: columns ?? defaultColumnPrefs(),
   }
   if (strict && txnPrefsBytes(out) > TXN_PREFS_MAX_BYTES) return null
   return out

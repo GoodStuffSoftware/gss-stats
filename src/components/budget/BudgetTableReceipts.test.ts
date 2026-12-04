@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import BudgetTable from './BudgetTable.vue'
 import src from './BudgetTable.vue?raw'
-import { LINK_BATCH } from '../../lib/budget/tableModel'
+import { LINK_BATCH, formatDate } from '../../lib/budget/tableModel'
 import type { Account, BudgetTableProps, Category, Txn, TxnQuery } from '../../lib/budget/types'
 
 const CATS: Category[] = [{ id: 'groceries', label: 'Groceries', color: null, sort: 10 }]
@@ -79,15 +79,16 @@ describe('BudgetTable receipt links', () => {
     const w = await mountTable()
     expect(linkCalls()).toHaveLength(1)
     expect(linkCalls()[0].body!.txnIds).toEqual([A, B, C])
-    expect(rowEl(w, A).get('[data-testid="row-receipt"]').text()).toBe('Receipt: Corner Shop · $12.34')
-    expect(rowEl(w, B).get('[data-testid="row-receipt"]').text()).toBe('Receipt: Big Store · $50.00')
+    const day = formatDate('2026-10-05')
+    expect(rowEl(w, A).get('[data-testid="row-receipt"] .bt-rc-head').text()).toBe(`Corner Shop · $12.34 · ${day}`)
+    expect(rowEl(w, A).get('[data-testid="row-receipt-items"]').text()).toBe('Widget')
+    expect(rowEl(w, B).get('[data-testid="row-receipt"] .bt-rc-head').text()).toBe(`Big Store · $50.00 · ${day}`)
     expect(rowEl(w, B).get('[data-testid="row-note"]').text()).toBe('weekly shop')
+    // No receipt: the cell is empty. The receipt is in its own column, not in the note cell.
     expect(rowEl(w, C).find('[data-testid="row-receipt"]').exists()).toBe(false)
     expect(rowEl(w, C).get('.bt-note-empty').text()).toBe('Add note')
-    // A receipt row with no note keeps the faint prompt, after the receipt line.
-    const aHtml = rowEl(w, A).html()
     expect(rowEl(w, A).get('.bt-note-empty').text()).toBe('Add note')
-    expect(aHtml.indexOf('data-testid="row-receipt"')).toBeLessThan(aHtml.indexOf('bt-note-empty'))
+    expect(rowEl(w, A).get('.bt-note-empty').element.closest('[data-testid="row-receipt"]')).toBeNull()
   })
   it('never sends more than 200 ids in one request', async () => {
     const rows = Array.from({ length: 450 }, (_, n) => txn(hex(n + 1)))

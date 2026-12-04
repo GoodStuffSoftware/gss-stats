@@ -26,10 +26,11 @@ import ReceiptLightbox from './ReceiptLightbox.vue'
 import SimilarDialog from './SimilarDialog.vue'
 import TxnToolbar from './TxnToolbar.vue'
 import { applySimilar, createCategory, createRule, fetchSimilar, fetchTxnPage, patchTxn } from '../../lib/budget/clientEdit'
-import { fetchReceiptLinks, type ReceiptLink } from '../../lib/budget/receiptsClient'
-import { buildReceiptViews, type ReceiptView } from '../../lib/budget/receiptView'
+import { applyReceipts, fetchReceiptData, type ReceiptLink, type ReceiptSuggestion } from '../../lib/budget/receiptsClient'
+import { buildReceiptViews, receiptHeadline, receiptItemsLine, singleReceiptView, type ReceiptView } from '../../lib/budget/receiptView'
 import { PHONE_TABLE_MIN_WIDTH, budgetColumns, categoryOptions, createTxnTable, loadTxnView, saveTxnView, type TxnView, receiptSummary, reviewReasonText, rowDotColor, selectValueFor, type TableDeps } from '../../lib/budget/tableModel'
 import { createFillRunner } from '../../lib/budget/txnFill'
+import { moveColumnBefore } from '../../lib/budget/txnColumns'
 import { applyTxnView, anythingActive, defaultTxnViewPrefs, fitPrefs, samePrefs, withSameAmount, type TxnViewPrefs } from '../../lib/budget/txnView'
 import { createPrefsSaver, fetchServerPrefs, putServerPrefs, readCachedPrefs, writeCachedPrefs } from '../../lib/budget/txnPrefsStore'
 import { SPENDING_KINDS, type BudgetEditedEvent, type BudgetTableProps, type Category, type Txn } from '../../lib/budget/types'
@@ -38,7 +39,7 @@ const props = defineProps<BudgetTableProps>()
 const emit = defineEmits<{ edited: [e: BudgetEditedEvent]; 'category-added': [c: Category] }>()
 
 const MAX_HIGHLIGHT_PAGES = 5
-const deps: TableDeps = { fetchPage: fetchTxnPage, patch: patchTxn, createRule, createCategory, fetchSimilar, applySimilar, fetchLinks: fetchReceiptLinks }
+const deps: TableDeps = { fetchPage: fetchTxnPage, patch: patchTxn, createRule, createCategory, fetchSimilar, applySimilar, fetchReceipts: fetchReceiptData, applyReceipts }
 
 let ownEdit = false
 function onEdited(e: BudgetEditedEvent) {
@@ -51,7 +52,7 @@ function onEdited(e: BudgetEditedEvent) {
 }
 
 const model = createTxnTable(deps, () => props.categories, onEdited, (c) => emit('category-added', c))
-const { rows, receiptOf, rowState, status, loading, loadingMore, loadError, nextCursor, similar } = model
+const { rows, receiptOf, suggestionsOf, rowState, status, loading, loadingMore, loadError, nextCursor, similar } = model
 
 // Phone: Cards (the default) or Table (the real table, scrolled sideways). Shown only while the table is narrower than the
 // table layout needs; the choice is kept per device.
@@ -66,7 +67,8 @@ const VIEWS: SegOption[] = [
   { value: 'table', label: 'Table', testid: 'txn-view-table' },
 ]
 
-const columns = computed(() => budgetColumns(props.categories, props.accounts, { phoneTable: narrow.value && view.value === 'table', hasReceipt: (t) => !!receiptOf(t.id) }))
+// Which columns show, and in what order, is the person's choice (viewPrefs.columns, below; the toolbar's Columns control and the header drag edit it).
+const columns = computed(() => budgetColumns(props.categories, props.accounts, { phoneTable: narrow.value && view.value === 'table', hasReceipt: (t) => !!receiptOf(t.id), columns: viewPrefs.value.columns }))
 
 // A row that leaves the review list under the finger keeps its footprint: the moment it stops needing review (the tap, before
 // the screen redraws) its height is measured and held, and the "Reviewed" text, "Use for all" and any error are drawn in the
@@ -157,6 +159,11 @@ function onPrefs(raw: TxnViewPrefs) {
   viewPrefs.value = p
   writeCachedPrefs(props.accountEmail, p)
   saver.schedule(p)
+}
+// A header dragged to a new place (desktop): the same prefs change the Columns control makes, saved the same way.
+function onReorder(key: string, before: string | null) {
+  const next = moveColumnBefore(viewPrefs.value.columns, key, before)
+  if (next !== viewPrefs.value.columns) onPrefs({ ...viewPrefs.value, columns: next })
 }
 const applying = ref(false)
 async function onApplySimilar(items: Array<{ id: string; expectedUpdatedAt: string }>, makeRule: boolean) {
@@ -268,6 +275,14 @@ function openReceipt(txnId: string, returnTo: HTMLElement | null) {
   lightbox.value = { items, index, returnTo }
   closeTip()
 }
+// A suggested receipt opens the same viewer, alone (it is not yet the row's receipt, so it is not in the row-by-row list).
+function openSuggestion(txnId: string, s: ReceiptSuggestion, returnTo: HTMLElement | null) {
+  lightbox.value = { ...singleReceiptView(txnId, s.link), returnTo }
+  closeTip()
+}
+/** A split purchase (several charges of one receipt, or several receipts of one charge) is linked whole, on the Receipts page. */
+const isSplit = (s: ReceiptSuggestion) => s.rule.startsWith('split_')
+const strengthOf = (s: ReceiptSuggestion) => (s.rule === 'exact' && s.score >= 90 ? 'Strong match' : 'Likely match')
 function toggleTip(row: Txn, e: Event) {
   tipTrigger = e.currentTarget as HTMLElement
   toggle(merchantKey(row), merchantTip(row), e.currentTarget as HTMLElement)
@@ -357,12 +372,14 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
       :loading="loading"
       label="Transactions"
       resizable
+      reorderable
       storage-key="gss-stats-budget-txn-cols"
       @edit="onEdit"
       @action="onAction"
       @peek="onPeek"
       @edit-start="closeTip"
       @narrow="narrow = $event"
+      @reorder="onReorder"
     >
       <template #cell-merchant="{ row }">
         <!-- One line: the pill or the short Use for all button keeps its size and the name gives way, so they never drop below the name and a confirmed row keeps its height. -->
@@ -440,7 +457,12 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
              faint "Add note" (desktop: on hover or focus; touch and phone cards: always, one small muted line); a click on it
              opens the editor. -->
         <span v-if="row.note" class="bt-note" :class="{ 'bt-note-card': cardLayout }" data-testid="row-note"><MarkdownText :text="row.note" inline /></span>
-        <!-- The receipt line is a button: a click or tap opens the receipt viewer (the note text opens the tip with the Receipt block). -->
+        <!-- A row without a note keeps the faint prompt (touch has no other way in). The receipts have a column of their own. -->
+        <span v-if="!row.note" class="bt-note-empty">Add note</span>
+      </template>
+      <template #cell-receipts="{ row, cardLayout }">
+        <!-- The row's receipt: a button that opens the viewer (seller, total, date, and a short list of what was bought). Untrusted
+             email text: every piece is cleaned (receiptText) and drawn as text. -->
         <button
           v-if="receiptOf(row.id)"
           type="button"
@@ -452,9 +474,54 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
           @click.stop="openReceipt(row.id, $event.currentTarget as HTMLElement)"
           @pointerdown.stop
           @keydown.enter.f2.stop
-        >{{ receiptSummary(receiptOf(row.id)!) }}</button>
-        <!-- A row with a receipt and no note keeps the faint prompt, under the receipt line (touch has no other way in). -->
-        <span v-if="!row.note" class="bt-note-empty">Add note</span>
+        >
+          <span class="bt-rc-head">{{ receiptHeadline(receiptOf(row.id)!) }}</span>
+          <span v-if="receiptItemsLine(receiptOf(row.id)!)" class="bt-rc-items" data-testid="row-receipt-items">{{ receiptItemsLine(receiptOf(row.id)!) }}</span>
+        </button>
+        <!-- Suggested matches (not linked yet): marked as suggestions, with the same tick as the Review flag to link one and a cross to
+             dismiss it. The same calls as the Receipts page. -->
+        <span v-else-if="suggestionsOf(row.id).length" class="bt-rc-list">
+          <span v-for="s in suggestionsOf(row.id)" :key="s.matchId" class="bt-rc-sug" data-testid="receipt-suggestion">
+            <span class="bt-badge" :title="strengthOf(s)" data-testid="receipt-suggested-badge">Suggested</span>
+            <button
+              type="button"
+              class="bt-receipt"
+              :class="{ 'bt-receipt-card': cardLayout }"
+              aria-haspopup="dialog"
+              :aria-label="`View suggested receipt: ${receiptHeadline(s.link)}`"
+              data-testid="row-receipt-suggested"
+              @click.stop="openSuggestion(row.id, s, $event.currentTarget as HTMLElement)"
+              @pointerdown.stop
+              @keydown.enter.f2.stop
+            >
+              <span class="bt-rc-head">{{ receiptHeadline(s.link) }}</span>
+              <span v-if="receiptItemsLine(s.link)" class="bt-rc-items">{{ receiptItemsLine(s.link) }}</span>
+            </button>
+            <span v-if="canEdit && !isSplit(s)" class="bt-flags">
+              <button
+                type="button"
+                class="bt-confirm"
+                :title="s.proposedCategory && s.proposedCategoryId !== row.categoryId ? `Link this receipt (category: ${s.proposedCategory})` : 'Link this receipt'"
+                :aria-label="`Link receipt: ${receiptHeadline(s.link)}`"
+                :disabled="!!rowState[row.id]?.pending"
+                data-testid="receipt-accept"
+                @click.stop="model.acceptSuggestion(row.id, s.matchId)"
+                @pointerdown.stop
+              >✓</button>
+              <button
+                type="button"
+                class="bt-confirm"
+                title="Not this receipt"
+                :aria-label="`Dismiss suggested receipt: ${receiptHeadline(s.link)}`"
+                :disabled="!!rowState[row.id]?.pending"
+                data-testid="receipt-dismiss"
+                @click.stop="model.dismissSuggestion(row.id, s.matchId)"
+                @pointerdown.stop
+              >✕</button>
+            </span>
+            <span v-else-if="isSplit(s)" class="bt-rc-split" data-testid="receipt-split-note">Part of a split purchase: link it on the Receipts page.</span>
+          </span>
+        </span>
       </template>
       <template #cell-category="{ row }">
         <span class="bt-cat">
@@ -642,9 +709,10 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
   line-clamp: 3;
   font-size: 13px;
 }
-/* The receipt line under the note: a button that opens the viewer; one muted line, cut with an ellipsis. */
+/* The Receipts cell: a button that opens the viewer, two short lines (seller, total and date; what was bought), each cut with an ellipsis. */
 .bt-receipt {
   display: block;
+  min-width: 0;
   max-width: 60ch;
   margin: 0;
   padding: 0;
@@ -655,10 +723,49 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
   white-space: nowrap;
   text-align: left;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
-  color: rgb(var(--ink-2));
+  color: rgb(var(--ink));
   cursor: pointer;
+}
+.bt-rc-head,
+.bt-rc-items {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bt-rc-items {
+  font-size: 11px;
+  color: rgb(var(--ink-2));
+}
+.bt-rc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bt-rc-sug {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.bt-rc-sug .bt-badge {
+  margin-left: 0;
+}
+.bt-rc-sug .bt-receipt {
+  flex: 1 1 8ch;
+}
+.bt-rc-sug .bt-confirm:first-child {
+  margin-left: 0;
+}
+.bt-rc-split {
+  flex: 1 1 100%;
+  font-size: 11px;
+  font-style: italic;
+  color: rgb(var(--ink-2));
 }
 .bt-receipt:hover {
   color: rgb(var(--ink));
@@ -669,11 +776,13 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
   outline-offset: 2px;
 }
 .bt-receipt-card {
-  font-size: 12px;
-  /* A 44px touch target on the phone cards (one nowrap line, so the line height is the height). */
+  font-size: 13px;
+  /* A 44px touch target on the phone cards. */
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   max-width: 100%;
   min-height: 44px;
-  line-height: 44px;
 }
 .bt-note-empty {
   font-size: 12px;

@@ -139,6 +139,21 @@ export interface ReceiptLink {
   /** Present only for an email receipt this viewer may open: the stored, cleaned copy of the email (see `fetchOriginal`). */
   originalUrl?: string
 }
+/** A receipt still waiting for its Accept on a transaction (the Transactions Receipts column): the match and the receipt behind it.
+ *  `matchId` is what apply and reject take; `proposedCategoryId` is what Accept would set (null = no change). Own receipts only. */
+export interface ReceiptSuggestion {
+  matchId: number
+  rule: string
+  score: number
+  proposedCategoryId: string | null
+  proposedCategory: string | null
+  link: ReceiptLink
+}
+/** One batched answer for a page of transactions: the applied receipt of each, and the suggested ones of those with none. */
+export interface ReceiptData {
+  links: Record<string, ReceiptLink>
+  suggestions: Record<string, ReceiptSuggestion[]>
+}
 /** `photos` is the person's own receipt photos in every state, newest first (so each one can be deleted). */
 export type ReceiptsListStatus = 'suggested' | 'unmatched' | 'applied' | 'photos'
 
@@ -314,6 +329,25 @@ export function applyReceipts(items: ApplyItem[], reject: number[] = []): Promis
 export async function fetchReceiptLinks(txnIds: string[]): Promise<Record<string, ReceiptLink>> {
   const r = await call<{ links: Record<string, ReceiptLink> }>('/links', post({ txnIds }))
   return r.links
+}
+
+/** Plain words for each reason the server skipped a match (the Receipts page and the Transactions Receipts column say the same thing). */
+export const SKIP_TEXT: Record<string, string> = {
+  stale: 'Changed since loaded, refresh and try again.',
+  txn_linked: 'That bank row already has a receipt.',
+  incomplete_group: 'Part of a split purchase is missing, so none of it was linked.',
+  group_blocked: 'Another part of this split purchase cannot be linked, so none of it was.',
+  conflict: 'This receipt was already linked to another bank row, or a row changed meanwhile. Refresh and try again.',
+  too_many: 'This purchase is split over too many charges to apply here.',
+  not_found: 'This match is no longer there.',
+  not_suggested: 'This match is no longer a suggestion.',
+}
+export const skipText = (reason: string): string => SKIP_TEXT[reason] ?? 'Not applied.'
+
+/** Applied receipts and suggestions for up to 200 visible transaction ids in ONE request (the Receipts column). */
+export async function fetchReceiptData(txnIds: string[]): Promise<ReceiptData> {
+  const r = await call<{ links?: Record<string, ReceiptLink>; suggestions?: Record<string, ReceiptSuggestion[]> }>('/links', post({ txnIds }))
+  return { links: r.links ?? {}, suggestions: r.suggestions ?? {} }
 }
 
 /** The 404 codes of the original route: still being copied, past the keep time, gone from Gmail, or too big to keep. */

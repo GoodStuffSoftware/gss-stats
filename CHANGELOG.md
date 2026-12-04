@@ -6,6 +6,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Receipts column** — Transactions has a Receipts column after Note that shows each linked receipt's seller, total, date and a short list of what was bought; tapping it opens the receipt viewer, and rows with no receipt stay empty.
+- **Suggested receipts in the table** — a transaction with a suggested receipt match shows it in the Receipts column, marked Suggested, with a tick to link it (the category from the items bought is set the same way as on the Receipts page) and a cross to dismiss it.
+- **Choose and order the columns** — a Columns button next to Filters lists every Transactions column with a show/hide checkbox, up and down buttons and Reset to default, and on a wide screen a header can also be dragged; the choice is saved per login and follows you to the phone layouts.
+
 ## [0.98.0] — 2026-12-02
 
 ### Added

@@ -6,6 +6,8 @@
 //
 //   - `txnView`: the Transactions toolbar (search, filters, sort), stored in the STATS_CONFIG KV under
 //     `budget:prefs:<sha-256 hex of the lower-cased login>`.
+//     `txnView.columns` (`{ order, hidden }`: which table columns show and in what order, lib/budget/txnColumns.ts) rides in the same block;
+//     it is optional (a block saved before it existed stores the default), unknown ids are dropped, a wrong shape is a 400.
 //   - `view`: where the person left the section (the tab: Spending, Debts or Both, drill path, range, person, page; lib/budget/savedView.ts),
 //     under `budget:prefs-view:<same hash>`. A key of its own, so the two blocks are written independently (no read-modify-write
 //     race when both save as the page closes) and neither can squeeze the other under the cap.

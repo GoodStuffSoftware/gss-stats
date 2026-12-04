@@ -301,3 +301,48 @@ describe('/api/budget/prefs view block', () => {
     expect(m.size).toBe(0)
   })
 })
+
+describe('/api/budget/prefs columns', () => {
+  const cols = { order: ['postedDate', 'merchant', 'receipts', 'note', 'account', 'category', 'amountCents', 'included'], hidden: ['account'] }
+  const saved = (m: Map<string, string>) => JSON.parse([...m.values()][0]) as { txnView: { columns: { order: string[]; hidden: string[] } } }
+
+  it('round trips a column order and the hidden ones', async () => {
+    const { store } = kv()
+    const e = env(store)
+    expect((await call(e, LISTED, 'PUT', JSON.stringify({ txnView: { ...good.txnView, columns: cols } }))).status).toBe(200)
+    const got = (await (await call(e, LISTED, 'GET')).json()) as { txnView: { columns: unknown } }
+    expect(got.txnView.columns).toEqual(cols)
+  })
+  it('a block saved before columns existed is accepted and stores the default columns', async () => {
+    const { store, m } = kv()
+    const e = env(store)
+    const { columns: _drop, ...old } = good.txnView
+    expect((await call(e, LISTED, 'PUT', JSON.stringify({ txnView: old }))).status).toBe(200)
+    expect(saved(m).txnView.columns).toEqual(defaultTxnViewPrefs().columns)
+  })
+  it('ids this version does not know are dropped and a missing column is put back', async () => {
+    const { store, m } = kv()
+    const e = env(store)
+    const odd = { order: ['postedDate', 'bogus', 'amountCents'], hidden: ['bogus', 'included'] }
+    expect((await call(e, LISTED, 'PUT', JSON.stringify({ txnView: { ...good.txnView, columns: odd } }))).status).toBe(200)
+    const { order, hidden } = saved(m).txnView.columns
+    expect(order).not.toContain('bogus')
+    expect([...order].sort()).toEqual([...defaultTxnViewPrefs().columns.order].sort())
+    expect(hidden).toEqual(['included'])
+  })
+  it('a wrong shape is a 400 and nothing is written', async () => {
+    const { store, m } = kv()
+    const e = env(store)
+    for (const columns of ['order', ['postedDate'], { order: 'postedDate', hidden: [] }, { order: ['postedDate'], hidden: [], extra: 1 }, { order: [1], hidden: [] }, { order: [], hidden: ['x y'] }]) {
+      expect((await call(e, LISTED, 'PUT', JSON.stringify({ txnView: { ...good.txnView, columns } }))).status, JSON.stringify(columns)).toBe(400)
+    }
+    expect(m.size).toBe(0)
+  })
+  it('a login off the budget list gets 403 and nothing is written', async () => {
+    const { store, m } = kv()
+    const e = env(store)
+    expect((await call(e, UNLISTED, 'PUT', JSON.stringify({ txnView: { ...good.txnView, columns: cols } }))).status).toBe(403)
+    expect((await call(e, UNLISTED, 'GET')).status).toBe(403)
+    expect(m.size).toBe(0)
+  })
+})

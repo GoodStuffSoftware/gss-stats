@@ -22,6 +22,7 @@ beforeEach(() => {
     get() {
       const c = (this as HTMLElement).classList
       if (c.contains('tt-lead')) return (this as HTMLElement).querySelector('select') ? 76 : 124
+      if ((this as HTMLElement).dataset.testid === 'txn-columns-toggle') return 80
       return c.contains('tt-toggle') ? 90 : 0
     },
   })
@@ -64,7 +65,7 @@ describe('TxnToolbar fold', () => {
   })
   it('folds the lead into one dropdown first, then the search into an icon; Filters always stays', async () => {
     const w = await mountBar({ width: 1200 })
-    await resize(w, 320) // inline needs 124 + 120 + 90 + 16 = 350; folded lead needs 302
+    await resize(w, 410) // inline needs 124 + 120 + (90 + 80 Filters and Columns) + 24 = 438; folded lead needs 390
     expect(w.find('[role="radiogroup"]').exists()).toBe(false)
     expect(w.find('select[aria-label="View"]').exists()).toBe(true)
     expect(w.find('[data-testid="txn-search"]').exists()).toBe(true)
@@ -78,7 +79,7 @@ describe('TxnToolbar fold', () => {
   })
   it('without a lead, only the search folds', async () => {
     const w = await mountBar({ lead: false, width: 1200 })
-    await resize(w, 250)
+    await resize(w, 320) // 120 + (90 + 80) + 16 = 306
     expect(w.find('[data-testid="txn-search-toggle"]').exists()).toBe(false)
     await resize(w, 200)
     expect(w.find('[data-testid="txn-search-toggle"]').exists()).toBe(true)
@@ -272,5 +273,101 @@ describe('TxnToolbar merchant and category combo boxes', () => {
     const w = mountCombos({ facets: null, rows: [{ id: 't1', accountId: 'a', postedDate: '2026-11-10', merchantKey: 'solo', merchantName: 'Solo Shop', description: 'x', categoryId: 'rent', amountCents: -100, kind: 'spend' }] })
     await w.get('[data-testid="txn-filter-merchants-input"]').trigger('click')
     expect(w.findAll('[data-testid="txn-filter-merchants-opt"]').map((o) => o.text().replace('✓', '').trim())).toEqual(['Solo Shop'])
+  })
+})
+
+describe('TxnToolbar Columns control', () => {
+  type Prefs = ReturnType<typeof defaultTxnViewPrefs>
+  function mountCols(prefs: Prefs = defaultTxnViewPrefs()) {
+    wrapper = mount(TxnToolbar, {
+      attachTo: document.body,
+      props: { modelValue: prefs, rows: [], categories: [], accounts: [], people: [], shown: 0 },
+    })
+    return wrapper
+  }
+  const last = (w: VueWrapper) => (w.emitted('update:modelValue')!.at(-1) as [Prefs])[0]
+  const open = async (w: VueWrapper) => {
+    await w.get('[data-testid="txn-columns-toggle"]').trigger('click')
+    return w
+  }
+
+  it('is a button next to Filters that opens a labelled panel, one row per column in the default order', async () => {
+    const w = mountCols()
+    const toggle = w.get('[data-testid="txn-columns-toggle"]')
+    expect(toggle.text()).toBe('Columns')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(w.get('[data-testid="txn-columns-panel"]').isVisible()).toBe(false)
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(w.get('[data-testid="txn-columns-panel"]').isVisible()).toBe(true)
+    expect(w.findAll('[data-testid="txn-col-row"]').map((r) => r.text().replace(/[↑↓]/g, '').trim())).toEqual(['Date', 'Merchant', 'Note', 'Receipts', 'Account', 'Category', 'Amount', 'Included'])
+  })
+  it('unticking a column hides it, ticking shows it again', async () => {
+    const w = await open(mountCols())
+    await w.get('[data-testid="txn-col-toggle-receipts"]').setValue(false)
+    expect(last(w).columns.hidden).toEqual(['receipts'])
+    await w.setProps({ modelValue: last(w) })
+    expect((w.get('[data-testid="txn-col-toggle-receipts"]').element as HTMLInputElement).checked).toBe(false)
+    await w.get('[data-testid="txn-col-toggle-receipts"]').setValue(true)
+    expect(last(w).columns.hidden).toEqual([])
+  })
+  it('the arrows move a column up or down; the first has no Up and the last no Down', async () => {
+    const w = await open(mountCols())
+    await w.get('[data-testid="txn-col-up-receipts"]').trigger('click')
+    expect(last(w).columns.order.slice(0, 4)).toEqual(['postedDate', 'merchant', 'receipts', 'note'])
+    await w.setProps({ modelValue: last(w) })
+    await w.get('[data-testid="txn-col-down-postedDate"]').trigger('click')
+    expect(last(w).columns.order.slice(0, 3)).toEqual(['merchant', 'postedDate', 'receipts'])
+    expect((w.get('[data-testid="txn-col-up-merchant"]').element as HTMLButtonElement).disabled).toBe(false)
+    expect((w.get('[data-testid="txn-col-down-included"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('the first column has no Up button action', async () => {
+    const w = await open(mountCols())
+    expect((w.get('[data-testid="txn-col-up-postedDate"]').element as HTMLButtonElement).disabled).toBe(true)
+  })
+  it('the last visible column cannot be unticked', async () => {
+    const all = defaultTxnViewPrefs()
+    const w = await open(mountCols({ ...all, columns: { order: [...all.columns.order], hidden: all.columns.order.filter((id) => id !== 'merchant') } }))
+    expect((w.get('[data-testid="txn-col-toggle-merchant"]').element as HTMLInputElement).disabled).toBe(true)
+    expect((w.get('[data-testid="txn-col-toggle-note"]').element as HTMLInputElement).disabled).toBe(false)
+  })
+  it('Reset to default restores the order and shows everything; it is off while the columns are the default', async () => {
+    const all = defaultTxnViewPrefs()
+    const w = await open(mountCols())
+    expect((w.get('[data-testid="txn-cols-reset"]').element as HTMLButtonElement).disabled).toBe(true)
+    await w.setProps({ modelValue: { ...all, columns: { order: ['merchant', 'postedDate', ...all.columns.order.slice(2)], hidden: ['account'] } } })
+    const reset = w.get('[data-testid="txn-cols-reset"]')
+    expect((reset.element as HTMLButtonElement).disabled).toBe(false)
+    await reset.trigger('click')
+    expect(last(w).columns).toEqual(all.columns)
+  })
+  it('Clear in the Filters panel leaves the columns alone', async () => {
+    const all = defaultTxnViewPrefs()
+    const cols = { order: [...all.columns.order].reverse(), hidden: ['note'] }
+    const w = mountCols({ ...all, search: 'milk', columns: cols })
+    await w.get('[data-testid="txn-filters-toggle"]').trigger('click')
+    await w.get('[data-testid="txn-clear"]').trigger('click')
+    const out = last(w)
+    expect(out.search).toBe('')
+    expect(out.columns).toEqual(cols)
+  })
+  it('opens one pop-out at a time and Escape closes it, returning focus to the button', async () => {
+    const w = mountCols()
+    await w.get('[data-testid="txn-filters-toggle"]').trigger('click')
+    expect(w.get('#txn-tt-panel').isVisible()).toBe(true)
+    await open(w)
+    expect(w.get('#txn-tt-panel').isVisible()).toBe(false)
+    expect(w.get('[data-testid="txn-columns-panel"]').isVisible()).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await w.vm.$nextTick()
+    expect(w.get('[data-testid="txn-columns-panel"]').isVisible()).toBe(false)
+    expect(document.activeElement).toBe(w.get('[data-testid="txn-columns-toggle"]').element)
+  })
+  it('the Columns button is marked when the columns differ from the default', async () => {
+    const all = defaultTxnViewPrefs()
+    const w = mountCols()
+    expect(w.get('[data-testid="txn-columns-toggle"]').classes()).not.toContain('tt-toggle-on')
+    await w.setProps({ modelValue: { ...all, columns: { order: all.columns.order, hidden: ['note'] } } })
+    expect(w.get('[data-testid="txn-columns-toggle"]').classes()).toContain('tt-toggle-on')
   })
 })
