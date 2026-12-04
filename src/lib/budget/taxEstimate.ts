@@ -91,9 +91,11 @@ export function stateRatePct(profiles: TaxProfile[]): number | null {
 }
 
 /**
- * About the smallest withdrawal W (cents, 0..balance; within a few cents of rounding) whose cash in hand (W minus federal, state and penalty) covers the debt; the balance
- * when even that does not cover it; null when tax and penalty can take everything (the table's top federal rate + state + penalty >= 100).
- * Bisection on whole cents; `f(w)` is the federal tax on w.
+ * The smallest withdrawal W (cents, 0..balance) whose cash in hand (W minus federal, state and penalty, each rounded to the cent) covers the
+ * debt; the balance when even that does not cover it; null when tax and penalty can take everything (the table's top federal rate + state +
+ * penalty >= 100). Bisection on whole cents, then a check of the few cents below it: rounding each part on its own can leave a cent or two
+ * less in hand for one more cent out, and no covering amount lies more than 3/keep cents below the bisection's (keep = the share left at the
+ * top rate); exact while tax and penalty take under about 99.7%. `f(w)` is the federal tax on w.
  */
 export function solveWithdrawCents(debtCents: number, balanceCents: number, f: (w: number) => number, statePct: number, penaltyPct: number, topPct: number = topRatePct()): number | null {
   if (topPct + statePct + penaltyPct >= 100) return null
@@ -106,7 +108,16 @@ export function solveWithdrawCents(debtCents: number, balanceCents: number, f: (
     if (inHand(mid) >= debtCents) hi = mid
     else lo = mid
   }
-  return inHand(lo) >= debtCents ? lo : hi
+  let w = inHand(lo) >= debtCents ? lo : hi
+  const keep = (100 - topPct - statePct - penaltyPct) / 100
+  const reach = Math.max(0, Math.min(w, Math.ceil(3 / keep) + 1, 1000))
+  for (let x = w - reach; x < w; x++) {
+    if (inHand(x) >= debtCents) {
+      w = x
+      break
+    }
+  }
+  return w
 }
 
 /**

@@ -191,10 +191,10 @@ describe('ComparePanel', () => {
     const w = mountPanel()
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     await fill(w, { 'compare-penalty': '10', 'compare-federal': '20', 'compare-state': '5', 'compare-return': '0', 'compare-taxlater': '0' })
-    // $1,000 / 0.65 = $1,538.47 (rounded up to the cent).
-    expect((w.get('[data-testid=compare-withdraw]').element as HTMLInputElement).value).toBe('1,538.47')
+    // the smallest W that leaves $1,000 in hand at 20 / 5 / 10: $1,538.46.
+    expect((w.get('[data-testid=compare-withdraw]').element as HTMLInputElement).value).toBe('1,538.46')
     expect(w.get('[data-testid=compare-withdraw-default]').text()).toBe('covers the ticked debts after tax and penalty, up to the balance')
-    expect(w.get('[data-testid=compare-s2-text]').text()).toContain('Withdrawing $1,538.47')
+    expect(w.get('[data-testid=compare-s2-text]').text()).toContain('Withdrawing $1,538.46')
   })
 
   it('the auto amount follows ticks while untouched, stays once typed, and returns to auto on a new asset', async () => {
@@ -202,16 +202,16 @@ describe('ComparePanel', () => {
     const box = () => (w.get('[data-testid=compare-withdraw]').element as HTMLInputElement).value
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     await fill(w, { 'compare-penalty': '10', 'compare-federal': '20', 'compare-state': '5' })
-    expect(box()).toBe('1,538.47')
+    expect(box()).toBe('1,538.46')
     await w.get('[data-testid=compare-tick-d9]').setValue(true)
-    expect(box()).toBe('2,307.70') // $1,500 / 0.65
+    expect(box()).toBe('2,307.69') // the smallest that leaves $1,500.00
     await type(w, 'compare-withdraw', '2,000')
     expect(w.find('[data-testid=compare-withdraw-default]').exists()).toBe(false)
     await w.get('[data-testid=compare-tick-d9]').setValue(false)
     expect(box()).toBe('2,000')
     await w.setProps({ assetKey: 'bank:ira' })
     await fill(w, { 'compare-federal': '20', 'compare-state': '5' })
-    expect(box()).toBe('1,538.47')
+    expect(box()).toBe('1,538.46')
     expect(w.find('[data-testid=compare-withdraw-default]').exists()).toBe(true)
   })
 
@@ -302,9 +302,9 @@ describe('ComparePanel: tax estimate and long-run return', () => {
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     await type(w, 'compare-pay-d1', '100')
     expect(v(w, 'compare-federal')).toBe('12')
-    // $1,000 / (1 - 0.12 - 0.04 - 0.10) = $1,351.35135..., rounded up to the cent.
-    expect(v(w, 'compare-withdraw')).toBe('1,351.36')
-    expect(w.get('[data-testid=compare-s2-text]').text().replace(/\s+/g, ' ')).toContain('Withdrawing $1,351.36: about $162.16 federal tax, about $54.05 state tax, about $135.14 penalty; about $1,000.01 in hand.')
+    // $1,000 at 12 / 4 / 10: at $1,351.34 the parts 162.16 + 54.05 + 135.13 leave exactly $1,000.00 (the same amount the federal rate is worked out at).
+    expect(v(w, 'compare-withdraw')).toBe('1,351.34')
+    expect(w.get('[data-testid=compare-s2-text]').text().replace(/\s+/g, ' ')).toContain('Withdrawing $1,351.34: about $162.16 federal tax, about $54.05 state tax, about $135.13 penalty; about $1,000.00 in hand.')
     expect(w.text()).not.toMatch(GUARD)
   })
 

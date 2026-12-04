@@ -1,3 +1,5 @@
+import { solveWithdrawCents } from './taxEstimate'
+
 // The Compare panel's what-if model (docs: assets plan 9.1 and 9.2). Pure, no I/O, integer cents at every edge.
 //
 // One asset against one or more debts, from the person's own assumptions. Monthly steps m = 0..12Y, with
@@ -75,14 +77,11 @@ export function withdrawalBreakdown(withdrawCents: number, federalPct: number, s
   return { federalCents, stateCents, penaltyCents, inHandCents: withdrawCents - federalCents - stateCents - penaltyCents }
 }
 
-/** The default amount to take out: enough that what is in hand covers the debts, capped at the balance. Null if tax and penalty take it all. */
+/** The default amount to take out: the smallest whose cash in hand, after the three parts each rounded to the cent, covers the debts;
+ * capped at the balance. Null if tax and penalty take it all. The same solver as the federal-rate amount (taxEstimate.solveWithdrawCents),
+ * here at the flat federal rate shown, so the box and its breakdown agree with it. */
 export function defaultWithdrawCents(debtTotalCents: number, assetBalanceCents: number, federalPct: number, statePct: number, penaltyPct: number): number | null {
-  const keep = 1 - (federalPct + statePct + penaltyPct) / 100
-  if (keep <= 0) return null
-  let w = Math.ceil(debtTotalCents / keep - 1e-9)
-  // The three parts are rounded separately, so the first guess can leave a cent unpaid: add a cent until it is covered.
-  for (let n = 0; n < 5 && w < assetBalanceCents && withdrawalBreakdown(w, federalPct, statePct, penaltyPct).inHandCents < debtTotalCents; n++) w++
-  return Math.min(assetBalanceCents, w)
+  return solveWithdrawCents(debtTotalCents, assetBalanceCents, (w) => Math.round((w * federalPct) / 100), statePct, penaltyPct, federalPct)
 }
 
 export interface PathResult {
