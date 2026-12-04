@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Merging a duplicate debt flags pending look-alikes too** — a pending bank row that moves with the merge is marked for review when a statement row of the same amount sits within 3 days of it.
+
 ## [0.98.0] — 2026-12-02
 
 ### Added
