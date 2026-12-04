@@ -138,6 +138,35 @@ export function moveColumnBefore(c: TxnColumnPrefs, id: string, before: string |
   return rest.every((x, i) => x === c.order[i]) ? c : { order: rest, hidden: c.hidden }
 }
 
+/**
+ * The prefs with the order the table actually SHOWS: the phone Table view puts Amount right after Merchant while the saved order is the
+ * default, so a drag there must start from that picture (or Amount would jump back as soon as another column is moved). `shown` is the
+ * visible column keys as drawn; hidden columns keep their place after the column that precedes them in the saved order.
+ */
+export function withShownOrder(c: TxnColumnPrefs, shown: readonly string[]): TxnColumnPrefs {
+  const vis = shown.filter((id) => c.order.includes(id) && !c.hidden.includes(id))
+  const same = vis.length === visibleColumnIds(c).length && vis.every((id, i) => id === visibleColumnIds(c)[i])
+  if (same) return c
+  const order = [...vis]
+  c.order.forEach((id, i) => {
+    if (vis.includes(id)) return
+    let at = 0
+    for (let j = i - 1; j >= 0; j--) {
+      const p = order.indexOf(c.order[j])
+      if (p >= 0) {
+        at = p + 1
+        break
+      }
+    }
+    order.splice(at, 0, id)
+  })
+  return { order, hidden: c.hidden }
+}
+
+export function sameColumns(a: TxnColumnPrefs, b: TxnColumnPrefs): boolean {
+  return a.order.length === b.order.length && a.order.every((id, i) => id === b.order[i]) && a.hidden.length === b.hidden.length && a.hidden.every((id, i) => id === b.hidden[i])
+}
+
 /** Table columns (any list that has a `key`) in the saved order, hidden ones left out. A key the prefs do not know stays at the end, shown. */
 export function arrangeColumns<T extends { key: string }>(cols: readonly T[], c: TxnColumnPrefs): T[] {
   const byKey = new Map(cols.map((x) => [x.key, x]))

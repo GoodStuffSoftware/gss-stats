@@ -2,7 +2,7 @@
 // ride in the toolbar block (client and the server's strict read); how the table's columns follow them. Made-up data only.
 import { describe, expect, it } from 'vitest'
 import {
-  TXN_COLUMN_IDS, arrangeColumns, canHide, defaultColumnPrefs, isDefaultColumns, moveColumn, moveColumnBefore, normalizeColumns, parseColumnsStrict,
+  TXN_COLUMN_IDS, arrangeColumns, canHide, defaultColumnPrefs, isDefaultColumns, moveColumn, moveColumnBefore, normalizeColumns, parseColumnsStrict, sameColumns, withShownOrder,
   setColumnShown, visibleColumnIds,
 } from './txnColumns'
 import { budgetColumns } from './tableModel'
@@ -53,6 +53,35 @@ describe('reorder', () => {
     expect(moveColumnBefore(c, 'note', 'receipts')).toBe(c) // already just before it: no change, same value
     expect(moveColumnBefore(c, 'note', 'note')).toBe(c)
     expect(moveColumnBefore(c, 'note', 'nope')).toBe(c)
+  })
+})
+
+describe('a drag starts from the order as drawn', () => {
+  // The phone Table view draws Amount right after Merchant while the saved order is the default.
+  const phoneShown = ['postedDate', 'merchant', 'amountCents', 'note', 'receipts', 'account', 'category', 'included']
+  it('a drawn order equal to the saved one changes nothing (the same value)', () => {
+    const c = defaultColumnPrefs()
+    expect(withShownOrder(c, c.order)).toBe(c)
+  })
+  it('takes the drawn order, so Amount stays second when another column is then dragged', () => {
+    const base = withShownOrder(defaultColumnPrefs(), phoneShown)
+    expect(base.order).toEqual(phoneShown)
+    const moved = moveColumnBefore(base, 'receipts', 'note')
+    expect(moved.order).toEqual(['postedDate', 'merchant', 'amountCents', 'receipts', 'note', 'account', 'category', 'included'])
+  })
+  it('hidden columns stay after the column that preceded them', () => {
+    const c = setColumnShown(defaultColumnPrefs(), 'account', false)
+    const shown = phoneShown.filter((id) => id !== 'account')
+    const base = withShownOrder(c, shown)
+    expect(base.hidden).toEqual(['account'])
+    expect(base.order.indexOf('account')).toBe(base.order.indexOf('receipts') + 1)
+    expect(visibleColumnIds(base)).toEqual(shown)
+  })
+  it('sameColumns compares order and hidden', () => {
+    const a = defaultColumnPrefs()
+    expect(sameColumns(a, defaultColumnPrefs())).toBe(true)
+    expect(sameColumns(a, moveColumn(a, 'note', 1))).toBe(false)
+    expect(sameColumns(a, setColumnShown(a, 'note', false))).toBe(false)
   })
 })
 
