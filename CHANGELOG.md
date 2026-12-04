@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Drag a column name to reorder** — on Transactions you move a column by dragging its name in the table header (press and hold, then drag, on a phone; Alt with the left or right arrow from the keyboard), and the Columns panel no longer has up and down buttons.
+
 ## [0.99.0] — 2026-12-04
 
 ### Added

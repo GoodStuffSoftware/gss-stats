@@ -9,9 +9,10 @@
 // order (lib/budget/toolbarFold.ts): the lead (slot `lead`, the Cards | Table switch; it gets `collapsed` so it can fold into
 // one dropdown), then the search into an icon button that pops its field out under the row. The Filters button (a count shows
 // how many are on) always stays; its panel (the filter lists, dates, sort, "N of M" and Clear) is a pop-out, never in the row.
-// The Columns button (always stays too) pops out the list of table columns: a show/hide checkbox and move up/down buttons on each
-// (they work by touch, no drag needed), and Reset to default. It edits `TxnViewPrefs.columns` (lib/budget/txnColumns.ts) like the
-// filters edit the rest, so it is remembered the same way; Clear in the Filters panel leaves it alone.
+// The Columns button (always stays too) pops out the list of table columns: a show/hide checkbox on each, and Reset to default.
+// Moving a column is done on the table itself, by dragging its header name (a long press on a phone; EditableTable `reorderable`).
+// It edits `TxnViewPrefs.columns` (lib/budget/txnColumns.ts) like the filters edit the rest, so it is remembered the same way; Clear
+// in the Filters panel leaves it alone.
 // Escape or a tap outside closes a pop-out and Escape returns focus to the button that opened it.
 import { computed, nextTick, onBeforeUnmount, onMounted, onUpdated, ref, useSlots, watch } from 'vue'
 import type { Account, Category, Person, Txn, TxnFacets } from '../../lib/budget/types'
@@ -20,7 +21,7 @@ import {
   type Choice, type TxnSortKey, type TxnViewPrefs,
 } from '../../lib/budget/txnView'
 import { foldLevel, type FoldLevel } from '../../lib/budget/toolbarFold'
-import { canHide, defaultColumnPrefs, isDefaultColumns, isHidden, moveColumn, setColumnShown, txnColumnLabel } from '../../lib/budget/txnColumns'
+import { canHide, defaultColumnPrefs, isDefaultColumns, isHidden, setColumnShown, txnColumnLabel } from '../../lib/budget/txnColumns'
 import { useFlyout } from '../ui/useFlyout'
 import SmartDateRange from '../ui/SmartDateRange.vue'
 import ComboBox from '../ui/ComboBox.vue'
@@ -118,14 +119,6 @@ function setCols(next: typeof cols.value) {
 }
 function toggleCol(id: string, shown: boolean) {
   setCols(setColumnShown(cols.value, id, shown))
-}
-async function moveCol(id: string, dir: -1 | 1) {
-  setCols(moveColumn(cols.value, id, dir))
-  // The button that was pressed may have just become the end of the list (disabled): focus goes to its twin so the keyboard keeps its place.
-  await nextTick()
-  const first = root.value?.querySelector<HTMLButtonElement>(`[data-testid="txn-col-${dir < 0 ? 'up' : 'down'}-${id}"]`)
-  const twin = root.value?.querySelector<HTMLButtonElement>(`[data-testid="txn-col-${dir < 0 ? 'down' : 'up'}-${id}"]`)
-  ;(first && !first.disabled ? first : twin)?.focus()
 }
 function resetCols() {
   setCols(defaultColumnPrefs())
@@ -360,9 +353,9 @@ onBeforeUnmount(() => {
       />
     </div>
     <div v-show="colsOpen" id="txn-tt-cols" class="tt-flyout tt-colspanel" :style="colsStyle" role="group" aria-label="Table columns" data-testid="txn-columns-panel">
-      <p class="tt-colhint">Tick a column to show it. Use the arrows to move it. At least one stays on.</p>
+      <p class="tt-colhint">Tick a column to show it. To move one, drag its name in the table header (press and hold on a phone). At least one stays on.</p>
       <ul class="tt-collist">
-        <li v-for="(id, i) in cols.order" :key="id" class="tt-col" data-testid="txn-col-row">
+        <li v-for="id in cols.order" :key="id" class="tt-col" data-testid="txn-col-row">
           <label class="tt-col-name">
             <input
               type="checkbox"
@@ -374,22 +367,6 @@ onBeforeUnmount(() => {
             />
             <span>{{ txnColumnLabel(id) }}</span>
           </label>
-          <button
-            type="button"
-            class="tt-col-move"
-            :aria-label="`Move ${txnColumnLabel(id)} up`"
-            :disabled="i === 0"
-            :data-testid="`txn-col-up-${id}`"
-            @click="moveCol(id, -1)"
-          >↑</button>
-          <button
-            type="button"
-            class="tt-col-move"
-            :aria-label="`Move ${txnColumnLabel(id)} down`"
-            :disabled="i === cols.order.length - 1"
-            :data-testid="`txn-col-down-${id}`"
-            @click="moveCol(id, 1)"
-          >↓</button>
         </li>
       </ul>
       <button type="button" class="tt-btn tt-colreset" :disabled="!colsChanged" data-testid="txn-cols-reset" @click="resetCols">Reset to default</button>
@@ -504,21 +481,6 @@ onBeforeUnmount(() => {
   height: 20px;
   margin: 0;
 }
-/* A finger needs a 44px target; the arrows sit at the row's right edge. */
-.tt-col-move {
-  flex: 0 0 auto;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 1px solid rgb(var(--line-2));
-  border-radius: 9px;
-  background: rgb(var(--surface));
-  color: rgb(var(--ink));
-  font: inherit;
-  font-size: 16px;
-  cursor: pointer;
-}
-.tt-col-move:disabled,
 .tt-colreset:disabled {
   opacity: 0.4;
   cursor: default;

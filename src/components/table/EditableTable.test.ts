@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import EditableTable, { TABLE_MIN_WIDTH, MIN_COL_WIDTH, loadColumnWidths, saveColumnWidths, clampColumnWidth, type EditableColumn, type RowStatus } from './EditableTable.vue'
 import tableSrc from './EditableTable.vue?raw'
+import { LONG_PRESS_MS, PRESS_SLOP } from '../../lib/columnDrag'
 
 interface Row { id: string; name: string; size: string; note: string }
 const ROWS: Row[] = [
@@ -685,36 +686,288 @@ describe('EditableTable markdown notes (opt-ins markdown, multiline, hasPeek)', 
 
 describe('header drag to reorder (opt-in)', () => {
   const ths = (w: VueWrapper) => w.findAll('thead th')
-  it('has no drag handles unless reorderable', async () => {
+  const grips = (w: VueWrapper) => w.findAll('[data-testid="col-drag"]')
+  /** Three 100 px headers side by side (happy-dom lays nothing out): name 0-100, size 100-200, note 200-300. */
+  function layOut(w: VueWrapper) {
+    ths(w).forEach((th, i) => {
+      ;(th.element as HTMLElement).getBoundingClientRect = () => ({ left: i * 100, right: i * 100 + 100, top: 0, bottom: 30, width: 100, height: 30, x: i * 100, y: 0, toJSON: () => ({}) })
+    })
+  }
+  /** A pointer event on the window (the table listens there once a press starts). */
+  function fire(type: string, init: Record<string, unknown> = {}) {
+    const e = new Event(type, { bubbles: true, cancelable: true })
+    Object.assign(e, { pointerId: 1, pointerType: 'mouse', clientX: 0, clientY: 0, ...init })
+    window.dispatchEvent(e)
+    return e
+  }
+  const mouseDown = (w: VueWrapper, i: number, x: number) => grips(w)[i].trigger('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: x, clientY: 10 })
+  const touchDown = (w: VueWrapper, i: number, x: number) => grips(w)[i].trigger('pointerdown', { button: 0, pointerId: 1, pointerType: 'touch', clientX: x, clientY: 10 })
+  const ghost = () => document.querySelector('[data-testid="col-ghost"]')
+
+  async function reorderable() {
+    const w = await mountTable({ reorderable: true })
+    layOut(w)
+    return w
+  }
+
+  it('has no handles unless reorderable', async () => {
     const w = await mountTable()
     expect(w.find('[data-testid="col-drag"]').exists()).toBe(false)
-  })
-  it('dropping a header on the left half of another emits reorder with that column as the target', async () => {
-    const w = await mountTable({ reorderable: true })
-    expect(w.findAll('[data-testid="col-drag"]')).toHaveLength(COLUMNS.length)
-    await w.findAll('[data-testid="col-drag"]')[2].trigger('dragstart')
-    await ths(w)[0].trigger('dragover', { clientX: -1 })
-    await ths(w)[0].trigger('drop')
-    expect(w.emitted('reorder')).toEqual([['note', 'name']])
-  })
-  it('dropping on the right half of the last header means "at the end"', async () => {
-    const w = await mountTable({ reorderable: true })
-    await w.findAll('[data-testid="col-drag"]')[0].trigger('dragstart')
-    await ths(w)[2].trigger('dragover', { clientX: 5 })
-    await ths(w)[2].trigger('drop')
-    expect(w.emitted('reorder')).toEqual([['name', null]])
-  })
-  it('dropping a column where it already is emits nothing, and a drop with no drag does nothing', async () => {
-    const w = await mountTable({ reorderable: true })
-    await w.findAll('[data-testid="col-drag"]')[1].trigger('dragstart')
-    await ths(w)[1].trigger('dragover', { clientX: -1 })
-    await ths(w)[1].trigger('drop')
-    await ths(w)[0].trigger('drop')
-    expect(w.emitted('reorder')).toBeUndefined()
+    expect(w.find('[data-testid="col-moved"]').exists()).toBe(false)
   })
   it('the card layout has no header to drag', async () => {
     width = 400
     const w = await mountTable({ reorderable: true })
     expect(w.find('[data-testid="col-drag"]').exists()).toBe(false)
+  })
+
+  describe('mouse', () => {
+    it('pressing a name and moving left lifts it (ghost, dimmed header, line on the landing header); letting go emits reorder', async () => {
+      const w = await reorderable()
+      await mouseDown(w, 2, 250)
+      expect(ghost()).toBeNull() // pressed, not yet moved
+      fire('pointermove', { clientX: 20 })
+      await w.vm.$nextTick()
+      expect(ghost()?.textContent).toBe('Note')
+      expect(ths(w)[2].classes()).toContain('et-dragging')
+      expect(ths(w)[0].classes()).toContain('et-drop-before')
+      fire('pointerup', { clientX: 20 })
+      await w.vm.$nextTick()
+      expect(w.emitted('reorder')).toEqual([['note', 'name']])
+      expect(ghost()).toBeNull()
+      expect(ths(w)[2].classes()).not.toContain('et-dragging')
+      expect(w.get('[data-testid="col-moved"]').text()).toBe('Note moved to place 1 of 3')
+    })
+    it('dropping on the right half of the last header means the end', async () => {
+      const w = await reorderable()
+      await mouseDown(w, 0, 50)
+      fire('pointermove', { clientX: 290 })
+      await w.vm.$nextTick()
+      expect(ths(w)[2].classes()).toContain('et-drop-after')
+      fire('pointerup', { clientX: 290 })
+      expect(w.emitted('reorder')).toEqual([['name', null]])
+    })
+    it('dropping on itself, or just before its follower, emits nothing and shows no landing line', async () => {
+      const w = await reorderable()
+      await mouseDown(w, 1, 150)
+      fire('pointermove', { clientX: 130 })
+      await w.vm.$nextTick()
+      expect(ghost()).not.toBeNull()
+      expect(ths(w).some((th) => th.classes().some((c) => c.startsWith('et-drop-')))).toBe(false)
+      fire('pointermove', { clientX: 230 })
+      await w.vm.$nextTick()
+      expect(ths(w).some((th) => th.classes().some((c) => c.startsWith('et-drop-')))).toBe(false)
+      fire('pointerup', { clientX: 230 })
+      expect(w.emitted('reorder')).toBeUndefined()
+    })
+    it('a plain click lifts nothing and emits nothing', async () => {
+      const w = await reorderable()
+      await mouseDown(w, 1, 150)
+      fire('pointermove', { clientX: 152 })
+      fire('pointerup', { clientX: 152 })
+      await w.vm.$nextTick()
+      expect(ghost()).toBeNull()
+      expect(w.emitted('reorder')).toBeUndefined()
+    })
+    it('only the main button lifts a column', async () => {
+      const w = await reorderable()
+      await grips(w)[1].trigger('pointerdown', { button: 2, pointerId: 1, pointerType: 'mouse', clientX: 150, clientY: 10 })
+      fire('pointermove', { clientX: 20 })
+      await w.vm.$nextTick()
+      expect(ghost()).toBeNull()
+    })
+    it('Escape-free cancel: a pointercancel drops nothing', async () => {
+      const w = await reorderable()
+      await mouseDown(w, 2, 250)
+      fire('pointermove', { clientX: 20 })
+      fire('pointercancel')
+      await w.vm.$nextTick()
+      expect(ghost()).toBeNull()
+      expect(w.emitted('reorder')).toBeUndefined()
+    })
+  })
+
+  describe('touch: a long press lifts, a short press or a scroll does not', () => {
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    it('holding for the long-press time lifts the column; moving then dropping reorders it', async () => {
+      const w = await reorderable()
+      await touchDown(w, 2, 250)
+      vi.advanceTimersByTime(LONG_PRESS_MS - 1)
+      await w.vm.$nextTick()
+      expect(ghost()).toBeNull()
+      vi.advanceTimersByTime(1)
+      await w.vm.$nextTick()
+      expect(ghost()?.textContent).toBe('Note')
+      expect(ths(w)[2].classes()).toContain('et-dragging')
+      fire('pointermove', { pointerType: 'touch', clientX: 110 })
+      await w.vm.$nextTick()
+      expect(ths(w)[1].classes()).toContain('et-drop-before')
+      fire('pointerup', { pointerType: 'touch', clientX: 110 })
+      expect(w.emitted('reorder')).toEqual([['note', 'size']])
+    })
+    it('a short tap lifts nothing and emits nothing', async () => {
+      const w = await reorderable()
+      await touchDown(w, 1, 150)
+      vi.advanceTimersByTime(200)
+      fire('pointerup', { pointerType: 'touch', clientX: 150 })
+      vi.advanceTimersByTime(2000)
+      await w.vm.$nextTick()
+      expect(ghost()).toBeNull()
+      expect(w.emitted('reorder')).toBeUndefined()
+    })
+    it('a finger that moves before the time is up is scrolling: the press is dropped, the table is not blocked', async () => {
+      const w = await reorderable()
+      await touchDown(w, 2, 250)
+      fire('pointermove', { pointerType: 'touch', clientX: 250 - PRESS_SLOP - 5 })
+      vi.advanceTimersByTime(LONG_PRESS_MS * 3)
+      await w.vm.$nextTick()
+      expect(ghost()).toBeNull()
+      const t = new Event('touchmove', { bubbles: true, cancelable: true })
+      window.dispatchEvent(t)
+      expect(t.defaultPrevented).toBe(false)
+      fire('pointerup', { pointerType: 'touch', clientX: 200 })
+      expect(w.emitted('reorder')).toBeUndefined()
+    })
+    it('a small wobble inside the slop does not cancel the long press', async () => {
+      const w = await reorderable()
+      await touchDown(w, 2, 250)
+      fire('pointermove', { pointerType: 'touch', clientX: 250 - PRESS_SLOP + 2, clientY: 10 })
+      vi.advanceTimersByTime(LONG_PRESS_MS)
+      await w.vm.$nextTick()
+      expect(ghost()).not.toBeNull()
+    })
+    it('vertical page scroll is blocked only while a column is lifted', async () => {
+      const w = await reorderable()
+      await touchDown(w, 2, 250)
+      const before = new Event('touchmove', { bubbles: true, cancelable: true })
+      window.dispatchEvent(before)
+      expect(before.defaultPrevented).toBe(false)
+      vi.advanceTimersByTime(LONG_PRESS_MS)
+      const during = new Event('touchmove', { bubbles: true, cancelable: true })
+      window.dispatchEvent(during)
+      expect(during.defaultPrevented).toBe(true)
+      fire('pointerup', { pointerType: 'touch', clientX: 250 })
+      const after = new Event('touchmove', { bubbles: true, cancelable: true })
+      window.dispatchEvent(after)
+      expect(after.defaultPrevented).toBe(false)
+    })
+    it('the browser menu is blocked on a pressed or lifted name only', async () => {
+      const w = await reorderable()
+      const menu = () => {
+        const e = new Event('contextmenu', { bubbles: true, cancelable: true })
+        grips(w)[2].element.dispatchEvent(e)
+        return e.defaultPrevented
+      }
+      expect(menu()).toBe(false)
+      await touchDown(w, 2, 250)
+      expect(menu()).toBe(true)
+      vi.advanceTimersByTime(LONG_PRESS_MS)
+      expect(menu()).toBe(true)
+      fire('pointerup', { pointerType: 'touch', clientX: 250 })
+      expect(menu()).toBe(false)
+    })
+    it('the browser taking over the touch (pointercancel) ends the lift without a reorder', async () => {
+      const w = await reorderable()
+      await touchDown(w, 2, 250)
+      vi.advanceTimersByTime(LONG_PRESS_MS)
+      fire('pointermove', { pointerType: 'touch', clientX: 20 })
+      fire('pointercancel', { pointerType: 'touch' })
+      await w.vm.$nextTick()
+      expect(ghost()).toBeNull()
+      expect(w.emitted('reorder')).toBeUndefined()
+    })
+    it('leaving the page mid-press stops listening', async () => {
+      const w = await reorderable()
+      await touchDown(w, 2, 250)
+      w.unmount()
+      wrapper = null
+      vi.advanceTimersByTime(LONG_PRESS_MS * 2)
+      expect(ghost()).toBeNull()
+    })
+  })
+
+  describe('edge scroll', () => {
+    it('a lifted column near the scroll box edge scrolls it sideways, and the landing line follows', async () => {
+      const frames: Array<() => void> = []
+      vi.stubGlobal('requestAnimationFrame', (cb: () => void) => frames.push(cb))
+      vi.stubGlobal('cancelAnimationFrame', () => {})
+      const w = await mountTable({ reorderable: true, resizable: true, storageKey: '' })
+      layOut(w)
+      const box = w.get('.et-scroll').element as HTMLElement
+      Object.defineProperty(box, 'scrollWidth', { configurable: true, value: 900 })
+      Object.defineProperty(box, 'clientWidth', { configurable: true, value: 300 })
+      box.getBoundingClientRect = () => ({ left: 0, right: 300, top: 0, bottom: 30, width: 300, height: 30, x: 0, y: 0, toJSON: () => ({}) })
+      await mouseDown(w, 0, 50)
+      fire('pointermove', { clientX: 299 })
+      await w.vm.$nextTick()
+      expect(box.scrollLeft).toBe(0)
+      frames.shift()?.()
+      expect(box.scrollLeft).toBeGreaterThan(0)
+      fire('pointerup', { clientX: 299 })
+    })
+    it('the middle of the box does not scroll it', async () => {
+      const frames: Array<() => void> = []
+      vi.stubGlobal('requestAnimationFrame', (cb: () => void) => frames.push(cb))
+      vi.stubGlobal('cancelAnimationFrame', () => {})
+      const w = await mountTable({ reorderable: true, resizable: true, storageKey: '' })
+      layOut(w)
+      const box = w.get('.et-scroll').element as HTMLElement
+      Object.defineProperty(box, 'scrollWidth', { configurable: true, value: 900 })
+      Object.defineProperty(box, 'clientWidth', { configurable: true, value: 300 })
+      box.getBoundingClientRect = () => ({ left: 0, right: 300, top: 0, bottom: 30, width: 300, height: 30, x: 0, y: 0, toJSON: () => ({}) })
+      await mouseDown(w, 0, 50)
+      fire('pointermove', { clientX: 150 })
+      frames.shift()?.()
+      expect(box.scrollLeft).toBe(0)
+      fire('pointerup', { clientX: 150 })
+    })
+  })
+
+  describe('keyboard', () => {
+    const key = (w: VueWrapper, i: number, k: string, init: Record<string, unknown> = {}) => grips(w)[i].trigger('keydown', { key: k, altKey: true, ...init })
+    it('the names are focusable', async () => {
+      const w = await reorderable()
+      expect(grips(w).every((g) => g.attributes('tabindex') === '0')).toBe(true)
+    })
+    it('Alt+ArrowLeft moves the focused column one place left; Alt+ArrowRight one place right', async () => {
+      const w = await reorderable()
+      await key(w, 2, 'ArrowLeft')
+      expect(w.emitted('reorder')).toEqual([['note', 'size']])
+      await key(w, 0, 'ArrowRight')
+      expect(w.emitted('reorder')?.[1]).toEqual(['name', 'note'])
+      expect(w.get('[data-testid="col-moved"]').text()).toBe('Name moved to place 2 of 3')
+    })
+    it('the second-last column moving right goes to the end', async () => {
+      const w = await reorderable()
+      await key(w, 1, 'ArrowRight')
+      expect(w.emitted('reorder')).toEqual([['size', null]])
+    })
+    it('at an end nothing is emitted and it says so', async () => {
+      const w = await reorderable()
+      await key(w, 0, 'ArrowLeft')
+      await key(w, 2, 'ArrowRight')
+      expect(w.emitted('reorder')).toBeUndefined()
+      expect(w.get('[data-testid="col-moved"]').text()).toBe('Note is already the last column')
+    })
+    it('plain arrows, or Alt with other modifiers, are left alone', async () => {
+      const w = await reorderable()
+      await key(w, 1, 'ArrowLeft', { altKey: false })
+      await key(w, 1, 'ArrowLeft', { shiftKey: true })
+      await key(w, 1, 'ArrowLeft', { ctrlKey: true })
+      await key(w, 1, 'Enter')
+      expect(w.emitted('reorder')).toBeUndefined()
+    })
+    it('the moved name keeps keyboard focus once the parent has reordered', async () => {
+      // The parent applies the move in the same tick as the event, as BudgetTable does.
+      const w = await mountTable({ reorderable: true, onReorder: () => void wrapper!.setProps({ columns: [COLUMNS[0], COLUMNS[2], COLUMNS[1]] }) })
+      ;(grips(w)[2].element as HTMLElement).focus()
+      await key(w, 2, 'ArrowLeft')
+      await w.vm.$nextTick()
+      await w.vm.$nextTick()
+      expect(document.activeElement).toBe(grips(w)[1].element)
+      expect(grips(w)[1].text()).toBe('Note')
+    })
   })
 })

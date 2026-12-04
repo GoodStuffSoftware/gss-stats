@@ -30,7 +30,7 @@ import { applyReceipts, fetchReceiptData, type ReceiptLink, type ReceiptSuggesti
 import { buildReceiptViews, receiptHeadline, receiptItemsLine, singleReceiptView, type ReceiptView } from '../../lib/budget/receiptView'
 import { PHONE_TABLE_MIN_WIDTH, budgetColumns, categoryOptions, createTxnTable, loadTxnView, saveTxnView, type TxnView, receiptSummary, reviewReasonText, rowDotColor, selectValueFor, type TableDeps } from '../../lib/budget/tableModel'
 import { createFillRunner } from '../../lib/budget/txnFill'
-import { moveColumnBefore } from '../../lib/budget/txnColumns'
+import { moveColumnBefore, sameColumns, withShownOrder } from '../../lib/budget/txnColumns'
 import { applyTxnView, anythingActive, defaultTxnViewPrefs, fitPrefs, samePrefs, withSameAmount, type TxnViewPrefs } from '../../lib/budget/txnView'
 import { createPrefsSaver, fetchServerPrefs, putServerPrefs, readCachedPrefs, writeCachedPrefs } from '../../lib/budget/txnPrefsStore'
 import { SPENDING_KINDS, type BudgetEditedEvent, type BudgetTableProps, type Category, type Txn } from '../../lib/budget/types'
@@ -162,8 +162,9 @@ function onPrefs(raw: TxnViewPrefs) {
 }
 // A header dragged to a new place (desktop): the same prefs change the Columns control makes, saved the same way.
 function onReorder(key: string, before: string | null) {
-  const next = moveColumnBefore(viewPrefs.value.columns, key, before)
-  if (next !== viewPrefs.value.columns) onPrefs({ ...viewPrefs.value, columns: next })
+  // From the order as drawn (the phone Table view shows Amount second while the saved order is the default).
+  const next = moveColumnBefore(withShownOrder(viewPrefs.value.columns, columns.value.map((c) => c.key)), key, before)
+  if (!sameColumns(next, viewPrefs.value.columns)) onPrefs({ ...viewPrefs.value, columns: next })
 }
 const applying = ref(false)
 async function onApplySimilar(items: Array<{ id: string; expectedUpdatedAt: string }>, makeRule: boolean) {

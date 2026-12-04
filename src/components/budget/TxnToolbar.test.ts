@@ -311,19 +311,18 @@ describe('TxnToolbar Columns control', () => {
     await w.get('[data-testid="txn-col-toggle-receipts"]').setValue(true)
     expect(last(w).columns.hidden).toEqual([])
   })
-  it('the arrows move a column up or down; the first has no Up and the last no Down', async () => {
+  it('has no move buttons: a column is moved by dragging its name in the table header, and the hint says so', async () => {
     const w = await open(mountCols())
-    await w.get('[data-testid="txn-col-up-receipts"]').trigger('click')
-    expect(last(w).columns.order.slice(0, 4)).toEqual(['postedDate', 'merchant', 'receipts', 'note'])
-    await w.setProps({ modelValue: last(w) })
-    await w.get('[data-testid="txn-col-down-postedDate"]').trigger('click')
-    expect(last(w).columns.order.slice(0, 3)).toEqual(['merchant', 'postedDate', 'receipts'])
-    expect((w.get('[data-testid="txn-col-up-merchant"]').element as HTMLButtonElement).disabled).toBe(false)
-    expect((w.get('[data-testid="txn-col-down-included"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect(w.findAll('[data-testid^="txn-col-up-"], [data-testid^="txn-col-down-"]')).toHaveLength(0)
+    expect(w.findAll('[data-testid="txn-columns-panel"] button').map((b) => b.text())).toEqual(['Reset to default'])
+    expect(w.get('.tt-colhint').text()).toContain('drag its name')
+    expect(w.get('.tt-colhint').text()).toContain('press and hold')
   })
-  it('the first column has no Up button action', async () => {
-    const w = await open(mountCols())
-    expect((w.get('[data-testid="txn-col-up-postedDate"]').element as HTMLButtonElement).disabled).toBe(true)
+  it('the list shows the saved order, so a column dragged in the table is where the list says', async () => {
+    const all = defaultTxnViewPrefs()
+    const order = ['receipts', ...all.columns.order.filter((id) => id !== 'receipts')]
+    const w = await open(mountCols({ ...all, columns: { order, hidden: [] } }))
+    expect(w.findAll('[data-testid="txn-col-row"]')[0].text()).toBe('Receipts')
   })
   it('the last visible column cannot be unticked', async () => {
     const all = defaultTxnViewPrefs()

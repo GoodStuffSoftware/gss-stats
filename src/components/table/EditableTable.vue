@@ -122,6 +122,7 @@ export function clampColumnWidth(w: number): number {
 // and the row; a row with an error shows it with role="alert".
 import MarkdownText from '../MarkdownText.vue'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch, type FunctionalComponent } from 'vue'
+import { LONG_PRESS_MS, MOUSE_SLOP, PRESS_SLOP, dropBefore, edgeScrollSpeed, isNoopDrop, landingPlace, stepTarget, type ColumnBox } from '../../lib/columnDrag'
 
 const props = withDefaults(
   defineProps<{
@@ -150,8 +151,8 @@ const props = withDefaults(
     resizable?: boolean
     /** localStorage key of the saved widths (no personal data in it). Without one, widths last until the page closes. */
     storageKey?: string
-    /** Opt-in, table layout, mouse: a header's label can be dragged to a new place (HTML drag and drop); the parent hears `reorder` and
-     *  owns the order. Touch and keyboard reorder through the parent's own control, so nothing here depends on a drag. */
+    /** Opt-in, table layout: a header's label can be dragged to a new place (mouse, or a long press then a drag on touch; Alt+Left and
+     *  Alt+Right on the focused label); the parent hears `reorder` and owns the order. */
     reorderable?: boolean
     /** Table layout: the table is never narrower than this (px); the page scrolls sideways instead (needs `resizable`). */
     tableMinWidth?: number
@@ -501,45 +502,157 @@ const thStyle = (col: EditableColumn<R>) => {
 }
 const tableStyle = computed(() => (props.resizable && props.tableMinWidth ? { minWidth: `${props.tableMinWidth}px` } : undefined))
 
-// Column reordering by dragging a header label (only when `reorderable`, table layout, mouse).
+// Column reordering (only when `reorderable`, table layout). A header's label is picked up with the mouse (press and move a few px)
+// or, on a touch screen, by a long press (LONG_PRESS_MS); moving a finger before that is a scroll and nothing is lifted. While a
+// column is lifted a ghost of its name follows the pointer, the header it left is dimmed, a line on a header's edge shows where it
+// would land, and the page does not scroll vertically; near the scroll box's left or right edge the table scrolls sideways. Letting
+// go emits `reorder(key, before)`. From the keyboard, Alt+Left / Alt+Right on a focused label moves it one place. The pointer
+// handlers are plain pointer events (not HTML drag and drop, which has no touch support); the rules are in lib/columnDrag.ts.
 const dragKey = ref<string | null>(null)
 /** Where the dragged column would land: the header it would go before (`before`), or the table's end (`before: null`, drawn on the last header). */
 const dropMark = ref<{ key: string; side: 'before' | 'after'; before: string | null } | null>(null)
-function dragStart(col: EditableColumn<R>, e: DragEvent) {
-  dragKey.value = col.key
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move'
+/** The lifted column's name, drawn at the pointer. */
+const ghost = ref<{ label: string; x: number; y: number } | null>(null)
+/** Said by the polite live region after a column is moved. */
+const moved = ref('')
+interface Press {
+  key: string
+  label: string
+  id: number
+  touch: boolean
+  startX: number
+  startY: number
+  x: number
+  y: number
+  timer: ReturnType<typeof setTimeout> | null
+}
+let press: Press | null = null
+let edgeFrame = 0
+const colKeys = () => props.columns.map((c) => c.key)
+
+function headBoxes(): ColumnBox[] {
+  const out: ColumnBox[] = []
+  for (const th of rootEl.value?.querySelectorAll<HTMLElement>('thead th[data-col]') ?? []) {
+    const r = th.getBoundingClientRect()
+    out.push({ key: th.dataset.col as string, left: r.left, right: r.right })
+  }
+  return out
+}
+function updateDrag() {
+  if (!press || dragKey.value === null) return
+  ghost.value = { label: press.label, x: press.x, y: press.y }
+  const keys = colKeys()
+  const before = dropBefore(headBoxes(), press.x)
+  if (isNoopDrop(keys, press.key, before)) dropMark.value = null
+  else if (before !== null) dropMark.value = { key: before, side: 'before', before }
+  else dropMark.value = { key: keys[keys.length - 1], side: 'after', before: null }
+}
+function liftColumn() {
+  if (!press) return
+  if (press.timer) clearTimeout(press.timer)
+  press.timer = null
+  dragKey.value = press.key
+  updateDrag()
+  if (press.touch) {
     try {
-      e.dataTransfer.setData('text/plain', col.label)
+      navigator.vibrate?.(12)
     } catch {
-      // Some browsers refuse; the drag still works from `dragKey`.
+      // No haptics: the lifted look is the cue.
     }
   }
+  edgeFrame = requestAnimationFrame(edgeScroll)
 }
-function dragOver(col: EditableColumn<R>, i: number, e: DragEvent) {
-  if (!dragKey.value) return
-  e.preventDefault()
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  const r = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  const after = e.clientX > r.left + r.width / 2
-  if (!after) dropMark.value = { key: col.key, side: 'before', before: col.key }
-  else {
-    const next = props.columns[i + 1]
-    dropMark.value = { key: next ? next.key : col.key, side: next ? 'before' : 'after', before: next ? next.key : null }
+/** While lifted near the scroll box's edge: scroll it sideways (and refresh the landing mark, since the headers move under the pointer). */
+function edgeScroll() {
+  edgeFrame = 0
+  if (!press || dragKey.value === null) return
+  const box = rootEl.value?.querySelector<HTMLElement>('.et-scroll')
+  if (box && box.scrollWidth > box.clientWidth) {
+    const r = box.getBoundingClientRect()
+    const v = edgeScrollSpeed(press.x, r.left, r.right)
+    if (v) {
+      box.scrollLeft += v
+      updateDrag()
+    }
   }
+  edgeFrame = requestAnimationFrame(edgeScroll)
 }
-function dragDrop(e: DragEvent) {
-  if (!dragKey.value) return
-  e.preventDefault()
-  const key = dragKey.value
+function headDown(col: EditableColumn<R>, e: PointerEvent) {
+  if (!props.reorderable || press) return
+  const touch = e.pointerType !== 'mouse'
+  if (!touch && e.button !== 0) return
+  press = { key: col.key, label: col.label, id: e.pointerId, touch, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, timer: null }
+  if (touch) press.timer = setTimeout(liftColumn, LONG_PRESS_MS)
+  window.addEventListener('pointermove', pressMove)
+  window.addEventListener('pointerup', pressUp)
+  window.addEventListener('pointercancel', pressCancel)
+  // Non-passive: once a column is lifted a touch move must not scroll the page (it cannot be stopped after the browser starts to scroll).
+  window.addEventListener('touchmove', pressTouchMove, { passive: false })
+}
+function pressMove(e: PointerEvent) {
+  if (!press || e.pointerId !== press.id) return
+  press.x = e.clientX
+  press.y = e.clientY
+  if (dragKey.value !== null) {
+    if (e.cancelable) e.preventDefault()
+    updateDrag()
+    return
+  }
+  const far = Math.hypot(e.clientX - press.startX, e.clientY - press.startY)
+  if (press.touch) {
+    if (far > PRESS_SLOP) pressEnd(false) // the finger is scrolling the table: nothing is lifted
+  } else if (far > MOUSE_SLOP) liftColumn()
+}
+function pressTouchMove(e: TouchEvent) {
+  if (dragKey.value !== null && e.cancelable) e.preventDefault()
+}
+function pressUp(e: PointerEvent) {
+  if (!press || e.pointerId !== press.id) return
+  pressEnd(true)
+}
+function pressCancel(e: PointerEvent) {
+  if (!press || e.pointerId !== press.id) return
+  pressEnd(false)
+}
+function pressEnd(drop: boolean) {
+  const p = press
   const mark = dropMark.value
-  dragEnd()
-  if (mark && mark.before !== key) emit('reorder', key, mark.before)
-}
-function dragEnd() {
+  press = null
+  if (p?.timer) clearTimeout(p.timer)
+  if (edgeFrame) cancelAnimationFrame(edgeFrame)
+  edgeFrame = 0
+  window.removeEventListener('pointermove', pressMove)
+  window.removeEventListener('pointerup', pressUp)
+  window.removeEventListener('pointercancel', pressCancel)
+  window.removeEventListener('touchmove', pressTouchMove)
+  const lifted = dragKey.value !== null
   dragKey.value = null
   dropMark.value = null
+  ghost.value = null
+  if (p && lifted && drop && mark) {
+    moved.value = `${p.label} moved to place ${landingPlace(colKeys(), p.key, mark.before)} of ${props.columns.length}`
+    emit('reorder', p.key, mark.before)
+  }
 }
+/** A long press on a phone would open the browser's text selection or menu on the label; while pressing or lifted it must not. */
+function headMenu(e: Event) {
+  if (press || dragKey.value !== null) e.preventDefault()
+}
+function headKey(col: EditableColumn<R>, e: KeyboardEvent) {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+  e.preventDefault()
+  const keys = colKeys()
+  const before = stepTarget(keys, col.key, e.key === 'ArrowLeft' ? -1 : 1)
+  if (before === undefined) {
+    moved.value = `${col.label} is already the ${e.key === 'ArrowLeft' ? 'first' : 'last'} column`
+    return
+  }
+  moved.value = `${col.label} moved to place ${landingPlace(keys, col.key, before)} of ${keys.length}`
+  emit('reorder', col.key, before)
+  // The header is moved in the DOM, which can drop focus: put it back so the next press carries on.
+  void nextTick(() => rootEl.value?.querySelector<HTMLElement>(`thead th[data-col="${col.key}"] .et-hd`)?.focus())
+}
+onBeforeUnmount(() => pressEnd(false))
 
 // Scroll to and mark the highlighted row, once per key, as soon as that row is in `rows`.
 let scrolledFor: string | null = null
@@ -565,8 +678,12 @@ function rowClass(row: R) {
 </script>
 
 <template>
-  <div ref="rootEl" class="et" :class="cards ? 'et-cards' : 'et-wide'" :aria-busy="loading || undefined">
+  <div ref="rootEl" class="et" :class="[cards ? 'et-cards' : 'et-wide', { 'et-lifting': dragKey !== null }]" :aria-busy="loading || undefined">
     <div class="et-sr" role="status" aria-live="polite">{{ status }}</div>
+    <div v-if="reorderable" class="et-sr" role="status" aria-live="polite" data-testid="col-moved">{{ moved }}</div>
+    <Teleport v-if="ghost" to="body">
+      <div class="et-ghost" :style="{ left: `${ghost.x}px`, top: `${ghost.y}px` }" aria-hidden="true" data-testid="col-ghost">{{ ghost.label }}</div>
+    </Teleport>
 
     <!-- Table layout -->
     <ScrollBox v-if="!cards" :on="resizable">
@@ -590,7 +707,7 @@ function rowClass(row: R) {
             />
           </th>
           <th
-            v-for="(col, i) in columns"
+            v-for="col in columns"
             :key="col.key"
             scope="col"
             :class="{
@@ -600,17 +717,18 @@ function rowClass(row: R) {
               'et-dragging': dragKey === col.key,
             }"
             :style="thStyle(col)"
-            @dragover="reorderable && dragOver(col, i, $event)"
-            @drop="reorderable && dragDrop($event)"
+            :data-col="col.key"
           >
             <span
               v-if="reorderable"
               class="et-hd"
-              draggable="true"
-              :title="`Drag to move the ${col.label} column`"
+              tabindex="0"
+              :title="`Drag to move the ${col.label} column (press and hold on a touch screen, or Alt with the left or right arrow)`"
+              aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
               data-testid="col-drag"
-              @dragstart="dragStart(col, $event)"
-              @dragend="dragEnd"
+              @pointerdown="headDown(col, $event)"
+              @contextmenu="headMenu"
+              @keydown="headKey(col, $event)"
             >{{ col.label }}</span>
             <template v-else>{{ col.label }}</template>
             <span
@@ -903,18 +1021,56 @@ function rowClass(row: R) {
 .et-resizable .et-table th {
   position: relative;
 }
+/* The label covers its header cell, so a finger has a real target. No text selection, callout or tap flash: a long press must lift the
+   column, not select its name or open the browser's menu. Scrolling by touch stays native (touch-action is left alone) until a column is lifted. */
 .et-hd {
+  display: block;
+  margin: -6px -8px;
+  padding: 6px 8px;
   cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
+.et-hd:focus-visible {
+  outline: 2px solid rgb(var(--amber));
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+/* The header the lifted column came from: dimmed, with a dashed outline where it will leave a gap. */
 .et-dragging {
-  opacity: 0.5;
+  opacity: 0.45;
+  background: rgb(var(--amber-tint));
+}
+/* The lifted column's name, riding above the pointer. */
+.et-ghost {
+  position: fixed;
+  z-index: 1000;
+  transform: translate(-50%, calc(-100% - 14px)) scale(1.05);
+  padding: 6px 12px;
+  border: 1px solid rgb(var(--amber));
+  border-radius: 8px;
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+  box-shadow: 0 8px 22px rgb(0 0 0 / 0.28);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
 }
 /* Where the dragged column would land: a line on the header's edge. */
 .et-drop-before {
-  box-shadow: inset 3px 0 0 rgb(var(--amber));
+  box-shadow: inset 4px 0 0 rgb(var(--amber));
 }
 .et-drop-after {
-  box-shadow: inset -3px 0 0 rgb(var(--amber));
+  box-shadow: inset -4px 0 0 rgb(var(--amber));
+}
+.et-lifting,
+.et-lifting * {
+  cursor: grabbing !important;
 }
 /* The drag handle on a header's right edge: a thin line shows on hover or focus; 10 px wide to grab. */
 .et-resizer {
