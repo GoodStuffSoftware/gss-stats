@@ -363,7 +363,7 @@ export function fitArcLabel(g: ArcGeom, item: ArcItem, fonts: { name: string; su
 
 // ── Outside labels (opt-in: ArcLabelOptions.outside, with `fit`) ───────────────────────────────────────
 // A slice that got no label inside gets one outside the ring, at the end of a short leader line: its name and its share. When the
-// share does not fit beside the whole name it goes on the row under the name, flush with the name's outer end, where the rows have
+// share does not fit beside the whole name it goes on the row under the name, flush with the label's outer end (the wider of the name and the share), where the rows have
 // room (for every such label on that side, or for none); failing that the share is left off, and the name is cut with an ellipsis
 // only when even it does not fit. Labels sit in a column on each side of the ring, one row per line, as near their slice's own height
 // as the rows allow (spreadRows). A label is never drawn over another, over the ring or past the chart's edge: when there is no room
@@ -388,7 +388,7 @@ export interface OutsideLabel {
   nameW: number
   tailW: number
   /** Where the share is drawn: its left edge and its row's centre. Beside the name on the same row (tailY === y), or on the row under
-   * the whole name, flush with the name's outer end (tailY = y + one row). x and y when there is no share. */
+   * the whole name, flush with the label's outer end (the wider of name and share; tailY = y + one row). x and y when there is no share. */
   tailX: number
   tailY: number
 }
@@ -514,7 +514,7 @@ export function placeOutsideLabels(
 }
 
 /** One label at height `y` on `side`: its leader and its text, or null when the room is too small for the name. With `tailY` the share
- * goes on its own row at that height, under the whole name and flush with the name's outer end (null when either does not fit there). */
+ * goes on its own row at that height, under the whole name and flush with the label's outer end, the wider of name and share (null when either does not fit there). */
 function fitOutsideLabel(
   c: OutsideCandidate,
   mid: number,

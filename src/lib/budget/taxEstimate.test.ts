@@ -164,6 +164,10 @@ describe('withdraw gross-up', () => {
     expect(solveWithdrawCents(500_000, 10_000_000, f, 52, 10)).not.toBeNull()
     expect(solveWithdrawCents(500_000, 10_000_000, f, 40, 10, 50)).toBeNull()
   })
+  it('a zero or negative debt total gives a zero withdrawal', () => {
+    expect(solveWithdrawCents(0, 10_000_000, f, 4, 10)).toBe(0)
+    expect(solveWithdrawCents(-500, 10_000_000, f, 4, 10)).toBe(0)
+  })
 })
 
 describe('penaltyFromBirthYear', () => {
