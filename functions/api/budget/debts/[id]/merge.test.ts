@@ -320,15 +320,16 @@ describe('POST /api/budget/debts/:id/merge', () => {
     const after = pendingRow('2026-11-23', -5000, 'plaid-p-after') // exactly 3 days after it
     const far = pendingRow('2026-11-16', -5000, 'plaid-p-far') // 4 days before: no flag
     const other = pendingRow('2026-11-19', -5001, 'plaid-p-other') // another amount: no flag
+    const late = pendingRow('2026-11-24', -5000, 'plaid-p-late') // 4 days after the statement row: no flag (pins the -3 day bound)
     db.exec(`UPDATE transactions SET category_id = 'groceries', category_source = 'manual', kind_source = 'manual', note = 'split' WHERE id = '${before}'`)
     const edit = (): unknown => db.get('SELECT category_id, category_source, kind, kind_source, note, included, updated_by FROM transactions WHERE id = ?', before)
     const editBefore = edit()
     const total = totalRows()
     expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
-    expect([before, after, far, other].map(accountOf)).toEqual(Array(4).fill('heloc-a'))
+    expect([before, after, far, other, late].map(accountOf)).toEqual(Array(5).fill('heloc-a'))
     expect(review(before)).toEqual(FLAGGED)
     expect(review(after)).toEqual(FLAGGED)
-    for (const id of [far, other, stmt, gapId]) expect(review(id)).toEqual(CLEAN)
+    for (const id of [far, other, late, stmt, gapId]) expect(review(id)).toEqual(CLEAN)
     expect(edit()).toEqual(editBefore) // only the flag was set
     expect(totalRows()).toBe(total)
     // It posts on or after sync_from (2026-11-21): the Worker skips an earlier posted date before the in-place step (apply.ts:287).

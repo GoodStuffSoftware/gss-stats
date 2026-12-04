@@ -18,6 +18,10 @@ describe('withdrawal breakdown', () => {
     expect(defaultWithdrawCents(100_000, 100_000, 20, 5, 10)).toBe(100_000) // capped at the balance
     expect(defaultWithdrawCents(100_000, 100_000, 60, 30, 10)).toBeNull() // tax and penalty take it all
   })
+  it('a zero or negative debt total needs no withdrawal', () => {
+    expect(defaultWithdrawCents(0, 100_000, 22, 5, 10)).toBe(0)
+    expect(defaultWithdrawCents(-500, 100_000, 22, 5, 10)).toBe(0)
+  })
 })
 
 describe('the four sentences', () => {
