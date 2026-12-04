@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.99.1] — 2026-12-04
+
 ### Fixed
 - **Merging a duplicate debt flags pending look-alikes too** — a pending bank row that moves with the merge is marked for review when a statement row of the same amount sits within 3 days of it.
 - **The debt type picker reads in full on a phone** — the first choice is now "Automatic", with a line under the box saying it takes the type from the bank, the account or its name.
