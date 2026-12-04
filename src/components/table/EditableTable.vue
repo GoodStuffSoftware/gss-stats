@@ -1038,7 +1038,7 @@ function rowClass(row: R) {
   outline-offset: -2px;
   border-radius: 4px;
 }
-/* The header the lifted column came from: dimmed, with a dashed outline where it will leave a gap. */
+/* The header the lifted column came from: dimmed and tinted. */
 .et-dragging {
   opacity: 0.45;
   background: rgb(var(--amber-tint));
