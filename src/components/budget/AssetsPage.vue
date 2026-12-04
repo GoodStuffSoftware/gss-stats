@@ -512,11 +512,12 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       <form class="ap-type-form" novalidate data-testid="debt-type-form" @submit.prevent="saveType">
         <label class="ap-type-field">
           <span>Type</span>
-          <select v-model="typeChoice" data-testid="debt-type-select">
-            <option value="">Automatic (from the bank, the account or its name)</option>
+          <select v-model="typeChoice" data-testid="debt-type-select" aria-describedby="ap-type-hint">
+            <option value="">Automatic</option>
             <option v-for="t in DEBT_TYPES" :key="t" :value="t">{{ DEBT_TYPE_LABEL[t] }}</option>
           </select>
         </label>
+        <p id="ap-type-hint" class="ap-type-hint" data-testid="debt-type-hint">Automatic takes the type from the bank, the account or its name.</p>
         <div class="ap-type-row">
           <button type="submit" class="btn btn-primary" :disabled="typeSaving" data-testid="debt-type-save">{{ typeSaving ? 'Saving…' : 'Save' }}</button>
           <button type="button" class="btn" data-testid="debt-type-cancel" @click="typeOpen = false">Cancel</button>
@@ -694,6 +695,11 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
   color: rgb(var(--ink));
   font: inherit;
   font-size: 14px;
+}
+.ap-type-hint {
+  margin: -8px 0 0;
+  font-size: 12px;
+  color: rgb(var(--ink-2));
 }
 .ap-type-row {
   display: flex;
