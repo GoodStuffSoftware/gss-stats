@@ -457,6 +457,20 @@ describe('AssetsPage', () => {
       expect(JSON.parse(calls().filter((c) => c[1].method === 'PATCH')[1][1].body)).toEqual({ debtType: null })
     })
 
+    it('the picker\'s first choice reads "Automatic" and a line under the box says where it takes the type from', async () => {
+      const w = await mountPage(TYPED, null, { canEdit: true })
+      await w.get('[data-testid=debt-type-m1]').trigger('click')
+      await flushPromises()
+      const sel = body('debt-type-select') as unknown as HTMLSelectElement
+      expect(sel.options[0].value).toBe('')
+      expect(sel.options[0].textContent).toBe('Automatic')
+      const hint = body('debt-type-hint')!
+      expect(hint.textContent).toBe('Automatic takes the type from the bank, the account or its name.')
+      expect(sel.getAttribute('aria-describedby')).toBe(hint.id)
+      const GUARD = /should|recommend|pay off|paid off|consider|better|makes sense|worth it|winner/i
+      expect(GUARD.test(hint.textContent ?? '') || GUARD.test(sel.options[0].textContent ?? '')).toBe(false)
+    })
+
     it('a failed save keeps the picker open with the error', async () => {
       const w = await mountPage(TYPED, null, { canEdit: true })
       await w.get('[data-testid=debt-type-m1]').trigger('click')
