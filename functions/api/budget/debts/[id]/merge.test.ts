@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssetsResponse } from '../../../../../src/lib/budget/types'
 import { callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb } from '../../../../_lib/testing/budgetDb'
 import { SECRETS, createFakeBanks, seedBankAccount, seedBankItem, seedBankTxn, type FakeBanks } from '../../../../_lib/testing/banksFake'
-import { decide, loadState, type Normalized } from '../../../../../workers/banks/src/apply'
+import { UPDATE_BANK_FIELDS_REF, decide, loadState, type Normalized } from '../../../../../workers/banks/src/apply'
 import type { BankTxn } from '../../../../../workers/banks/src/sync'
 import { onRequest as assetsRoute } from '../../assets/index'
-import { onRequest } from './merge'
+import { FLAG_BOUNDARY_SQL, onRequest } from './merge'
 
 const OWNER = 'owner@example.com'
 const ITEM = 'i000000000000a001'
@@ -218,8 +218,9 @@ describe('POST /api/budget/debts/:id/merge', () => {
   const review = (id: string) => db.get<{ needs_review: number; review_reason: string | null }>('SELECT needs_review, review_reason FROM transactions WHERE id = ?', id)!
   const totalRows = () => db.get<{ n: number }>('SELECT COUNT(*) AS n FROM transactions')!.n
   const CLEAN = { needs_review: 0, review_reason: null }
+  const FLAGGED = { needs_review: 1, review_reason: 'possible_duplicate' }
 
-  it('flags a moved posted row within 3 days of a same-amount statement row of the keep as possible_duplicate; far, other-amount and pending rows are not flagged', async () => {
+  it('flags a moved posted or pending row within 3 days of a same-amount statement row of the keep as possible_duplicate; far and other-amount rows are not flagged', async () => {
     const stmt = insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-20', amount_cents: -5000 }) // the keep's newest day
     const near = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-22', amount_cents: -5000 })
     const edge = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-23', amount_cents: -5000 }) // exactly 3 days after the statement row
@@ -230,9 +231,10 @@ describe('POST /api/budget/debts/:id/merge', () => {
     const total = totalRows()
     expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
     expect([near, edge, far, otherAmount, pend, gapId].map(accountOf)).toEqual(Array(6).fill('heloc-a')) // all moved: nothing is lost or left behind
-    expect(review(near)).toEqual({ needs_review: 1, review_reason: 'possible_duplicate' })
-    expect(review(edge)).toEqual({ needs_review: 1, review_reason: 'possible_duplicate' })
-    for (const id of [far, otherAmount, pend, gapId, stmt]) expect(review(id)).toEqual(CLEAN)
+    expect(review(near)).toEqual(FLAGGED)
+    expect(review(edge)).toEqual(FLAGGED)
+    expect(review(pend)).toEqual(FLAGGED) // 2 days from the statement row
+    for (const id of [far, otherAmount, gapId, stmt]) expect(review(id)).toEqual(CLEAN)
     expect(totalRows()).toBe(total) // moved, never copied: no row is counted twice
   })
 
@@ -252,6 +254,7 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
     expect([pend, posted].map(accountOf)).toEqual(['heloc-a', 'heloc-a'])
     expect(review(posted)).toEqual(CLEAN) // the only same-amount neighbour is a bank row, not a statement row
+    expect(review(pend)).toEqual(CLEAN) // no statement row of -50.00 near it
   })
 
   it('the flag is part of the one batch: when it fails, the rows, the feed and the balances are all unchanged', async () => {
@@ -269,8 +272,27 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect(review(near)).toEqual({ needs_review: 1, review_reason: 'possible_duplicate' })
   })
 
+  it('the pending flag is part of the one batch: when it fails, nothing moves; the retry flags it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-20', amount_cents: -5000 })
+    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-22', amount_cents: -5000 })
+    db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${pend}'`)
+    seedBankTxn(db, { plaidTxnId: 'plaid-pend-batch', txnId: pend, bankAccountId: BANK })
+    // no posted look-alike, so only the pending statement writes review_reason
+    db.exec(`CREATE TRIGGER abort_flag BEFORE UPDATE OF review_reason ON transactions BEGIN SELECT RAISE(ABORT, 'simulated failure'); END`)
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(500)
+    untouched()
+    expect(accountOf(pend)).toBe('bk-copy')
+    expect(review(pend)).toEqual(CLEAN)
+    db.exec('DROP TRIGGER abort_flag')
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect(accountOf(pend)).toBe('heloc-a')
+    expect(review(pend)).toEqual(FLAGGED)
+  })
+
   it('a pending copy row dated on or before the keep\'s newest row moves too (it would vanish otherwise) and posts in place on the keep', async () => {
-    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-18' }) // before the keep's newest row (11-20)
+    // before the keep's newest row (11-20), and another amount than the keep's row (so it is not flagged)
+    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-18', amount_cents: -700 })
     db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${pend}'`)
     const posted = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-18' }) // a posted row of the same date stays: the statement covers it
     seedBankTxn(db, { plaidTxnId: 'plaid-pend-old', txnId: pend, bankAccountId: BANK })
@@ -284,6 +306,62 @@ describe('POST /api/budget/debts/:id/merge', () => {
     expect(plan.inserts).toEqual([]) // no second row
     expect(plan.inPlace).toMatchObject([{ oldPlaidId: 'plaid-pend-old', newPlaidId: 'plaid-post-old', txnId: pend }])
     expect(accountOf(pend)).toBe('heloc-a')
+  })
+
+  it('a moved pending row within 3 days of a same-amount statement row is flagged, a person\'s edit stays, and the flag stays when it posts in place', async () => {
+    const stmt = insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-20', amount_cents: -5000 })
+    const pendingRow = (date: string, cents: number, plaid: string) => {
+      const id = insertTxn(db, { account_id: 'bk-copy', posted_date: date, amount_cents: cents })
+      db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${id}'`)
+      seedBankTxn(db, { plaidTxnId: plaid, txnId: id, bankAccountId: BANK })
+      return id
+    }
+    const before = pendingRow('2026-11-18', -5000, 'plaid-p-before') // 2 days before the statement row
+    const after = pendingRow('2026-11-23', -5000, 'plaid-p-after') // exactly 3 days after it
+    const far = pendingRow('2026-11-16', -5000, 'plaid-p-far') // 4 days before: no flag
+    const other = pendingRow('2026-11-19', -5001, 'plaid-p-other') // another amount: no flag
+    db.exec(`UPDATE transactions SET category_id = 'groceries', category_source = 'manual', kind_source = 'manual', note = 'split' WHERE id = '${before}'`)
+    const edit = (): unknown => db.get('SELECT category_id, category_source, kind, kind_source, note, included, updated_by FROM transactions WHERE id = ?', before)
+    const editBefore = edit()
+    const total = totalRows()
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect([before, after, far, other].map(accountOf)).toEqual(Array(4).fill('heloc-a'))
+    expect(review(before)).toEqual(FLAGGED)
+    expect(review(after)).toEqual(FLAGGED)
+    for (const id of [far, other, stmt, gapId]) expect(review(id)).toEqual(CLEAN)
+    expect(edit()).toEqual(editBefore) // only the flag was set
+    expect(totalRows()).toBe(total)
+    // It posts on or after sync_from (2026-11-21): the Worker skips an earlier posted date before the in-place step (apply.ts:287).
+    const plan = await planFor([plaidTxn('plaid-post-before', { pendingTransactionId: 'plaid-p-before', postedDate: '2026-11-21', amountCents: -5000 })])
+    expect(plan.inserts).toEqual([])
+    expect(plan.inPlace).toMatchObject([{ txnId: before }])
+    const p = plan.inPlace[0]
+    await db.d1.prepare(UPDATE_BANK_FIELDS_REF).bind(p.txnId, p.postedDate, p.txnDate, p.amountCents, p.description, p.pending, p.updatedAt, p.bankRef).run()
+    expect(db.get('SELECT pending, posted_date FROM transactions WHERE id = ?', before)).toEqual({ pending: 0, posted_date: '2026-11-21' })
+    expect(review(before)).toEqual(FLAGGED)
+    expect(edit()).toEqual(editBefore)
+  })
+
+  it('the boundary flag looks only at moved rows on or after sync_from (the Worker\'s window)', async () => {
+    const NOW = '2026-12-04T12:00:00.000Z'
+    db.exec(`UPDATE bank_accounts SET account_id = 'heloc-a', updated_at = '${NOW}', sync_from = '2026-11-21' WHERE id = '${BANK}'`)
+    const stmt = insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-19', amount_cents: -5000 })
+    const early = insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-18', amount_cents: -5000, updated_at: NOW }) // stamped as moved, before sync_from
+    const inWindow = insertTxn(db, { account_id: 'heloc-a', posted_date: '2026-11-21', amount_cents: -5000, updated_at: NOW })
+    await db.d1.prepare(FLAG_BOUNDARY_SQL).bind('heloc-a', NOW, BANK).run()
+    expect(review(early)).toEqual(CLEAN) // the old SQL flagged it (no lower bound)
+    expect(review(inWindow)).toEqual(FLAGGED)
+    expect(review(stmt)).toEqual(CLEAN)
+  })
+
+  it('a moved pending row with no bank mapping is not a statement row: it causes no flag and gets none', async () => {
+    const pend = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-19', amount_cents: -5000 })
+    db.exec(`UPDATE transactions SET pending = 1 WHERE id = '${pend}'`) // no seedBankTxn
+    const posted = insertTxn(db, { account_id: 'bk-copy', posted_date: '2026-11-21', amount_cents: -5000 })
+    expect((await merge('bk-copy', { keepId: 'heloc-a' })).status).toBe(200)
+    expect([pend, posted].map(accountOf)).toEqual(['heloc-a', 'heloc-a'])
+    expect(review(posted)).toEqual(CLEAN) // the old SQL flagged it against the moved pending row
+    expect(review(pend)).toEqual(CLEAN) // the keep has no -50.00 statement row
   })
 
   // ---- balances (review S2) -----------------------------------------------------------------------------------------------

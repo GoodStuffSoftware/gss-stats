@@ -57,9 +57,10 @@ it and what the page may say have to be written down before the code lands.
 9. **Merging a bank copy into a statement debt.** The copy's pending rows always move to the kept account, whatever
    their date, so a purchase or payment that has not posted does not drop out of the totals; when one posts it posts in
    place on the kept account. Posted rows on or before the kept account's newest statement row stay on the archived
-   copy. A moved posted row dated within 3 days of a same-amount statement row of the kept account is flagged
-   "possible duplicate" for a person to look at, the same call the bank sync makes at the statement boundary; it is
-   never matched or dropped automatically. Rules scoped to the archived copy stop applying after a merge, since new bank
+   copy. A moved row, posted or pending, dated within 3 days of a same-amount statement row of the kept account (a row
+   the merge did not move and the bank did not insert) is flagged "possible duplicate" for a person to look at, the same
+   call the bank sync makes at the statement boundary; a pending row keeps the flag when it posts. It is never matched
+   or dropped automatically, and only the flag is set: a person's category, kind and note stay. Rules scoped to the archived copy stop applying after a merge, since new bank
    rows land on the kept account, where only global rules match; a copy-scoped rule is re-created on the kept account
    if it is still wanted. After a merge the kept account's balance history mixes statement closing balances with the
    copied daily bank balances; where both exist for one day the kept account's own balance wins, and the trend steps
