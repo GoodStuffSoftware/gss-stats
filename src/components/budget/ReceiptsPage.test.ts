@@ -35,7 +35,7 @@ const run = (over: Record<string, unknown> = {}) => ({
 })
 const connected = (conn: Record<string, unknown> = {}, runs: unknown[] = [run()]) => ({
   configured: true,
-  connection: { status: 'active', lastRunAt: '2026-11-23T15:23:00Z', lastOkAt: '2026-11-23T15:24:00Z', lastError: null, consentVersion: 2, googleEmail: 'pat@example.com', ...conn },
+  connection: { status: 'active', lastRunAt: '2026-11-23T15:23:00Z', lastOkAt: '2026-11-23T15:24:00Z', lastError: null, consentVersion: 3, googleEmail: 'pat@example.com', ...conn },
   lastRuns: runs,
   nextRunAt: '2026-11-23T16:23:00Z',
 })
@@ -83,7 +83,7 @@ describe('ReceiptsPage states', () => {
     expect(t).toContain('Limited Use requirements')
   })
 
-  it('Connect needs the checkbox, posts consent 2 and goes to the returned url', async () => {
+  it('Connect needs the checkbox, posts consent 3 and goes to the returned url', async () => {
     await mountPage(notConnected)
     const assign = vi.fn()
     vi.stubGlobal('location', { ...window.location, href: window.location.href, assign })
@@ -94,7 +94,7 @@ describe('ReceiptsPage states', () => {
     await btn.trigger('click')
     await flushPromises()
     const call = fetchMock.mock.calls.find((c) => c[0] === '/api/budget/email/connect')!
-    expect(JSON.parse(call[1].body)).toEqual({ consent: 2 })
+    expect(JSON.parse(call[1].body)).toEqual({ consent: 3 })
     expect(assign).toHaveBeenCalledWith('https://accounts.google.com/consent')
   })
 
@@ -102,6 +102,7 @@ describe('ReceiptsPage states', () => {
     await mountPage(connected({ consentVersion: 1 }))
     expect(byId('receipts-consent').exists()).toBe(true)
     expect(byId('receipts-reconsent').exists()).toBe(true)
+    expect(byId('receipts-reconsent').text()).toContain('no copies are kept')
     expect(byId('receipts-accept').text()).toBe('Agree')
     expect(byId('receipts-connect').exists()).toBe(false)
     expect(byId('receipts-status').exists()).toBe(true)
@@ -111,8 +112,8 @@ describe('ReceiptsPage states', () => {
     const assign = vi.fn()
     vi.stubGlobal('location', { ...window.location, href: window.location.href, assign })
     await mountPage(connected({ consentVersion: 1 }))
-    routes['POST /api/budget/email/consent'] = [{ body: { ok: true, consentVersion: 2 } }]
-    routes['GET /api/budget/email/status'] = [{ body: connected({ consentVersion: 2 }) }]
+    routes['POST /api/budget/email/consent'] = [{ body: { ok: true, consentVersion: 3 } }]
+    routes['GET /api/budget/email/status'] = [{ body: connected({ consentVersion: 3 }) }]
     routes['GET /api/budget/email/receipts?status=suggested'] = [{ body: { receipts: [], nextCursor: null } }]
     routes['GET /api/budget/meta'] = [{ body: { people: [], accounts: [], categories: [], range: { min: null, max: null } } }]
     await byId('receipts-accept').trigger('click')
@@ -132,8 +133,20 @@ describe('ReceiptsPage states', () => {
     expect(byId('receipts-connect').text()).toBe('Agree and reconnect')
   })
 
-  it('a mailbox already on the current wording sees no card', async () => {
+  it('a mailbox on version 2 sees the accept prompt with the mail-search line', async () => {
     await mountPage(connected({ consentVersion: 2 }))
+    expect(byId('receipts-consent').exists()).toBe(true)
+    expect(byId('receipts-accept').text()).toBe('Agree')
+    expect(byId('receipts-search-line').text()).toContain('within 3 days of the purchase')
+    expect(byId('receipts-search-line').text()).toContain('whether or not it is a receipt')
+    expect(byId('receipts-search-line').text()).toContain('more than once')
+    expect(byId('receipts-search-line').text()).toContain('never changed or sent')
+    expect(byId('receipts-reconsent').text()).toContain('copied as before')
+    expect(byId('receipts-reconsent').text()).not.toContain('no copies are kept')
+  })
+
+  it('a mailbox already on the current wording sees no card', async () => {
+    await mountPage(connected({ consentVersion: 3 }))
     expect(byId('receipts-consent').exists()).toBe(false)
     expect(byId('receipts-status').exists()).toBe(true)
   })

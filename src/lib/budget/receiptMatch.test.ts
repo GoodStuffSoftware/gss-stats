@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  AUTO_APPLY_DEFAULT, AUTO_MIN_SCORE, SHOW_MIN_SCORE, candidateWindow, chargedCents, dominantHint, isStale, matchReceipt, matchReceipts,
+  AUTO_APPLY_DEFAULT, AUTO_MIN_SCORE, SHOW_MIN_SCORE, PAIR_GAP_DAYS, candidateWindow, chargedCents, dominantHint, hintShare, isStale, matchReceipt, matchReceipts,
   normalizeDate, toCents, type MatchBankRow, type MatchReceipt,
 } from './receiptMatch'
 
@@ -171,12 +171,12 @@ describe('ties and ambiguity', () => {
   })
   it('ties rank by evidence, not by hash: the family + card + same-day row lists first', () => {
     const strong = row({ id: 'z-strong', postedDate: '2026-03-10', amountCents: -1299 })
-    const weak = row({ id: 'a-weak', postedDate: '2026-03-19', amountCents: -1299, merchantKey: 'zzz-other', merchantName: 'ZZZ OTHER' })
+    const weak = row({ id: 'a-weak', postedDate: '2026-03-13', amountCents: -1299, merchantKey: 'zzz-other', merchantName: 'ZZZ OTHER' })
     const r = rcpt({ totalCents: 1299, cardLast4: '1111' })
     for (const rows of [[strong, weak], [weak, strong]]) {
       const res = matchReceipt(r, rows)
       expect(ids(res)).toEqual(['z-strong', 'a-weak'])
-      expect(res.proposals.map((p) => p.score)).toEqual([70, 64]) // 60 + round(40 / 4); base 65 (50 + 10 + 5): 60 + round(15 / 4)
+      expect(res.proposals.map((p) => p.score)).toEqual([70, 66]) // 60 + round(40 / 4); the weak row (3 days out, dateNear) scores 66. It is under PAIR_GAP_DAYS from the strong row, so it still competes
       expect(res.winner).toBeNull()
     }
   })
@@ -622,5 +622,105 @@ describe('staleness helper', () => {
   it('goes stale after 75 days', () => {
     expect(isStale({ emailDate: '2026-01-01', receiptDate: null }, '2026-03-17')).toBe(false) // 75
     expect(isStale({ emailDate: '2026-01-01', receiptDate: null }, '2026-03-18')).toBe(true) // 76
+  })
+})
+
+describe('repeating same-amount charges pair by date', () => {
+  // Three weekly receipts of the same amount and three weekly rows, each row two days after its receipt.
+  const weekly = [rcpt({ id: 'w1', emailDate: '2026-03-03', receiptDate: '2026-03-03' }), rcpt({ id: 'w2', emailDate: '2026-03-10', receiptDate: '2026-03-10' }),
+    rcpt({ id: 'w3', emailDate: '2026-03-17', receiptDate: '2026-03-17' })]
+  const weeklyRows = [row({ id: 'x1', postedDate: '2026-03-05' }), row({ id: 'x2', postedDate: '2026-03-12' }), row({ id: 'x3', postedDate: '2026-03-19' })]
+
+  it('the gap is four days', () => {
+    expect(PAIR_GAP_DAYS).toBe(4)
+  })
+  it('weekly repeats pair one to one and each pair is capped at 89', () => {
+    const out = matchReceipts(weekly, weeklyRows)
+    expect(out.map((o) => o.winner?.parts[0].txnId)).toEqual(['x1', 'x2', 'x3'])
+    expect(out.map((o) => o.proposals.length)).toEqual([1, 1, 1])
+    expect(out.every((o) => o.proposals[0].unique && o.proposals[0].score === 89)).toBe(true)
+  })
+  it('N4: one receipt with same-amount rows at D and D+4 gets no score of 90 or more from pairing alone', () => {
+    const out = matchReceipts([rcpt({ id: 'w1', emailDate: '2026-03-03', receiptDate: '2026-03-03' })],
+      [row({ id: 'x1', postedDate: '2026-03-03' }), row({ id: 'x2', postedDate: '2026-03-07' })])
+    expect(out[0].proposals.length).toBeGreaterThan(0)
+    expect(Math.max(...out[0].proposals.map((p) => p.score))).toBeLessThan(90)
+  })
+  it('the input order does not change the pairs', () => {
+    const out = matchReceipts([...weekly].reverse(), [...weeklyRows].reverse())
+    expect(out.map((o) => [o.receiptId, o.winner?.parts[0].txnId])).toEqual([['w3', 'x3'], ['w2', 'x2'], ['w1', 'x1']])
+  })
+  it('a gap of 3 days stays competing', () => {
+    const out = matchReceipts([rcpt({ id: 'w1', emailDate: '2026-03-03', receiptDate: '2026-03-03' })],
+      [row({ id: 'x1', postedDate: '2026-03-05' }), row({ id: 'x2', postedDate: '2026-03-08' })])
+    expect(out[0].winner).toBeNull()
+    expect(out[0].proposals.map((p) => p.parts[0].txnId).sort()).toEqual(['x1', 'x2'])
+    expect(out[0].proposals.every((p) => !p.unique)).toBe(true)
+  })
+  it('RC2: a date-paired match is never auto-eligible, even with a low autoMinScore', () => {
+    const out = matchReceipts(weekly, weeklyRows, { autoApply: true, autoMinScore: 85 })
+    expect(out.every((o) => o.proposals.length === 1 && o.proposals[0].score === 84 && !o.proposals[0].autoEligible)).toBe(true)
+  })
+  it('a gap of exactly 4 days pairs', () => {
+    const out = matchReceipts([rcpt({ id: 'w1', emailDate: '2026-03-03', receiptDate: '2026-03-03' })],
+      [row({ id: 'x1', postedDate: '2026-03-04' }), row({ id: 'x2', postedDate: '2026-03-09' })])
+    expect(out[0].winner?.parts[0].txnId).toBe('x1')
+    expect(out[0].proposals).toHaveLength(1)
+  })
+  it('a missing week pairs the rest and leaves the orphan row unmatched', () => {
+    const out = matchReceipts([weekly[0], weekly[2]], weeklyRows)
+    expect(out.map((o) => o.winner?.parts[0].txnId)).toEqual(['x1', 'x3'])
+    expect(out.flatMap((o) => o.proposals.map((p) => p.parts[0].txnId))).not.toContain('x2')
+  })
+  it('two receipts at equal distance from one row stay competing', () => {
+    const out = matchReceipts([rcpt({ id: 'r1', emailDate: '2026-03-08', receiptDate: '2026-03-08' }), rcpt({ id: 'r2', emailDate: '2026-03-12', receiptDate: '2026-03-12' })],
+      [row({ id: 'x1', postedDate: '2026-03-10' })])
+    for (const o of out) {
+      expect(o.winner).toBeNull()
+      expect(o.proposals[0].unique).toBe(false)
+    }
+  })
+  it('two receipts closer than the gap to one row stay competing', () => {
+    const out = matchReceipts([rcpt({ id: 'r1', emailDate: '2026-03-08', receiptDate: '2026-03-08' }), rcpt({ id: 'r2', emailDate: '2026-03-10', receiptDate: '2026-03-10' })],
+      [row({ id: 'x1', postedDate: '2026-03-10' })])
+    for (const o of out) expect(o.winner).toBeNull()
+  })
+  it('an unpaired receipt drops the row another receipt paired', () => {
+    // r2 pairs with x1 (same day); r1 is 5 days from x1, so r1 does not pair but must not keep x1.
+    const out = matchReceipts([rcpt({ id: 'r1', emailDate: '2026-03-05', receiptDate: '2026-03-05' }), rcpt({ id: 'r2', emailDate: '2026-03-10', receiptDate: '2026-03-10' })],
+      [row({ id: 'x1', postedDate: '2026-03-10' })])
+    expect(out.find((o) => o.receiptId === 'r2')?.winner?.parts[0].txnId).toBe('x1')
+    expect(out.find((o) => o.receiptId === 'r1')?.proposals.flatMap((p) => p.parts.map((x) => x.txnId)) ?? []).not.toContain('x1')
+  })
+  it('a near or split receipt is unaffected', () => {
+    const near = rcpt({ id: 'n1', totalCents: 2600 }) // one cent off the row: a near proposal, never exact
+    const out = matchReceipts([near], [row({ id: 'x1' })])
+    expect(out[0].proposals[0].rule).toBe('near')
+    expect(out[0].proposals[0].score).toBeLessThan(90)
+    const split = matchReceipts([rcpt({ id: 's1', totalCents: 3000 })], [row({ id: 'a', amountCents: -1000 }), row({ id: 'b', amountCents: -2000 })])
+    expect(split[0].proposals.every((p) => p.rule === 'split_charges')).toBe(true)
+  })
+})
+
+describe('hintShare', () => {
+  const it2 = (categoryHint: string | null, amountCents: number | null) => ({ description: 'x', amountCents, categoryHint })
+  it('gives the dominant hint and its share of the item amounts for an 80/20 basket', () => {
+    expect(hintShare([it2('groceries', 800), it2('household', 200)])).toEqual({ hint: 'groceries', share: 0.8 })
+  })
+  it('counts items without a hint in the total', () => {
+    const r = hintShare([it2('groceries', 800), it2(null, 200)])
+    expect(r.hint).toBe('groceries')
+    expect(r.share).toBe(0.8)
+  })
+  it('a tie gives no hint and a zero share', () => {
+    expect(hintShare([it2('groceries', 500), it2('household', 500)])).toEqual({ hint: null, share: 0 })
+  })
+  it('missing amounts: no amounts at all gives a zero share; some missing lower the share', () => {
+    expect(hintShare([it2('groceries', null), it2('household', null)])).toEqual({ hint: null, share: 0 })
+    expect(hintShare([{ description: 'x', amountCents: null, categoryHint: 'groceries' }, it2('groceries', 400)])).toEqual({ hint: 'groceries', share: 1 })
+  })
+  it('no items or no hints gives a zero share', () => {
+    expect(hintShare([])).toEqual({ hint: null, share: 0 })
+    expect(hintShare([it2(null, 500)])).toEqual({ hint: null, share: 0 })
   })
 })

@@ -50,7 +50,7 @@ export type ReceiptScope = { kind: 'connection'; connectionId: string } | { kind
 const asScope = (s: ReceiptScope | string): ReceiptScope => (typeof s === 'string' ? { kind: 'connection', connectionId: s } : s)
 
 /** Same rule as functions/_lib/budgetDb nextStamp: strictly newer than the previous stamp, so an updated_at guard sees every edit. */
-function nextStamp(prev: string | null, now: number): string {
+export function nextStamp(prev: string | null, now: number): string {
   const prevMs = prev ? Date.parse(prev) : NaN
   return new Date(Number.isFinite(prevMs) && prevMs >= now ? prevMs + 1 : now).toISOString()
 }
@@ -170,7 +170,15 @@ export async function setConnectionStatus(db: Db, connectionId: string, status: 
 
 // ---------- listed ids: dedupe pre-check ----------
 
-export const KNOWN_IDS_SQL = `SELECT gmail_msg_id FROM receipts WHERE connection_id = ?1 AND gmail_msg_id IN (SELECT value FROM json_each(?2))`
+/** Ids already stored OR already sent to the model by the lookup (receipt_lookup_seen: a message id goes to the model at most once, ever). */
+export const KNOWN_IDS_SQL = `SELECT gmail_msg_id FROM receipts WHERE connection_id = ?1 AND gmail_msg_id IN (SELECT value FROM json_each(?2))
+UNION
+SELECT gmail_msg_id FROM receipt_lookup_seen WHERE connection_id = ?1 AND gmail_msg_id IN (SELECT value FROM json_each(?2))`
+
+/** The claim written BEFORE a lookup message goes to the model (changes 1 = this call owns it, 0 = sent before), and its release when the API
+ *  answered non-2xx without reading the message. Strings only: the Worker's handle() runs them. */
+export const SEEN_CLAIM_SQL = `INSERT OR IGNORE INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?1, ?2, ?3)`
+export const SEEN_RELEASE_SQL = `DELETE FROM receipt_lookup_seen WHERE connection_id = ?1 AND gmail_msg_id = ?2`
 
 export interface NewIds { fresh: string[]; known: number; invalid: number }
 
@@ -192,8 +200,8 @@ export async function filterNewMessageIds(db: Db, connectionId: string, ids: rea
 const cap = (s: string | null, n: number): string | null => (s === null ? null : s.slice(0, n))
 
 /** extracted -> (status, [kind, sender_domain, merchant, payment_via, card_last4, order_ref, receipt_date, related_date, currency, ...]). */
-function fieldsOf(e: ExtractedReceipt | null, senderDomain: string | null, model: string | null) {
-  const status = e === null ? 'pending' : e.status === 'ok' ? 'unmatched' : e.status
+function fieldsOf(e: ExtractedReceipt | null, senderDomain: string | null, model: string | null, final = false) {
+  const status = e === null ? (final ? 'error' : 'pending') : e.status === 'ok' ? 'unmatched' : e.status
   // A skipped email keeps no fields at all (a stub, so it is never fetched again).
   const keep = e !== null && e.status !== 'skipped' ? e : null
   const binds = [
@@ -239,6 +247,9 @@ export interface NewReceiptInput {
   failureCode?: string | null
   senderDomain?: string | null
   model?: string | null
+  /** With extracted = null: the failure is final (status 'error', attempts = MAX_ATTEMPTS), so no retry list ever picks the row up again.
+   *  The lookup uses it for extract_invalid, because that message has already been paid for once. */
+  final?: boolean
 }
 
 export interface InsertedReceipt { id: string; inserted: boolean }
@@ -251,8 +262,8 @@ export interface InsertedReceipt { id: string; inserted: boolean }
 export async function insertReceipt(db: Db, r: NewReceiptInput, now: Date): Promise<InsertedReceipt> {
   const id = newId('r')
   const at = iso(now)
-  const { status, binds } = fieldsOf(r.extracted, r.senderDomain ?? null, r.model ?? null)
-  const attempts = r.extracted === null ? 1 : 0
+  const { status, binds } = fieldsOf(r.extracted, r.senderDomain ?? null, r.model ?? null, r.final === true)
+  const attempts = r.extracted === null ? (r.final === true ? MAX_ATTEMPTS : 1) : 0
   const res = await db.batch([
     db.prepare(INSERT_RECEIPT_SQL).bind(id, r.connectionId, r.gmailMsgId, r.emailDate, status, attempts, r.extracted === null ? (r.failureCode ?? null) : null, ...binds, at),
     db.prepare(INSERT_ITEMS_SQL).bind(id, itemsJson(r.extracted), at),
@@ -261,7 +272,9 @@ export async function insertReceipt(db: Db, r: NewReceiptInput, now: Date): Prom
 }
 
 export const RETRY_SQL = `SELECT id, gmail_msg_id, email_date, attempts FROM receipts
-WHERE connection_id = ?1 AND status IN ('pending','error') AND attempts < ${MAX_ATTEMPTS} ORDER BY attempts, id LIMIT ?2`
+WHERE connection_id = ?1 AND status IN ('pending','error') AND attempts < ${MAX_ATTEMPTS}
+  AND NOT EXISTS (SELECT 1 FROM receipt_lookup_seen s WHERE s.connection_id = receipts.connection_id AND s.gmail_msg_id = receipts.gmail_msg_id)
+ORDER BY attempts, id LIMIT ?2`
 
 export interface RetryRow { id: string; gmailMsgId: string; emailDate: string; attempts: number }
 
@@ -277,6 +290,14 @@ WHERE id = ?1 AND status IN ('pending','error') AND attempts < 9`
 /** A retry failed again: attempts + 1; at the limit the receipt becomes 'error' (shown as "could not read"). */
 export async function recordFailure(db: Db, receiptId: string, code: string, now: Date): Promise<void> {
   await db.prepare(FAIL_SQL).bind(receiptId, iso(now), code).run()
+}
+
+export const FINAL_SQL = `UPDATE receipts SET attempts = ${MAX_ATTEMPTS}, status = 'error', error_code = ?3, updated_at = ?2, updated_by = '${ACTOR}'
+WHERE id = ?1 AND status IN ('pending','error')`
+
+/** Close a pending receipt for good (status 'error', attempts at the limit) with a code, so no retry list picks it up again. */
+export async function markFinal(db: Db, receiptId: string, code: string, now: Date): Promise<void> {
+  await db.prepare(FINAL_SQL).bind(receiptId, iso(now), code).run()
 }
 
 export const COMPLETE_SQL = `UPDATE receipts SET status = ?3, error_code = NULL, kind = ?4, sender_domain = coalesce(?5, sender_domain), merchant = ?6, payment_via = ?7,
@@ -584,7 +605,7 @@ export function autoApplyEnabled(v: string | undefined | null): boolean {
 }
 
 /** A row the Worker may touch: not manual, no person's address, newest category edit not a person's. Same guard as the apply route. */
-const AUTO_ROW_GUARD = `t.category_source <> 'manual' AND t.kind_source <> 'manual' AND instr(t.updated_by, '@') = 0 AND NOT EXISTS (
+export const AUTO_ROW_GUARD = `t.category_source <> 'manual' AND t.kind_source <> 'manual' AND instr(t.updated_by, '@') = 0 AND NOT EXISTS (
     SELECT 1 FROM category_edits e WHERE e.id = (SELECT e2.id FROM category_edits e2 WHERE e2.txn_id = t.id ORDER BY e2.edited_at DESC, e2.id DESC LIMIT 1)
       AND instr(e.edited_by, '@') > 0 AND e.rule_id IS NULL)`
 
@@ -592,7 +613,7 @@ const AUTO_ROW_GUARD = `t.category_source <> 'manual' AND t.kind_source <> 'manu
 export const AUTO_LINK_SQL = `UPDATE receipt_matches SET status = 'applied', decided_at = ?1, decided_by = '${ACTOR}'
 WHERE receipt_id = ?2 AND txn_id = ?3 AND status = 'suggested'
   AND EXISTS (SELECT 1 FROM receipts r WHERE r.id = ?2 AND r.source = 'email' AND r.status IN ('unmatched','suggested'))
-  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = ?3 AND t.updated_at = ?4 AND ${AUTO_ROW_GUARD})`
+  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = ?3 AND t.updated_at = ?4 AND t.needs_review = 0 AND ${AUTO_ROW_GUARD})`
 /** ?1 category, ?2 new stamp, ?3 txn, ?4 prev updated_at, ?5 receipt, ?6 link stamp. Only a row with no category; never the note. */
 export const AUTO_CATEGORY_SQL = `UPDATE transactions AS t SET category_id = ?1, category_source = 'auto', updated_by = '${ACTOR}', updated_at = ?2
 WHERE t.id = ?3 AND t.updated_at = ?4 AND t.category_id IS NULL AND ${AUTO_ROW_GUARD}

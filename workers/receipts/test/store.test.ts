@@ -791,12 +791,12 @@ describe('uploads are never auto-applied', () => {
   })
 })
 
-// sha256 of each statement as it was before photo uploads (a989a83); the open and stale statements were re-pinned for the ingest grace (history scan); the open statement again for tax and shipping (near match)
+// sha256 of each statement as it was before photo uploads (a989a83); the open and stale statements were re-pinned for the ingest grace (history scan); the open statement again for tax and shipping (near match); the known-ids and retry statements again for the lookup's seen list (receipt_lookup_seen)
 const EMAIL_SQL_HASHES: Record<string, string> = {
   APPLIED_SIBLINGS_SQL: '8e77e20354db9dfce76ad4b549dc965e4f3405dc9748f998beb4122e0571442e',
-  KNOWN_IDS_SQL: '27e087b7c3af844e81f2a28ea875702708553261c94e678a183682a840058aad',
+  KNOWN_IDS_SQL: '8ae6aba84218858a73a2d76cebfa05649992a2aa12b95bdd890a32ee35ed8305',
   OPEN_RECEIPTS_SQL: '6aa7ddb7cc9b167fb4184fdbb7002ec930ef6cdf40439b5eba435bb02ada02d7',
-  RETRY_SQL: '39ada5646fbb66cc52f7db0d9c9890e5557639d2d6cade505fe9ec074090c782',
+  RETRY_SQL: 'c8fec8bbf3ae9b3aa7cd83c7261fc2528598b714ae0bd5969d9de4080bc6a869',
   STALE_DISMISS_SQL: '439e93e79af9e228b73a22b7fcdb3f6d4bdfcfdb041df645d34eebc9fd95a4b4',
   STALE_SUPERSEDE_SQL: 'f0171c5a84560fd05285bd93defd6f982367a7735d3e775e4db6e3599d92ab85',
 }

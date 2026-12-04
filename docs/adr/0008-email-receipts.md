@@ -49,7 +49,8 @@ who sees whose receipt needs an explicit answer.
 7. **Apply never changes a manual category or one a person set.** It links the receipt and leaves the
    category, and says so in its answer. A bulk apply of up to 50 rows could otherwise undo someone's
    own choices quietly. When apply does set a category it clears the row's review flag.
-8. **Auto-apply is off by default.** The Worker only suggests (`RECEIPTS_AUTO_APPLY` is `0`). It is
+8. **Auto-apply is off by default** (see [ADR 0013](0013-receipt-email-lookup.md) for the settle of Needs review rows).
+   The Worker only suggests (`RECEIPTS_AUTO_APPLY` is `0`). It is
    turned on only after the suggestions' precision has been checked by hand, and then only at or
    above a minimum score.
    **When matching runs.** After each connection's mail read (hourly), after each person's upload

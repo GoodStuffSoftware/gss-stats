@@ -151,15 +151,15 @@ export function toCents(n: unknown): Cents | null {
   return Math.abs(n - r) < 1e-6 ? r : null
 }
 
-function tokens(s: string | null | undefined): string[] {
+export function tokens(s: string | null | undefined): string[] {
   return (s ?? '').toLowerCase().split(/[^a-z]+/).filter((t) => t.length >= 3)
 }
 
-const GENERIC_TOKENS = new Set(['inc', 'llc', 'ltd', 'com', 'net', 'www', 'the', 'and', 'store', 'stores', 'shop', 'payment',
+export const GENERIC_TOKENS: ReadonlySet<string> = new Set(['inc', 'llc', 'ltd', 'com', 'net', 'www', 'the', 'and', 'store', 'stores', 'shop', 'payment',
   'payments', 'online', 'purchase', 'order', 'debit', 'card', 'pos', 'ach', 'web', 'pmt', 'pymt'])
 
 /** A token as its family word: an alias prefix ("amzn...") becomes its family word, anything else is itself. */
-function famWord(t: string): string {
+export function famWord(t: string): string {
   for (const [prefix, word] of FAMILY_ALIAS_PREFIXES) if (t.startsWith(prefix)) return word
   return t
 }
@@ -305,6 +305,23 @@ export function dominantHint(items: readonly ReceiptItem[]): string | null {
   return ranked[0][0]
 }
 
+/**
+ * The dominant item hint with its share of the item amounts (0..1), for a caller that settles only on a clear basket. A tie, no
+ * hints, or no item amounts give { hint: null, share: 0 }; items without an amount count as 0 and so lower the share.
+ */
+export function hintShare(items: readonly ReceiptItem[]): { hint: string | null; share: number } {
+  const hint = dominantHint(items)
+  if (hint === null) return { hint: null, share: 0 }
+  let total = 0
+  let mine = 0
+  for (const it of items) {
+    const amt = Math.abs(it.amountCents ?? 0)
+    total += amt
+    if (it.categoryHint === hint) mine += amt
+  }
+  return total > 0 ? { hint, share: mine / total } : { hint: null, share: 0 }
+}
+
 function proposedCategory(hint: string | null, row: MatchBankRow, opts: MatchOptions): string | null {
   if (!hint || row.personEdited) return null
   const broad = opts.broadCategoryIds ?? BROAD_CATEGORY_IDS
@@ -325,6 +342,48 @@ function exactCandidates(r: MatchReceipt, rows: readonly MatchBankRow[], taken: 
     if (Math.abs(toCents(b.amountCents) ?? NaN) !== amt) continue
     const off = dayOffset(r, b)
     if (off !== null) out.push({ row: b, offset: off })
+  }
+  return out
+}
+
+/** Two competitors must be at least this many days further away than the closest one before a pair is made (see pairByDate). */
+export const PAIR_GAP_DAYS = 4
+
+/**
+ * Repeating same-amount charges (a weekly subscription, the same price at the same shop) pair off by date. Receipt R and row X
+ * pair when X is R's closest exact candidate by |offset| and R's runner-up is at least PAIR_GAP_DAYS further away (or there is
+ * none), and R is X's closest claiming receipt with X's runner-up claimant at least PAIR_GAP_DAYS further away (or none). A paired
+ * receipt keeps only its row; every other receipt drops the rows that were paired. Two at the same distance, or under the gap, stay
+ * competing. Pure; returns new lists and leaves the input alone.
+ */
+export function pairByDate(cands: ReadonlyMap<string, readonly Cand[]>): Map<string, Cand[]> {
+  const byAbs = (a: Cand, b: Cand): number => Math.abs(a.offset) - Math.abs(b.offset)
+  const claimants = new Map<string, Array<{ rid: string; abs: number }>>()
+  for (const [rid, cs] of cands) {
+    for (const c of cs) {
+      const l = claimants.get(c.row.id) ?? []
+      l.push({ rid, abs: Math.abs(c.offset) })
+      claimants.set(c.row.id, l)
+    }
+  }
+  for (const l of claimants.values()) l.sort((a, b) => a.abs - b.abs)
+  const pairOf = new Map<string, Cand>() // receipt id -> its row
+  const paired = new Set<string>() // row ids
+  for (const [rid, cs] of cands) {
+    if (cs.length === 0) continue
+    const sorted = [...cs].sort(byAbs)
+    const best = sorted[0]
+    if (sorted.length > 1 && Math.abs(sorted[1].offset) - Math.abs(best.offset) < PAIR_GAP_DAYS) continue
+    const cl = claimants.get(best.row.id) ?? []
+    if (cl.length === 0 || cl[0].rid !== rid) continue
+    if (cl.length > 1 && cl[1].abs - cl[0].abs < PAIR_GAP_DAYS) continue
+    pairOf.set(rid, best)
+    paired.add(best.row.id)
+  }
+  const out = new Map<string, Cand[]>()
+  for (const [rid, cs] of cands) {
+    const mine = pairOf.get(rid)
+    out.set(rid, mine ? [mine] : cs.filter((c) => !paired.has(c.row.id)))
   }
   return out
 }
@@ -598,15 +657,21 @@ export function matchReceipts(receipts: readonly MatchReceipt[], rows: readonly 
   const splitRecv = splitReceiptProposals(receipts.filter((r) => !skip(r)), rows, taken, opts)
 
   // Which receipts claim each row (for cross-receipt ambiguity).
-  const cands = new Map<string, Cand[]>()
-  const claims = new Map<string, Set<string>>()
+  const rawCands = new Map<string, Cand[]>()
   for (const r of receipts) {
     if (isDecline(r) || !baseDate(r) || skip(r)) continue
-    const cs = exactCandidates(r, rows, taken)
-    cands.set(r.id, cs)
+    rawCands.set(r.id, exactCandidates(r, rows, taken))
+  }
+  // Repeating same-amount charges pair off by date first, so a pair scores as unique.
+  const cands = pairByDate(rawCands)
+  // N4: a pairing made only by date distance never auto-settles; count the receipts that claim each row before pairing.
+  const rawClaimCount = new Map<string, number>()
+  for (const cs of rawCands.values()) for (const c of cs) rawClaimCount.set(c.row.id, (rawClaimCount.get(c.row.id) ?? 0) + 1)
+  const claims = new Map<string, Set<string>>()
+  for (const [rid, cs] of cands) {
     for (const c of cs) {
       const s = claims.get(c.row.id) ?? new Set<string>()
-      s.add(r.id)
+      s.add(rid)
       claims.set(c.row.id, s)
     }
   }
@@ -656,9 +721,11 @@ export function matchReceipts(receipts: readonly MatchReceipt[], rows: readonly 
       const rule: MatchRule = isRefund(r) ? 'refund' : 'exact'
       for (const c of cs) {
         const competing = cs.length > 1 || (claims.get(c.row.id)?.size ?? 0) > 1
+        const pairedAway = (rawCands.get(r.id)?.length ?? 0) > cs.length || (rawClaimCount.get(c.row.id) ?? 0) > (claims.get(c.row.id)?.size ?? 0)
         let score = SCORE.amount + dateScore(c.offset) + (familyMatch(r, c.row) ? SCORE.family : 0)
         if (r.cardLast4 && r.cardLast4 === c.row.accountLast4) score += SCORE.last4
         score = withUniqueness(score, !competing)
+        if (pairedAway) score = Math.min(score, Math.min(AUTO_MIN_SCORE, opts.autoMinScore ?? AUTO_MIN_SCORE) - 1) // shown for a person, never auto-applied or settled
         proposals.push(finish({
           rule, groupKey: groupKey('e', [r.id, c.row.id]), score: clamp(score),
           parts: [{ receiptId: r.id, txnId: c.row.id, shareCents: Math.abs(c.row.amountCents), txnUpdatedAt: c.row.updatedAt }],

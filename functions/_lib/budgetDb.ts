@@ -21,6 +21,7 @@ import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, type AprSource } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
 import { isPaymentServiceKey, storeNameKey } from '../../src/lib/budget/merchant'
+import { SETTLE_REASONS } from '../../src/lib/budget/receiptResolve'
 import { BUDGET_DENIED } from './auth'
 import { budgetJson, type BudgetData, type BudgetEnv } from './budgetAccess'
 
@@ -347,8 +348,41 @@ export interface SummaryPlan {
   review: Built
 }
 
-/** The statements behind one /summary answer. `idsJson` = JSON.stringify(accountIdsFor(...)). */
-export function buildSummary(q: SummaryQuery, idsJson: string): SummaryPlan {
+/** A fresh row is held out of Needs review for at most this long after it was written (the hold also lifts when lookups stop). */
+export const HOLD_HOURS = 3
+/** Rows posted earlier than this many days are never held (statement rows and old rows are not "fresh"). */
+export const HOLD_DAYS = 2
+/** The lookup heartbeat must be newer than this, or nothing is held (lookups off or broken). */
+export const BEAT_FRESH_HOURS = 3
+
+/**
+ * True (1) while a fresh row waits for its related-email search: eligible for lookup (mirrors the worker's DISCOVER; the rule-opt-in
+ * reason arm is left out, so those rows show at once), written in the last HOLD_HOURS, not yet searched, and the lookup heartbeat is
+ * recent. Used by BOTH the review count and the review list, so they agree. `a` = the transactions table or alias. Never NULL (every
+ * column is NOT NULL or coalesced), so `NOT <hold>` is safe. Needs the 0013 tables: callers fall back to no hold without them.
+ */
+export function reviewHoldSql(a: string): string {
+  const reasons = SETTLE_REASONS.map((r) => `'${r}'`).join(',')
+  return `(${a}.needs_review = 1 AND ${a}.posted_date >= date('now','-${HOLD_DAYS} days')
+    AND ${a}.updated_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-${HOLD_HOURS} hours')
+    AND ${a}.kind IN ('spend','fee','refund') AND ${a}.kind_source <> 'manual' AND ${a}.category_source <> 'manual'
+    AND coalesce(${a}.review_reason,'') IN (${reasons})
+    AND EXISTS (SELECT 1 FROM receipt_lookup_beat b WHERE b.id = 1 AND b.beat_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-${BEAT_FRESH_HOURS} hours'))
+    AND NOT EXISTS (SELECT 1 FROM receipt_matches m WHERE m.txn_id = ${a}.id AND m.status IN ('suggested','applied'))
+    AND NOT EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.txn_id = ${a}.id)
+    AND NOT EXISTS (SELECT 1 FROM txn_email_lookups l WHERE l.txn_id = ${a}.id AND l.first_done_at IS NOT NULL))`
+}
+
+/** Runs `go(hold)` with the hold on; on a database without the 0013 tables ("no such table") runs it again with no hold. */
+async function withHold<T>(go: (hold: boolean) => Promise<T>): Promise<T> {
+  try { return await go(true) } catch (e) {
+    if (/no such table/i.test(String(e))) return go(false)
+    throw e
+  }
+}
+
+/** The statements behind one /summary answer. `idsJson` = JSON.stringify(accountIdsFor(...)). `hold` = leave held fresh rows out of the review count. */
+export function buildSummary(q: SummaryQuery, idsJson: string, hold: boolean = true): SummaryPlan {
   // `included = 1`: a purchase a person excluded (transactions.included = 0) is in no spending total, pie or trend. Any new
   // spending aggregate takes this clause too. The review count and the transactions list do not (rows stay listed).
   const base = `kind IN (${SPENDING_SQL}) AND included = 1 AND posted_date BETWEEN ? AND ? AND ${IN_ACCOUNTS}`
@@ -357,6 +391,7 @@ export function buildSummary(q: SummaryQuery, idsJson: string): SummaryPlan {
   // in the range and person filter, narrowed by the drill (category, merchant, account) but not by spending kinds.
   const reviewWhere = ['needs_review = 1', 'posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
   const reviewParams: Array<string | number> = [q.from, q.to, idsJson]
+  if (hold) reviewWhere.push(`NOT ${reviewHoldSql('transactions')}`)
   if (q.category !== undefined) {
     const c = categoryFragment(q.category)
     reviewWhere.push(c.sql)
@@ -399,7 +434,7 @@ export function buildSummary(q: SummaryQuery, idsJson: string): SummaryPlan {
 }
 
 /** The transactions list statement. Fetches limit + 1 rows (the extra one proves a next page exists). */
-export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): Built {
+export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string, hold: boolean = true): Built {
   const where: string[] = ['posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
   const params: Array<string | number> = [q.from, q.to, idsJson]
   // A flagged row is listed whatever its kind (a transfer to an unknown account is a review reason), so the
@@ -413,6 +448,7 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string): 
   if (q.merchant !== undefined) { where.push(`${STORE_SQL} = ?`); params.push(q.merchant) }
   if (q.account !== undefined) { where.push('account_id = ?'); params.push(q.account) }
   if (q.review) where.push('needs_review = 1')
+  if (q.review && hold) where.push(`NOT ${reviewHoldSql('transactions')}`)
   if (q.cursor) {
     const c = decodeCursor(q.cursor)
     // Expanded keyset form: the plain `posted_date <= ?` lets the index bound the range.
@@ -475,13 +511,15 @@ export function facetsOf(rows: Row[]): TxnFacets {
 export async function runSummary(db: D1Database, q: SummaryQuery): Promise<SummaryResponse> {
   if (q.category !== undefined) await assertCategory(db, q.category)
   const ids = await accountIdsFor(db, q.person)
-  const plan = buildSummary(q, JSON.stringify(ids))
   const bind = (b: Built) => db.prepare(b.sql).bind(...b.params)
-  const needsLabels = plan.shape === 'category' || plan.shape === 'account'
-  const stmts = [bind(plan.main), bind(plan.review)]
-  if (needsLabels) stmts.push(db.prepare(plan.shape === 'account' ? 'SELECT id, label FROM accounts' : 'SELECT id, label FROM categories'))
-  if (plan.total) stmts.push(bind(plan.total))
-  const out = await db.batch<Row>(stmts)
+  const { plan, out, needsLabels } = await withHold(async (hold) => {
+    const plan = buildSummary(q, JSON.stringify(ids), hold)
+    const needsLabels = plan.shape === 'category' || plan.shape === 'account'
+    const stmts = [bind(plan.main), bind(plan.review)]
+    if (needsLabels) stmts.push(db.prepare(plan.shape === 'account' ? 'SELECT id, label FROM accounts' : 'SELECT id, label FROM categories'))
+    if (plan.total) stmts.push(bind(plan.total))
+    return { plan, out: await db.batch<Row>(stmts), needsLabels }
+  })
   const [main, review] = out
   const labels = needsLabels ? out[2] : null
   const total = plan.total ? out[out.length - 1] : null
@@ -509,11 +547,13 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
   if (q.category !== undefined) await assertCategory(db, q.category)
   const ids = await accountIdsFor(db, q.person)
   const idsJson = JSON.stringify(ids)
-  const built = buildTxnList(q, idsJson)
   // The filter choices ride on the first page only (no cursor), in the same batch: one extra read per load.
   const withFacets = q.facets === true && !q.cursor
   const bind = (b: Built) => db.prepare(b.sql).bind(...b.params)
-  const out = await db.batch<Row>(withFacets ? [bind(built), bind(buildTxnFacets(q, idsJson))] : [bind(built)])
+  const out = await withHold((hold) => {
+    const built = buildTxnList(q, idsJson, hold)
+    return db.batch<Row>(withFacets ? [bind(built), bind(buildTxnFacets(q, idsJson))] : [bind(built)])
+  })
   const results = out[0].results
   const page = await withRuleSafe(db, results.slice(0, q.limit).map(mapTxn))
   const next = results.length > q.limit && page.length > 0 ? encodeCursor(page[page.length - 1].postedDate, page[page.length - 1].id) : null

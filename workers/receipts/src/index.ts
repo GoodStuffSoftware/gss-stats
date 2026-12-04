@@ -6,6 +6,7 @@ import { backfillMayFollow, backfillOriginals } from './backfill'
 import { CRON_BUDGET_MS, MANUAL_BUDGET_MS, allowedEmails, jsonResponse, rematchScopes, runConnection, runIsOpen, runUploads, sweepImages, type Env } from './run'
 import { handleDisconnect } from './disconnect'
 import { handleExchange } from './exchange'
+import { markSettleDay, resolveReviewMatches, reviewAutoApplyEnabled, settleTier } from './settle'
 import { log } from './log'
 import { getOriginal, isExpired, loadOriginalRow, originalsOn, purgeOriginals } from './originalStore'
 import { keepDays } from './imageStore'
@@ -135,6 +136,16 @@ export async function handleScheduled(env: Env, now: Date = new Date()): Promise
       if (backfillMayFollow(out.errorCode)) await backfillOriginals(env, id) // never throws; reads Gmail only, no model call, no D1 write
     } catch {
       log('connection_failed')
+    }
+  }
+  if (reviewAutoApplyEnabled(env.RECEIPTS_REVIEW_AUTO_APPLY)) {
+    try {
+      // Settle review rows that have a Strong receipt match: the last 14 days every tick, the last year on the first tick of each UTC day.
+      const { tier, day } = await settleTier(env.RECEIPT_IMAGES_KV, now)
+      const r = await resolveReviewMatches(env, now, { tier, deadlineMs: startedMs + CRON_BUDGET_MS })
+      if (tier === 'daily' && !r.capped) await markSettleDay(env.RECEIPT_IMAGES_KV, day)
+    } catch {
+      log('settle_failed')
     }
   }
   try {

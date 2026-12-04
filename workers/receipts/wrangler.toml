@@ -83,6 +83,18 @@ RECEIPTS_HISTORY_PER_RUN = "40" # history messages per connection per run
 RECEIPTS_HISTORY_DAILY_CAP = "800" # history messages per connection per UTC day (about 3 000 messages = 4 days)
 RECEIPTS_AUTO_APPLY = "0" # "1" only after the precision check (plan section 12 step 8)
 RECEIPTS_AUTO_MIN_SCORE = "90"
+RECEIPTS_REVIEW_AUTO_APPLY = "1" # kill switch: "1" settles Needs-review rows that have a Strong email-receipt match (undoable in Receipts); anything else = off
+# Related-email lookup (src/lookup.ts): a purchase waiting on review gets a search of the owner's mail within 3 days of its date (consent v3+).
+# Mike approved the backlog spend (2026-12-04): "yes, it should clear the backlog and it shouldent cost 1$ a day after we clear the backlog".
+RECEIPTS_LOOKUP = "1" # kill switch: "1" runs the lookup pass after the history pass on cron runs; anything else = off
+LOOKUP_DAILY_USD = "1.00" # hard daily spend ceiling across all connections (fresh and backlog)
+LOOKUP_DAILY_CAP = "120" # model calls per connection per UTC day
+LOOKUP_FRESH_RESERVE = "30" # of that cap, calls kept for fresh rows so a backlog cannot starve them
+LOOKUP_ROWS_PER_RUN = "15" # rows searched per connection per run
+LOOKUP_MSGS_PER_RUN = "30" # model calls per connection per run
+# Live Haiku 5.5 prices, USD per million tokens (prompts under 100K tokens), https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-04.
+LOOKUP_USD_PER_MTOK_IN = "0.10"
+LOOKUP_USD_PER_MTOK_OUT = "0.50"
 RECEIPTS_UPLOAD_DAILY_CAP = "20" # receipt photos per person per UTC day
 RECEIPTS_IMAGE_KEEP_DAYS = "183" # stored photos older than this are deleted by the daily sweep; also the kept email originals' lifetime
 RECEIPTS_ORIGINALS = "1" # kill switch: "1" stores a sanitized copy of each email receipt (KV, mail/<connection>/<receipt>) and serves GET /original; anything else stores and serves nothing

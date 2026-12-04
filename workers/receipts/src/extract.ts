@@ -55,7 +55,13 @@ export interface ExtractedReceipt {
 export interface ExtractUsage { inputTokens: number; outputTokens: number }
 export type ExtractResult =
   | { ok: true; receipt: ExtractedReceipt; model: string; usage?: ExtractUsage }
-  | { ok: false; code: ExtractCode; reason?: ExtractReason; usage?: ExtractUsage }
+  | { ok: false; code: ExtractCode; reason?: ExtractReason; usage?: ExtractUsage; unread?: true }
+
+/** Characters of system prompt and category list allowed for in the fallback charge (the real prompt is about 2 KB; this leaves headroom). */
+const FALLBACK_PROMPT_CHARS = 8000
+/** Charged when the model may have read a message but no usage block came back (a fetch throw, a body-read failure, a 2xx without usage).
+ *  Never below the real request: (a full email + the prompt) / 3 characters per token, rounded up, plus the output cap. */
+export const FALLBACK_USAGE: ExtractUsage = { inputTokens: Math.ceil((MAX_EMAIL_CHARS + FALLBACK_PROMPT_CHARS) / 3), outputTokens: MAX_TOKENS }
 
 function readUsage(body: Record<string, unknown>): ExtractUsage | undefined {
   const u = body.usage
@@ -301,11 +307,12 @@ export function parseAndValidate(text: string, emailDate: string, categoryIds: r
 // ---- call ---------------------------------------------------------------------------------------------------
 
 /** HTTP status to result. 400, 429, 529/overload and 5xx stop the run; 401/403 stop it as auth_failed. */
-export function failureForStatus(status: number): { ok: false; code: ExtractCode; reason: ExtractReason } {
-  if (status === 401 || status === 403) return { ok: false, code: 'auth_failed', reason: 'auth_failed' }
-  if (status === 400) return { ok: false, code: 'stop_run', reason: 'api_rejected' }
-  if (status === 429 || status === 529) return { ok: false, code: 'stop_run', reason: 'api_limited' }
-  return { ok: false, code: 'stop_run', reason: 'api_unavailable' }
+export function failureForStatus(status: number): { ok: false; code: ExtractCode; reason: ExtractReason; unread: true } {
+  // `unread`: a non-2xx answer means the model did not read the message and nothing is billed (the lookup gives its claim back).
+  if (status === 401 || status === 403) return { ok: false, code: 'auth_failed', reason: 'auth_failed', unread: true }
+  if (status === 400) return { ok: false, code: 'stop_run', reason: 'api_rejected', unread: true }
+  if (status === 429 || status === 529) return { ok: false, code: 'stop_run', reason: 'api_limited', unread: true }
+  return { ok: false, code: 'stop_run', reason: 'api_unavailable', unread: true }
 }
 
 export async function extractReceipt(input: ExtractInput, env: ExtractEnv, fetchImpl: typeof fetch = fetch): Promise<ExtractResult> {
@@ -351,17 +358,19 @@ async function callModel(reqBody: Record<string, unknown>, anchorDate: string, c
     if (e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError')) return { ok: false, code: 'stop_run', reason: 'api_unavailable' }
     return { ok: false, code: 'extract_invalid' }
   }
-  if (!isObj(body) || !Array.isArray(body.content)) return { ok: false, code: 'extract_invalid' }
+  if (!isObj(body)) return { ok: false, code: 'extract_invalid' }
+  // Usage is read before any other check, so a truncated or unparseable answer is still charged for what the API reported.
+  const usage = readUsage(body)
+  const withUsage = usage ? { usage } : {}
+  if (!Array.isArray(body.content)) return { ok: false, code: 'extract_invalid', ...withUsage }
   const text = body.content
     .filter((b): b is { type: string; text: string } => isObj(b) && b.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text)
     .join('')
   if (body.stop_reason === 'max_tokens') {
     log('model_truncated', {}, 'max_tokens')
-    return { ok: false, code: 'extract_invalid', reason: 'max_tokens' }
+    return { ok: false, code: 'extract_invalid', reason: 'max_tokens', ...withUsage }
   }
-  const usage = readUsage(body)
-  const withUsage = usage ? { usage } : {}
   const receipt = parseAndValidate(text, anchorDate, categoryIds, opts)
   return receipt ? { ok: true, receipt, model: env.model, ...withUsage } : { ok: false, code: 'extract_invalid', ...withUsage }
 }

@@ -27,7 +27,7 @@ import {
 import { budgetJson, noStore, type BudgetEnv } from './budgetAccess'
 
 /** The consent wording version the Connect step shows ("Receipts you connect are also shown to the other Budget person." is v1; v2 adds the email copies). */
-export const CONSENT_VERSION = 2
+export const CONSENT_VERSION = 3
 export const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly'
 export const CONNECT_CALLBACK_PATH = '/api/budget/email/callback'
 export const RECEIPTS_PAGE = '/?section=budget&b_page=receipts'

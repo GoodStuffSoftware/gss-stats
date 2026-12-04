@@ -244,6 +244,50 @@ describe('ReceiptsReview', () => {
     expect(byId('rr-dismiss').exists()).toBe(true)
     expect(byId('rr-apply').exists()).toBe(false)
   })
+
+  async function mountApplied(receipts: unknown[]) {
+    await mountList([])
+    routes['GET /api/budget/email/receipts?status=applied'] = [{ body: { receipts, nextCursor: null } }]
+    await byId('rr-tab-applied').trigger('click')
+    await flushPromises()
+  }
+  const appliedReceipt = (n: number, auto: boolean) => receipt(n, [match(n, { status: 'applied', auto })], { status: 'applied' })
+
+  it('the Applied tab tags an automatic apply "Auto" and offers Undo on it only', async () => {
+    await mountApplied([appliedReceipt(1, true), appliedReceipt(2, false)])
+    expect(all('rr-auto')).toHaveLength(1)
+    expect(all('rr-undo')).toHaveLength(1)
+    expect(text()).toContain('Auto')
+  })
+
+  it('Undo sends the match id under undo and removes the row', async () => {
+    await mountApplied([appliedReceipt(1, true)])
+    routes['POST /api/budget/email/apply'] = [{ body: { applied: [], rejected: [], skipped: [], undone: [{ matchId: 1, txnId: 't1', restored: true }] } }]
+    await byId('rr-undo').trigger('click')
+    await flushPromises()
+    expect(applyCalls()[0].body).toEqual({ items: [], undo: [1] })
+    expect(text()).toContain('back in Needs review')
+    expect(all('rr-undo')).toHaveLength(0)
+  })
+
+  it('Undo says so when only the link was removed, and keeps the row on a skip', async () => {
+    await mountApplied([appliedReceipt(1, true), appliedReceipt(2, true)])
+    routes['POST /api/budget/email/apply'] = [{ body: { applied: [], rejected: [], skipped: [], undone: [{ matchId: 1, txnId: 't1', restored: false }] } }]
+    await all('rr-undo')[0].trigger('click')
+    await flushPromises()
+    expect(text()).toContain('keeps its category')
+    routes['POST /api/budget/email/apply'] = [{ body: { applied: [], rejected: [], skipped: [{ matchId: 2, reason: 'already_undone' }], undone: [] } }]
+    await byId('rr-undo').trigger('click')
+    await flushPromises()
+    expect(text()).toContain('already undone')
+    expect(all('rr-undo')).toHaveLength(1)
+  })
+
+  it('the Suggested tab never shows Undo or the Auto tag', async () => {
+    await mountList([receipt(1, [match(1, { auto: true })])])
+    expect(byId('rr-undo').exists()).toBe(false)
+    expect(byId('rr-auto').exists()).toBe(false)
+  })
 })
 
 describe('Suggested rows: both categories, the picker and the default', () => {

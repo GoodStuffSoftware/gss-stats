@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { extractReceipt, extractReceiptImage, luhnValid, MAX_EMAIL_CHARS, type ExtractInput } from '../src/extract'
+import { extractReceipt, extractReceiptImage, FALLBACK_USAGE, luhnValid, MAX_EMAIL_CHARS, MAX_TOKENS, type ExtractInput } from '../src/extract'
 
 // All fixtures are made up: example.com, fake merchants and amounts. No real API is called.
 const ENV = { apiKey: 'test-key-not-real', model: 'test-model' }
@@ -112,6 +112,30 @@ describe('extractReceipt', () => {
     expect(bad).toEqual({ ok: false, code: 'extract_invalid', usage: { inputTokens: 321, outputTokens: 45 } })
   })
 
+  it('charges usage on every 2xx answer: max_tokens, a body without content, and unparseable text; only a non-2xx is marked unread', async () => {
+    const usage = { input_tokens: 700, output_tokens: 800 }
+    const want = { inputTokens: 700, outputTokens: 800 }
+    const trunc = await extractReceipt(INPUT, ENV, mockFetch(new Response(JSON.stringify({ content: [{ type: 'text', text: '{"is_' }], stop_reason: 'max_tokens', usage }))))
+    expect(trunc).toEqual({ ok: false, code: 'extract_invalid', reason: 'max_tokens', usage: want })
+    const noContent = await extractReceipt(INPUT, ENV, mockFetch(new Response(JSON.stringify({ stop_reason: 'end_turn', usage }))))
+    expect(noContent).toEqual({ ok: false, code: 'extract_invalid', usage: want })
+    // no usage block: nothing attached (the caller charges FALLBACK_USAGE), and none of these is "unread"
+    const bare = await extractReceipt(INPUT, ENV, mockFetch(new Response(JSON.stringify({ content: [{ type: 'text', text: 'nope' }] }))))
+    expect(bare).toEqual({ ok: false, code: 'extract_invalid' })
+    expect(await extractReceipt(INPUT, ENV, mockFetch(() => { throw new TypeError('down') }))).toEqual({ ok: false, code: 'stop_run', reason: 'api_unavailable' })
+    expect(FALLBACK_USAGE.outputTokens).toBe(MAX_TOKENS)
+  })
+
+  it('the fallback charge is never below the biggest possible request (3 characters per token, plus the output cap)', async () => {
+    const f = mockFetch(reply(JSON.stringify(good())))
+    const cats = Array.from({ length: 40 }, (_, i) => `category_${i}`)
+    await extractReceipt({ text: 'x'.repeat(MAX_EMAIL_CHARS * 2), emailDate: INPUT.emailDate, categoryIds: cats }, ENV, f)
+    const [, init] = (f as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls[0]
+    const requestChars = (init.body as string).length
+    expect(FALLBACK_USAGE.inputTokens).toBeGreaterThanOrEqual(Math.ceil(requestChars / 3))
+    expect(FALLBACK_USAGE.outputTokens).toBeGreaterThanOrEqual(MAX_TOKENS)
+  })
+
   it('maps malformed JSON, prose and a non-object to extract_invalid', async () => {
     for (const text of ['not json at all', '{"is_receipt": true,', '[]', '"hi"']) {
       expect(await extractReceipt(INPUT, ENV, mockFetch(reply(text)))).toEqual({ ok: false, code: 'extract_invalid' })
@@ -128,7 +152,7 @@ describe('extractReceipt', () => {
     for (const [status, code, reason] of cases) {
       const body = JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'secret email text' } })
       const r = await extractReceipt(INPUT, ENV, mockFetch(new Response(body, { status })))
-      expect(r, String(status)).toEqual({ ok: false, code, reason })
+      expect(r, String(status)).toEqual({ ok: false, code, reason, unread: true }) // unread: the model did not read the message, so a lookup gives its claim back
     }
   })
 

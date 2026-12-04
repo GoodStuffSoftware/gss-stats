@@ -13,6 +13,8 @@ import { INSERT_ITEMS_SQL, INSERT_RECEIPT_SQL, RETRY_SQL } from '../../workers/r
 
 const DIR = 'migrations/gss-budget'
 const UP_FILE = '0006_receipt_uploads.sql'
+// RETRY_SQL now also reads receipt_lookup_seen (0013). This suite stops at 0006, so it adds an empty stand-in with the same key before running it.
+const SEEN_STANDIN = 'CREATE TABLE IF NOT EXISTS receipt_lookup_seen (connection_id TEXT NOT NULL, gmail_msg_id TEXT NOT NULL, PRIMARY KEY (connection_id, gmail_msg_id)) WITHOUT ROWID'
 // Windows checkouts turn migration files into CRLF (autocrlf), 0006 is written LF; compare text, not line endings.
 const read = (f: string): string => readFileSync(`${DIR}/${f}`, 'utf8').replaceAll('\r\n', '\n')
 const files = readdirSync(DIR).filter((f) => f.endsWith('.sql')).sort()
@@ -274,6 +276,7 @@ describe.each(VARIANTS)('0006 $name', (v) => {
     expect(get(d, `SELECT source, uploader_email AS u, image_sha256 AS h, updated_by FROM receipts WHERE id = '${rid(300)}'`)).toMatchObject({ source: 'email', u: null, h: null })
     d.prepare(INSERT_ITEMS_SQL).run(rid(300), JSON.stringify([{ d: 'Widget', a: 500, q: 1, c: 'groceries' }, { d: 'Bad hint', a: 1, q: 1, c: 'no-such-category' }]), NOW)
     expect(all(d, `SELECT seq, category_hint FROM receipt_items WHERE receipt_id = '${rid(300)}' ORDER BY seq`)).toEqual([{ seq: 1, category_hint: 'groceries' }, { seq: 2, category_hint: null }])
+    d.exec(SEEN_STANDIN)
     expect((d.prepare(RETRY_SQL).all(CONN, 10) as Row[]).map((r) => r.id)).toEqual([rid(4), rid(300)])   // ORDER BY attempts, id: the upload row is not listed
   })
 
@@ -287,6 +290,7 @@ describe.each(VARIANTS)('0006 $name', (v) => {
     expect(plan(d, `SELECT id FROM receipts WHERE uploader_email IS NOT NULL AND status IN ('pending','error') AND attempts < ?1 ORDER BY attempts, id LIMIT ?2`, 3, 10)).toMatch(/idx_rcpt_up_retry(?!.*TEMP B-TREE)/)
     expect(plan(d, 'SELECT id FROM receipts WHERE image_sha256 = ?1', HASH(1))).toMatch(/idx_rcpt_up_hash/)
     // 0.86.1 queries keep their 0004 indexes
+    d.exec(SEEN_STANDIN)
     expect(plan(d, RETRY_SQL, CONN, 10)).toMatch(/idx_rcpt_retry/)
     expect(plan(d, 'SELECT id FROM receipts WHERE connection_id = ?1 AND status = ?2 ORDER BY email_date DESC, id DESC LIMIT 20', CONN, 'unmatched')).toMatch(/idx_rcpt_review/)
     expect(plan(d, 'SELECT 1 FROM receipt_matches WHERE txn_id = ?1', tid(1))).toMatch(/COVERING INDEX idx_match_txn/)

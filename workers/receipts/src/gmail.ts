@@ -67,6 +67,18 @@ export interface GmailClient {
   getMessage(id: string, opts?: { notFound?: boolean }): Promise<GmailMessage>
   /** messages.attachments.get: the decoded bytes of one attachment part. A deleted message or part is GmailError('not_found'). */
   getAttachment(messageId: string, attachmentId: string): Promise<Uint8Array>
+  /** messages.get with format=metadata: Date, From and Authentication-Results headers only (no body). */
+  getMessageMeta(id: string): Promise<GmailMessageMeta>
+}
+
+export interface GmailMessageMeta {
+  id: string
+  /** Gmail's receive time, epoch milliseconds. */
+  internalDate: number
+  /** The From header value, or null when absent. */
+  from: string | null
+  /** Every Authentication-Results header value, in header order (topmost first). */
+  authResults: string[]
 }
 
 function classify(status: number): GmailErrorCode {
@@ -208,7 +220,32 @@ export function createGmailClient(opts: GmailClientOptions): GmailClient {
     return bytes
   }
 
-  return { refreshAccessToken, listMessageIds, getMessage, getAttachment }
+  async function getMessageMeta(id: string): Promise<GmailMessageMeta> {
+    if (!HEX_ID.test(id)) throw new GmailError('client_error')
+    const qs = new URLSearchParams({ format: 'metadata' })
+    for (const h of ['Date', 'From', 'Authentication-Results']) qs.append('metadataHeaders', h)
+    const j = (await getJson(`${MESSAGES_URL}/${id}?${qs.toString()}`)) as {
+      id?: unknown
+      internalDate?: unknown
+      payload?: { headers?: unknown }
+    } | null
+    if (!j || typeof j !== 'object' || j.id !== id) throw new GmailError('bad_response')
+    const ms = Number(j.internalDate)
+    if (!Number.isFinite(ms) || ms <= 0) throw new GmailError('bad_response')
+    const headers = j.payload?.headers
+    if (headers !== undefined && !Array.isArray(headers)) throw new GmailError('bad_response')
+    let from: string | null = null
+    const authResults: string[] = []
+    for (const h of (headers as Array<{ name?: unknown; value?: unknown }> | undefined) ?? []) {
+      if (typeof h?.name !== 'string' || typeof h.value !== 'string') continue
+      const name = h.name.toLowerCase()
+      if (name === 'from' && from === null) from = h.value
+      else if (name === 'authentication-results') authResults.push(h.value)
+    }
+    return { id, internalDate: ms, from, authResults }
+  }
+
+  return { refreshAccessToken, listMessageIds, getMessage, getAttachment, getMessageMeta }
 }
 
 // ---------- query builder ----------
@@ -272,4 +309,102 @@ const DAY_S = 86_400
 export function afterBound(watermarkMs: number | null, nowMs: number, backfillDays: number): number {
   if (watermarkMs && watermarkMs > 0) return Math.floor(watermarkMs / 1000) - 2 * DAY_S
   return Math.floor(nowMs / 1000) - Math.max(1, Math.floor(backfillDays)) * DAY_S
+}
+
+// ---------- related-email lookup (email-first receipts) ----------
+
+/**
+ * Sender check on the topmost Authentication-Results header only (Gmail's own, authserv-id mx.google.com). Lower headers can be
+ * added by the sender and are ignored. Pass = dmarc=pass, or dkim=pass whose signing domain (header.d, or the domain of
+ * header.i) is the From domain or a parent of it.
+ * This proves ONLY that the mail came from the From domain. It does not prove who the merchant is, and freemail senders (gmail.com
+ * and the like) pass it too. It is a spoofing and injection guard, not a trust signal about the content.
+ */
+export function authPass(meta: Pick<GmailMessageMeta, 'from' | 'authResults'>): boolean {
+  const top = meta.authResults[0]
+  if (typeof top !== 'string') return false
+  const segs = top.split(';')
+  if (segs[0].trim().split(/\s+/)[0]?.toLowerCase() !== 'mx.google.com') return false
+  const rest = segs.slice(1).map((x) => x.toLowerCase())
+  if (rest.some((x) => /(?:^|\s)dmarc=pass(?![a-z0-9])/.test(x))) return true
+  const fromDom = fromDomain(meta.from)
+  if (!fromDom) return false
+  for (const seg of rest) {
+    if (!/(?:^|\s)dkim=pass(?![a-z0-9])/.test(seg)) continue
+    for (const m of seg.matchAll(/header\.([di])=("?)([^\s;"]+)\2/g)) {
+      const dom = m[1] === 'i' ? m[3].slice(m[3].lastIndexOf('@') + 1) : m[3]
+      if (dom.includes('.') && (fromDom === dom || fromDom.endsWith(`.${dom}`))) return true
+    }
+  }
+  return false
+}
+
+function fromDomain(from: string | null): string | null {
+  if (!from) return null
+  const angle = /<([^<>]*)>\s*$/.exec(from)
+  const addr = (angle ? angle[1] : from).trim()
+  const at = addr.lastIndexOf('@')
+  if (at < 1) return null
+  const d = addr.slice(at + 1).trim().toLowerCase()
+  return /^[a-z0-9.-]+$/.test(d) && d.includes('.') ? d : null
+}
+
+/** Words that say nothing about the merchant. Dropped from lookup terms. */
+export const LOOKUP_STOP_WORDS: ReadonlySet<string> = new Set([
+  'paypal', 'venmo', 'inc', 'llc', 'ltd', 'corp', 'com', 'www', 'http', 'https', 'payment', 'purchase', 'pos', 'debit',
+  'credit', 'card', 'the', 'and', 'ach', 'online', 'store', 'order',
+])
+
+/** Up to 3 merchant words for a Gmail search: lowercase [a-z0-9] only (so nothing in them can be a search operator or quote). */
+export function lookupTerms(merchant: string | null): string[] {
+  if (!merchant) return []
+  const out: string[] = []
+  for (const w of merchant.toLowerCase().split(/[^a-z0-9]+/)) {
+    if (!/^[a-z0-9]{3,30}$/.test(w) || /^[0-9]+$/.test(w) || LOOKUP_STOP_WORDS.has(w) || out.includes(w)) continue
+    out.push(w)
+    if (out.length === 3) break
+  }
+  return out
+}
+
+const DAY_MS = 86_400_000
+function dayStartMs(postedDate: string, offsetDays: number): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(postedDate)
+  if (!m) throw new GmailError('client_error')
+  return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) + offsetDays * DAY_MS
+}
+const ymd = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+/** Mike's rule: only mail within 3 days either side of the purchase record is looked at. after/before pad one day for Gmail's day granularity and time zones. */
+export function lookupWindow(postedDate: string): { after: number; before: number; minDay: string; maxDay: string } {
+  return {
+    after: dayStartMs(postedDate, -4) / 1000,
+    before: dayStartMs(postedDate, 5) / 1000,
+    minDay: ymd(dayStartMs(postedDate, -3)),
+    maxDay: ymd(dayStartMs(postedDate, 3)),
+  }
+}
+
+/** True iff the UTC date of the message's receive time is within [D-3, D+3] inclusive. */
+export function inLookupWindow(internalDateMs: number, postedDate: string): boolean {
+  if (!Number.isFinite(internalDateMs)) return false
+  const { minDay, maxDay } = lookupWindow(postedDate)
+  const day = ymd(internalDateMs)
+  return day >= minDay && day <= maxDay
+}
+
+/** Gmail search for mail about one transaction: the window, the amount (absolute, 2 places) and up to 3 merchant words. Null when the amount is unusable. */
+export function buildLookupQuery(o: { amount: number; merchant: string | null; postedDate: string }): string | null {
+  if (!Number.isFinite(o.amount) || o.amount === 0) return null
+  const { after, before } = lookupWindow(o.postedDate)
+  // Work in integer cents; from $1,000 up a receipt may write the amount with or without a thousands comma.
+  const cents = Math.round(Math.abs(o.amount) * 100)
+  const whole = Math.floor(cents / 100)
+  const frac = String(cents % 100).padStart(2, '0')
+  const plain = `${whole}.${frac}`
+  const amount = cents >= 100_000 ? `("${String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${frac}" OR "${plain}")` : plain
+  const parts = [`after:${after}`, `before:${before}`, amount]
+  const terms = lookupTerms(o.merchant)
+  if (terms.length) parts.push(`(${terms.join(' OR ')})`)
+  return parts.join(' ')
 }

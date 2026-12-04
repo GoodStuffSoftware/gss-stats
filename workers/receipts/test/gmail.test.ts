@@ -2,6 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   GmailError,
   afterBound,
+  authPass,
+  buildLookupQuery,
+  inLookupWindow,
+  lookupTerms,
+  lookupWindow,
+  LOOKUP_STOP_WORDS,
   buildReceiptQuery,
   createGmailClient,
   groupQueries,
@@ -199,7 +205,7 @@ describe('read-only guarantee', () => {
   it('the client has no modify, send, label, trash, delete or insert method', () => {
     const { client } = setup(() => tokenOk())
     const names = Object.keys(client as GmailClient)
-    expect(names.sort()).toEqual(['getAttachment', 'getMessage', 'listMessageIds', 'refreshAccessToken'])
+    expect(names.sort()).toEqual(['getAttachment', 'getMessage', 'getMessageMeta', 'listMessageIds', 'refreshAccessToken'])
     for (const n of names) expect(n).not.toMatch(/modify|send|label|trash|delete|insert|import|draft|batch|untrash/i)
   })
 
@@ -279,5 +285,155 @@ describe('afterBound', () => {
   it('is the watermark minus two days, or now minus the backfill on the first run', () => {
     expect(afterBound(1_763_000_000_000, 0, 14)).toBe(1_763_000_000 - 2 * 86400)
     expect(afterBound(null, 1_763_000_000_000, 14)).toBe(1_763_000_000 - 14 * 86400)
+  })
+})
+
+describe('getMessageMeta', () => {
+  it('requests format=metadata with the three headers and parses them in order', async () => {
+    const { client, calls } = setup((url) =>
+      url.includes('/token')
+        ? tokenOk()
+        : json({
+            id: ID1,
+            internalDate: '1763900000000',
+            payload: {
+              headers: [
+                { name: 'Authentication-Results', value: 'mx.google.com; dmarc=pass' },
+                { name: 'From', value: 'Shop <a@shop.example.com>' },
+                { name: 'authentication-results', value: 'other.example; dmarc=fail' },
+                { name: 'Date', value: 'x' },
+              ],
+            },
+          }),
+    )
+    const m = await client.getMessageMeta(ID1)
+    expect(m).toEqual({
+      id: ID1,
+      internalDate: 1763900000000,
+      from: 'Shop <a@shop.example.com>',
+      authResults: ['mx.google.com; dmarc=pass', 'other.example; dmarc=fail'],
+    })
+    const u = new URL(calls[1].url)
+    expect(u.pathname).toBe(`/gmail/v1/users/me/messages/${ID1}`)
+    expect(u.searchParams.get('format')).toBe('metadata')
+    expect(u.searchParams.getAll('metadataHeaders')).toEqual(['Date', 'From', 'Authentication-Results'])
+  })
+
+  it('handles no headers, a non-hex id and a mismatched id', async () => {
+    const { client } = setup((url) => (url.includes('/token') ? tokenOk() : json({ id: ID1, internalDate: '5', payload: {} })))
+    expect(await client.getMessageMeta(ID1)).toEqual({ id: ID1, internalDate: 5, from: null, authResults: [] })
+    await expect(client.getMessageMeta('../x')).rejects.toMatchObject({ code: 'client_error' })
+    await expect(client.getMessageMeta(ID2)).rejects.toMatchObject({ code: 'bad_response' })
+  })
+})
+
+describe('authPass', () => {
+  const from = 'Shop <orders@shop.example.com>'
+  const mk = (...authResults: string[]) => ({ from, authResults })
+  it('passes on dmarc=pass', () => {
+    expect(authPass(mk('mx.google.com; dkim=fail header.d=x.test; dmarc=pass (p=NONE) header.from=shop.example.com'))).toBe(true)
+  })
+  it('passes on aligned dkim=pass, including a parent domain', () => {
+    expect(authPass(mk('mx.google.com; dkim=pass header.i=@shop.example.com header.s=k1; spf=fail'))).toBe(true)
+    expect(authPass(mk('mx.google.com; dkim=pass header.d=example.com header.s=k1'))).toBe(true)
+  })
+  it('fails on dkim=pass for another domain, or a lookalike suffix', () => {
+    expect(authPass(mk('mx.google.com; dkim=pass header.d=evil.test'))).toBe(false)
+    expect(authPass(mk('mx.google.com; dkim=pass header.d=ample.com'))).toBe(false)
+    expect(authPass(mk('mx.google.com; dkim=fail header.d=example.com; spf=pass smtp.mailfrom=evil.test'))).toBe(false)
+  })
+  it('fails when the topmost header is not from mx.google.com', () => {
+    expect(authPass(mk('mx.evil.test; dmarc=pass', 'mx.google.com; dmarc=pass'))).toBe(false)
+  })
+  it('ignores a pass in a lower header', () => {
+    expect(authPass(mk('mx.google.com; dmarc=fail', 'mx.google.com; dmarc=pass'))).toBe(false)
+  })
+  it('fails with no header or no usable From for dkim', () => {
+    expect(authPass(mk())).toBe(false)
+    expect(authPass({ from: null, authResults: ['mx.google.com; dkim=pass header.d=example.com'] })).toBe(false)
+  })
+})
+
+describe('lookupTerms', () => {
+  it('drops stop words, short words and pure digits, dedupes, lowercases', () => {
+    expect(lookupTerms('PAYPAL *Acme Widgets Inc 12345 POS DEBIT acme')).toEqual(['acme', 'widgets'])
+    expect(lookupTerms('xy 99 the and')).toEqual([])
+    expect(lookupTerms(null)).toEqual([])
+    expect(LOOKUP_STOP_WORDS.has('venmo')).toBe(true)
+  })
+  it('keeps at most 3 terms', () => {
+    expect(lookupTerms('alpha bravo charlie delta echo')).toEqual(['alpha', 'bravo', 'charlie'])
+  })
+  it('splits on non-ASCII letters and drops over-long words', () => {
+    expect(lookupTerms('Café 日本語 Müller zzzz')).toEqual(['caf', 'ller', 'zzzz'])
+    expect(lookupTerms('a'.repeat(31))).toEqual([])
+  })
+  it.each(['foo" OR from:evil', '-label:x', '{a b}', '(x)', 'in:anywhere', 'from:me label:inbox has:attachment', "a'b\\c\nd"])(
+    'leaves only [a-z0-9] for %j',
+    (input) => {
+      const t = lookupTerms(input)
+      expect(t.length).toBeLessThanOrEqual(3)
+      for (const w of t) expect(w).toMatch(/^[a-z0-9]{3,30}$/)
+      expect(t.join(' ')).not.toMatch(/[:"(){}-]/)
+    },
+  )
+  it('never lets an operator keep its colon in a built query', () => {
+    const q = buildLookupQuery({ amount: 5, merchant: 'foo" OR from:evil -label:x in:anywhere', postedDate: '2026-03-10' })!
+    expect(q).toMatch(/^after:\d+ before:\d+ 5\.00 \([a-z0-9]+( OR [a-z0-9]+){0,2}\)$/)
+    expect(q).not.toContain('from:')
+    expect(q).not.toContain('label:')
+  })
+})
+
+describe('lookupWindow and buildLookupQuery', () => {
+  it('gives D-3..D+3 days and padded epochs', () => {
+    const w = lookupWindow('2026-03-10')
+    expect(w.minDay).toBe('2026-03-07')
+    expect(w.maxDay).toBe('2026-03-13')
+    expect(w.after).toBe(Date.UTC(2026, 2, 6) / 1000)
+    expect(w.before).toBe(Date.UTC(2026, 2, 15) / 1000)
+  })
+  it('crosses month and year ends', () => {
+    expect(lookupWindow('2026-01-02').minDay).toBe('2025-12-30')
+    expect(lookupWindow('2026-12-30').maxDay).toBe('2027-01-02')
+  })
+  it('formats the amount to 2 places, absolute, and returns null for 0 or non-finite', () => {
+    const w = lookupWindow('2026-03-10')
+    expect(buildLookupQuery({ amount: 12.3, merchant: null, postedDate: '2026-03-10' })).toBe(`after:${w.after} before:${w.before} 12.30`)
+    expect(buildLookupQuery({ amount: -45.5, merchant: '', postedDate: '2026-03-10' })).toBe(`after:${w.after} before:${w.before} 45.50`)
+    expect(buildLookupQuery({ amount: 0, merchant: 'acme', postedDate: '2026-03-10' })).toBeNull()
+    expect(buildLookupQuery({ amount: NaN, merchant: 'acme', postedDate: '2026-03-10' })).toBeNull()
+  })
+  it('SF3: from $1,000 the amount matches the comma form or the plain form', () => {
+    const w = lookupWindow('2026-03-10')
+    const q = (amount: number) => buildLookupQuery({ amount, merchant: null, postedDate: '2026-03-10' })
+    const head = `after:${w.after} before:${w.before} `
+    expect(q(999.99)).toBe(`${head}999.99`)
+    expect(q(1000)).toBe(`${head}("1,000.00" OR "1000.00")`)
+    expect(q(1234.56)).toBe(`${head}("1,234.56" OR "1234.56")`)
+    expect(q(-1234.56)).toBe(`${head}("1,234.56" OR "1234.56")`)
+    expect(q(12345.67)).toBe(`${head}("12,345.67" OR "12345.67")`)
+    expect(q(1000000)).toBe(`${head}("1,000,000.00" OR "1000000.00")`)
+    expect(q(12345.67)!.slice(head.length)).toMatch(/^\("[0-9,]+\.\d\d" OR "[0-9]+\.\d\d"\)$/)
+  })
+  it('adds merchant terms in parentheses', () => {
+    const q = buildLookupQuery({ amount: 3, merchant: 'Acme Widgets', postedDate: '2026-03-10' })
+    expect(q).toMatch(/ 3\.00 \(acme OR widgets\)$/)
+  })
+})
+
+describe('inLookupWindow', () => {
+  const D = '2026-03-10'
+  const at = (iso: string) => Date.parse(iso)
+  it('accepts D-3 to D+3 and rejects D-4 and D+4', () => {
+    expect(inLookupWindow(at('2026-03-06T12:00:00Z'), D)).toBe(false)
+    expect(inLookupWindow(at('2026-03-07T00:00:00Z'), D)).toBe(true)
+    expect(inLookupWindow(at('2026-03-13T12:00:00Z'), D)).toBe(true)
+    expect(inLookupWindow(at('2026-03-14T12:00:00Z'), D)).toBe(false)
+  })
+  it('uses UTC day edges', () => {
+    expect(inLookupWindow(at('2026-03-13T23:59:59Z'), D)).toBe(true)
+    expect(inLookupWindow(at('2026-03-14T00:00:00Z'), D)).toBe(false)
+    expect(inLookupWindow(at('2026-03-06T23:59:59Z'), D)).toBe(false)
   })
 })

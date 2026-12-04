@@ -67,7 +67,9 @@ export const HAS_UPLOADS_SQL = `SELECT EXISTS (SELECT 1 FROM receipts WHERE uplo
 export const LIST_MATCHES_SQL = `SELECT m.id, m.receipt_id, m.txn_id, m.group_key, m.rule, m.share_cents, m.score, m.status, m.proposed_category_id,
   t.posted_date, t.amount_cents, t.merchant_name, t.category_id, t.category_source, t.needs_review, t.updated_at, a.label AS account_label,
   ${personEditSql('t')} AS person_edit,
-  EXISTS (SELECT 1 FROM receipt_matches o WHERE o.txn_id = m.txn_id AND o.status = 'applied' AND o.id <> m.id) AS linked_other
+  EXISTS (SELECT 1 FROM receipt_matches o WHERE o.txn_id = m.txn_id AND o.status = 'applied' AND o.id <> m.id) AS linked_other,
+  (m.status = 'applied' AND m.decided_by = 'script:receipts'
+    AND EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.match_id = m.id AND u.undone_at IS NULL)) AS auto
 FROM receipt_matches m JOIN transactions t ON t.id = m.txn_id JOIN accounts a ON a.id = t.account_id
 WHERE m.receipt_id IN (SELECT value FROM json_each(?1)) AND m.status IN ('suggested', 'applied')
 ORDER BY m.receipt_id, m.score DESC, m.id`
@@ -150,7 +152,7 @@ async function hydrateReceipts(db: D1Database, rows: Row[]): Promise<unknown[]> 
     const out = {
       matchId: Number(m.id), txnId: String(m.txn_id), groupKey: String(m.group_key), rule: String(m.rule), shareCents: Number(m.share_cents),
       score: Number(m.score), status: String(m.status), proposedCategoryId: s(m.proposed_category_id),
-      linkedOther: Number(m.linked_other) === 1, categoryProtectedBy: protectedBy,
+      linkedOther: Number(m.linked_other) === 1, categoryProtectedBy: protectedBy, auto: Number(m.auto) === 1,
       txn: {
         postedDate: String(m.posted_date), amountCents: Number(m.amount_cents), merchantName: String(m.merchant_name), accountLabel: String(m.account_label),
         categoryId: s(m.category_id), categorySource: String(m.category_source), needsReview: Number(m.needs_review) === 1, updatedAt: String(m.updated_at),
@@ -202,7 +204,7 @@ export async function setDismissed(db: D1Database, id: string, email: string, di
 // ---------- apply --------------------------------------------------------------------------------
 
 export interface ApplyItem { matchId: number; expectedUpdatedAt: string; categoryId?: string | null }
-export type SkipReason = 'not_found' | 'not_suggested' | 'stale' | 'txn_linked' | 'incomplete_group' | 'group_blocked' | 'conflict'
+export type SkipReason = 'not_found' | 'not_suggested' | 'stale' | 'txn_linked' | 'incomplete_group' | 'group_blocked' | 'conflict' | 'not_auto' | 'already_undone'
 export interface ApplyResult {
   applied: Array<{ matchId: number; txnId: string; categorySet: boolean; categoryKept: 'manual' | 'person_edit' | null; updatedAt: string }>
   rejected: number[]
@@ -370,4 +372,115 @@ export async function applyReceipts(
   const rejected = rejects.filter((id) => state.get(id) === 'rejected')
   for (const id of rejects) if (state.get(id) !== 'rejected') skip(id, 'conflict')
   return { applied, rejected, skipped }
+}
+
+// ---------- undo an automatic settle (plan: receipts-email-first, commit 4; review B1, S3) ----------------------------------------
+
+const AUTO_ACTOR = 'script:receipts'
+
+/** One owner-scoped read of the matches an undo names: the match, its stash (if any) and the bank row's current stamp. */
+export const UNDO_READ_SQL = `SELECT m.id AS match_id, m.status AS match_status, m.decided_by, m.txn_id, u.match_id AS stash_id, u.undone_at, t.updated_at
+FROM receipt_matches m JOIN receipts r ON r.id = m.receipt_id
+  LEFT JOIN email_connections c ON c.id = r.connection_id
+  JOIN transactions t ON t.id = m.txn_id
+  LEFT JOIN receipt_review_applies u ON u.match_id = m.id
+WHERE m.id IN (SELECT value FROM json_each(?1)) AND (c.owner_email = ?2 OR r.uploader_email = ?2)`
+
+const UNDO_CH = `WITH ch AS (SELECT json_extract(value, '$.mid') AS mid, json_extract(value, '$.stamp') AS stamp FROM json_each(?1))`
+const UNDO_IDS = `(SELECT json_extract(value, '$.mid') FROM json_each(?1))`
+/** The stashes still open for undo: an automatic apply (decided by the Worker) that has not been undone. */
+const UNDO_ROWS = `SELECT ch.mid, ch.stamp, u.txn_id, u.prev_category_id, u.prev_category_source, u.prev_rule_id, u.prev_confidence, u.prev_review_reason,
+    u.new_category_id, u.applied_stamp
+  FROM ch JOIN receipt_review_applies u ON u.match_id = ch.mid JOIN receipt_matches m ON m.id = u.match_id
+  WHERE u.undone_at IS NULL AND m.status = 'applied' AND m.decided_by = '${AUTO_ACTOR}'`
+/**
+ * B1: the row is put back only while it is still the settle's own work: written by the Worker, still auto, still the settled
+ * category, still reviewed, and no person has edited it since. updated_at is NOT tested (a bank sync bumps it).
+ */
+const UNDO_RESTORABLE = (r: string, t: string): string => `${t}.updated_by = '${AUTO_ACTOR}' AND ${t}.category_source = 'auto' AND ${t}.category_id IS ${r}.new_category_id
+  AND ${t}.needs_review = 0
+  AND NOT EXISTS (SELECT 1 FROM category_edits e WHERE e.txn_id = ${t}.id AND e.edited_at > ${r}.applied_stamp AND e.edited_at <> ${r}.stamp AND instr(e.edited_by, '@') > 0)`
+const PREV_CAT = `CASE WHEN EXISTS (SELECT 1 FROM categories c WHERE c.id = r.prev_category_id) THEN r.prev_category_id END`
+
+/** ?1 JSON [{mid, stamp}], ?2 the person. The audit row is written only for a row that is restored (and before the restore). */
+export const UNDO_AUDIT_SQL = `${UNDO_CH}
+INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by)
+SELECT t.id, t.category_id, ${PREV_CAT}, t.kind, t.kind, NULL, r.stamp, ?2
+FROM (${UNDO_ROWS}) r JOIN transactions t ON t.id = r.txn_id
+WHERE ${UNDO_RESTORABLE('r', 't')}`
+
+export const UNDO_TXN_SQL = `${UNDO_CH}
+UPDATE transactions SET category_id = ${PREV_CAT},
+  category_source = CASE WHEN ${PREV_CAT} IS NULL THEN 'none' ELSE r.prev_category_source END,
+  rule_id = CASE WHEN EXISTS (SELECT 1 FROM merchant_rules mr WHERE mr.id = r.prev_rule_id) THEN r.prev_rule_id END,
+  confidence = COALESCE(r.prev_confidence, 0), needs_review = 1, review_reason = r.prev_review_reason, updated_at = r.stamp, updated_by = ?2
+FROM (${UNDO_ROWS}) r
+WHERE transactions.id = r.txn_id AND ${UNDO_RESTORABLE('r', 'transactions')}`
+
+/** ?3 the undo time. Marks the stash undone: an undone row is never settled again. */
+export const UNDO_STASH_SQL = `UPDATE receipt_review_applies SET undone_at = ?3, undone_by = ?2
+WHERE match_id IN ${UNDO_IDS} AND undone_at IS NULL
+  AND EXISTS (SELECT 1 FROM receipt_matches m WHERE m.id = receipt_review_applies.match_id AND m.status = 'applied' AND m.decided_by = '${AUTO_ACTOR}')`
+
+export const UNDO_MATCH_SQL = `UPDATE receipt_matches SET status = 'rejected', decided_at = ?3, decided_by = ?2
+WHERE id IN ${UNDO_IDS} AND status = 'applied' AND decided_by = '${AUTO_ACTOR}'
+  AND EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.match_id = receipt_matches.id AND u.undone_at = ?3 AND u.undone_by = ?2)`
+
+/** S3: the receipt goes back to unmatched (the AFTER DELETE trigger does not fire on an UPDATE). */
+export const UNDO_RECEIPT_SQL = `UPDATE receipts SET status = 'unmatched', updated_at = ?3, updated_by = ?2
+WHERE id IN (SELECT receipt_id FROM receipt_matches WHERE id IN ${UNDO_IDS} AND status = 'rejected' AND decided_at = ?3 AND decided_by = ?2)
+  AND status = 'applied' AND NOT EXISTS (SELECT 1 FROM receipt_matches m WHERE m.receipt_id = receipts.id AND m.status = 'applied')`
+
+/** An undone row is never re-searched: its lookup rows are closed. */
+export const UNDO_LOOKUP_SQL = `UPDATE txn_email_lookups SET state = 'closed', updated_at = ?3
+WHERE state <> 'closed' AND txn_id IN (SELECT txn_id FROM receipt_review_applies WHERE match_id IN ${UNDO_IDS} AND undone_at = ?3 AND undone_by = ?2)`
+
+export const UNDO_READBACK_SQL = `${UNDO_CH}
+SELECT ch.mid AS match_id, u.txn_id, u.undone_at IS NOT NULL AS undone,
+  EXISTS (SELECT 1 FROM category_edits e WHERE e.txn_id = u.txn_id AND e.edited_at = ch.stamp AND e.edited_by = ?2) AS restored
+FROM ch JOIN receipt_review_applies u ON u.match_id = ch.mid`
+
+export interface UndoResult {
+  undone: Array<{ matchId: number; txnId: string; restored: boolean }>
+  skipped: Array<{ matchId: number; reason: SkipReason }>
+}
+
+/**
+ * Undo automatic settles (decided by the Worker, with a stash). Only the caller's own receipts. The bank row is restored while it
+ * is still the settle's own work (UNDO_RESTORABLE); otherwise only the link is removed. Either way the match becomes rejected, the
+ * receipt unmatched, the stash undone and the lookup rows closed, so the row is never settled or searched again.
+ */
+export async function undoAutoApplies(db: D1Database, email: string, undo: number[], now: number = Date.now()): Promise<UndoResult> {
+  const out: UndoResult = { undone: [], skipped: [] }
+  if (undo.length === 0) return out
+  const read = (await db.prepare(UNDO_READ_SQL).bind(JSON.stringify(undo), email).all<Row>()).results
+  const by = new Map(read.map((r) => [Number(r.match_id), r]))
+  const plan: Array<{ mid: number; stamp: string }> = []
+  for (const id of undo) {
+    const r = by.get(id)
+    if (!r) out.skipped.push({ matchId: id, reason: 'not_found' })
+    else if (r.stash_id === null) out.skipped.push({ matchId: id, reason: 'not_auto' })
+    else if (r.undone_at !== null) out.skipped.push({ matchId: id, reason: 'already_undone' })
+    else if (r.match_status !== 'applied' || r.decided_by !== AUTO_ACTOR) out.skipped.push({ matchId: id, reason: 'not_auto' })
+    else plan.push({ mid: id, stamp: nextStamp(String(r.updated_at), now) })
+  }
+  if (plan.length === 0) return out
+  const ch = JSON.stringify(plan)
+  const iso = new Date(now).toISOString()
+  const results = await db.batch([
+    db.prepare(UNDO_AUDIT_SQL).bind(ch, email),
+    db.prepare(UNDO_TXN_SQL).bind(ch, email),
+    db.prepare(UNDO_STASH_SQL).bind(ch, email, iso),
+    db.prepare(UNDO_MATCH_SQL).bind(ch, email, iso),
+    db.prepare(UNDO_RECEIPT_SQL).bind(ch, email, iso),
+    db.prepare(UNDO_LOOKUP_SQL).bind(ch, email, iso),
+    db.prepare(UNDO_READBACK_SQL).bind(ch, email),
+  ])
+  const back = new Map((results[results.length - 1].results as Row[]).map((r) => [Number(r.match_id), r]))
+  for (const p of plan) {
+    const r = back.get(p.mid)
+    if (r && Number(r.undone) === 1) out.undone.push({ matchId: p.mid, txnId: String(r.txn_id), restored: Number(r.restored) === 1 })
+    else out.skipped.push({ matchId: p.mid, reason: 'conflict' })
+  }
+  return out
 }

@@ -289,7 +289,24 @@ describe('POST sync', () => {
     const e = env(db, { RECEIPTS: rb })
     expect((await call(e, A, 'sync', 'POST', {})).res.status).toBe(429)
     expect((await call(e, B, 'sync', 'POST', {})).res.status).toBe(202)
-    db.exec(`UPDATE receipt_sync_runs SET started_at = '${new Date(Date.now() - SYNC_MIN_GAP_MS - 1000).toISOString()}' WHERE connection_id = '${CONN_A}'`)
+    db.exec(`UPDATE receipt_sync_runs SET started_at = '${new Date(Date.now() - SYNC_MIN_GAP_MS - 1000).toISOString()}', finished_at = '${NOW}' WHERE connection_id = '${CONN_A}'`)
+    expect((await call(e, A, 'sync', 'POST', {})).res.status).toBe(202)
+  })
+
+  it('refuses while a run is still open (started, not finished) and under 15 minutes old, even past the 5-minute gap', async () => {
+    conn(CONN_A, A, SUB_A)
+    run(CONN_A, { started_at: new Date(Date.now() - 6 * 60_000).toISOString() })
+    const rb = okBinding()
+    const e = env(db, { RECEIPTS: rb })
+    const { res } = await call(e, A, 'sync', 'POST', {})
+    expect(res.status).toBe(429)
+    const body = await j<{ error: string; retryAfterSec: number }>(res)
+    expect(body.error).toBe('rate_limited')
+    expect(body.retryAfterSec).toBeGreaterThan(0)
+    expect(rb.fetch).not.toHaveBeenCalled()
+    expect(count('receipt_sync_runs')).toBe(1)
+    // Past 15 minutes the open run counts as dead: a new one may start.
+    db.exec(`UPDATE receipt_sync_runs SET started_at = '${new Date(Date.now() - 16 * 60_000).toISOString()}' WHERE connection_id = '${CONN_A}'`)
     expect((await call(e, A, 'sync', 'POST', {})).res.status).toBe(202)
   })
 
@@ -344,7 +361,7 @@ describe('POST consent', () => {
     conn(CONN_A, A, SUB_A)
     conn(CONN_B, B, SUB_B)
     expect((await post(A)).res.status).toBe(200)
-    expect(version(CONN_A)).toBe(2)
+    expect(version(CONN_A)).toBe(3)
     expect(version(CONN_B)).toBe(1)
   })
 
@@ -355,22 +372,25 @@ describe('POST consent', () => {
     expect(version(CONN_A)).toBe(1)
   })
 
-  it('moves v1 to 2 for an active or paused connection', async () => {
+  it('moves v1 or v2 to 3 for an active or paused connection', async () => {
     conn(CONN_A, A, SUB_A, { status: 'paused' })
     const { res } = await post(A)
     expect(res.status).toBe(200)
-    expect(await j(res)).toEqual({ ok: true, consentVersion: 2 })
-    expect(version(CONN_A)).toBe(2)
-  })
-
-  it('keeps 2 at 2, keeps a higher version, and leaves consented_at alone', async () => {
-    conn(CONN_A, A, SUB_A, { consent_version: 2 })
-    expect((await post(A)).res.status).toBe(200)
-    expect(version(CONN_A)).toBe(2)
-    expect(db.get<{ consented_at: string }>(`SELECT consented_at FROM email_connections WHERE id = '${CONN_A}'`)?.consented_at).toBe(NOW)
-    db.sqlite.prepare('UPDATE email_connections SET consent_version = 3 WHERE id = ?').run(CONN_A)
+    expect(await j(res)).toEqual({ ok: true, consentVersion: 3 })
+    expect(version(CONN_A)).toBe(3)
+    db.sqlite.prepare('UPDATE email_connections SET consent_version = 2 WHERE id = ?').run(CONN_A)
     expect((await post(A)).res.status).toBe(200)
     expect(version(CONN_A)).toBe(3)
+  })
+
+  it('keeps 3 at 3, keeps a higher version, and leaves consented_at alone', async () => {
+    conn(CONN_A, A, SUB_A, { consent_version: 3 })
+    expect((await post(A)).res.status).toBe(200)
+    expect(version(CONN_A)).toBe(3)
+    expect(db.get<{ consented_at: string }>(`SELECT consented_at FROM email_connections WHERE id = '${CONN_A}'`)?.consented_at).toBe(NOW)
+    db.sqlite.prepare('UPDATE email_connections SET consent_version = 4 WHERE id = ?').run(CONN_A)
+    expect((await post(A)).res.status).toBe(200)
+    expect(version(CONN_A)).toBe(4)
   })
 })
 
@@ -382,6 +402,8 @@ describe('POST disconnect', () => {
     receipt('r0000000000000b01', CONN_B, '18c3f2a9b7d4e611')
     run(CONN_A)
     run(CONN_B)
+    db.sqlite.prepare('INSERT INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?, ?, ?)').run(CONN_A, '18c3f2a9b7d4e620', NOW)
+    db.sqlite.prepare('INSERT INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?, ?, ?)').run(CONN_B, '18c3f2a9b7d4e621', NOW)
     db.sqlite.prepare("INSERT INTO receipt_matches (receipt_id, txn_id, group_key, rule, share_cents, score, status, txn_updated_at, created_at) SELECT 'r0000000000000a01', id, 'g', 'exact', 100, 90, 'suggested', ?, ? FROM transactions LIMIT 1").run(NOW, NOW)
   }
 
@@ -405,6 +427,7 @@ describe('POST disconnect', () => {
     expect(JSON.parse(init.body as string)).toEqual({ connectionId: CONN_A })
     expect(db.get(`SELECT status, token_ct, token_iv, key_id FROM email_connections WHERE id = '${CONN_A}'`)).toEqual({ status: 'revoked', token_ct: null, token_iv: null, key_id: null })
     expect(count('receipts', `connection_id = '${CONN_A}'`)).toBe(1)
+    expect(count('receipt_lookup_seen', `connection_id = '${CONN_A}'`)).toBe(1)
   })
 
   it('pauses the connection before the revoke call, then clears google_email and watermark_at', async () => {
@@ -428,6 +451,8 @@ describe('POST disconnect', () => {
     expect(count('receipt_items', "receipt_id = 'r0000000000000a01'")).toBe(0)
     expect(count('receipt_matches', "receipt_id = 'r0000000000000a01'")).toBe(0)
     expect(count('receipt_sync_runs', `connection_id = '${CONN_A}'`)).toBe(0)
+    expect(count('receipt_lookup_seen', `connection_id = '${CONN_A}'`)).toBe(0)
+    expect(count('receipt_lookup_seen', `connection_id = '${CONN_B}'`)).toBe(1)
     expect(count('receipts', `connection_id = '${CONN_B}'`)).toBe(1)
     expect(count('receipt_items', "receipt_id = 'r0000000000000b01'")).toBe(1)
     expect(count('receipt_sync_runs', `connection_id = '${CONN_B}'`)).toBe(1)

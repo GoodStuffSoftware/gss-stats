@@ -43,7 +43,7 @@ describe('receiptsClient requests', () => {
   it('connect posts the consent version', async () => {
     reply({ url: 'https://accounts.example.com/o' })
     expect((await startReceiptsConnect()).url).toBe('https://accounts.example.com/o')
-    expect(lastCall()).toMatchObject({ url: '/api/budget/email/connect', method: 'POST', body: { consent: 2 } })
+    expect(lastCall()).toMatchObject({ url: '/api/budget/email/connect', method: 'POST', body: { consent: 3 } })
   })
   it('sync posts with no body', async () => {
     reply({ ok: true }, 202)

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, insertTxn, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
+import { FALLBACK_USAGE } from '../src/extract'
 import { handleFetch, handleScheduled, ROUTES } from '../src/index'
 import { log } from '../src/log'
 import { rematch, runConnection, runUploads, sweepImages, type Env } from '../src/run'
@@ -1225,6 +1226,7 @@ describe('the history pass', () => {
     const o2 = origKv()
     db.exec(`UPDATE email_connections SET consent_version = 1 WHERE id = '${CONN}'`)
     db.exec('DELETE FROM receipts')
+    db.exec('DELETE FROM receipt_lookup_seen') // a claim outlives its receipt row by design
     await run(hEnv(o2), makeNet({ times: [ago(30)] }), CONN, { maxLists: 100 })
     expect(count('receipts')).toBe(1)
     expect(o2.puts.filter((p) => p.key.startsWith('mail/'))).toEqual([])
@@ -1453,5 +1455,445 @@ describe('re-match without a Gmail read', () => {
     expect(matches()).toEqual([{ receipt_id: a, status: 'suggested' }])
     expect(rcpt(a).status).toBe('suggested')
     expect(rcpt(b).status).toBe('unmatched')
+  })
+})
+
+
+describe('the related-email lookup pass', () => {
+  const PASS = 'mx.google.com; dmarc=pass header.from=shop.example.com'
+  const LOOKUP_ENV: Partial<Env> = { RECEIPTS_LOOKUP: '1', LOOKUP_DAILY_USD: '1.00', LOOKUP_DAILY_CAP: '120', LOOKUP_FRESH_RESERVE: '30', LOOKUP_ROWS_PER_RUN: '15', LOOKUP_MSGS_PER_RUN: '30', LOOKUP_USD_PER_MTOK_IN: '0.10', LOOKUP_USD_PER_MTOK_OUT: '0.50' }
+  const MAIL_AT = Date.parse('2026-12-03T12:00:00.000Z')
+  const spend = () => db.get<{ model_calls: number; in_tokens: number; out_tokens: number; usd_micros: number }>('SELECT sum(model_calls) AS model_calls, sum(in_tokens) AS in_tokens, sum(out_tokens) AS out_tokens, sum(usd_micros) AS usd_micros FROM receipt_lookup_spend')
+
+  /** The shared fake plus a mailbox that holds one purchase email: only the lookup's own search (it carries the amount) finds it; the live scan finds nothing. */
+  function lookupNet(order: string[] = [], model?: () => Response | Promise<Response>): Net {
+    const base = makeNet({ messages: 0 })
+    const inner = base.fetch
+    base.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url)
+      if (model && u.startsWith('https://api.anthropic.com/')) { base.anthropic++; return model() } // a scripted model answer
+      if (u.includes('format=metadata')) {
+        order.push('meta')
+        return new Response(JSON.stringify({ id: hexId(0), internalDate: String(MAIL_AT), payload: { headers: [{ name: 'From', value: 'Fake Mart <orders@shop.example.com>' }, { name: 'Authentication-Results', value: PASS }] } }))
+      }
+      const q = new URL(u).searchParams.get('q') ?? ''
+      if (u.includes('/messages?') && q.includes('12.34')) {
+        base.urls.push(u)
+        order.push('lookup_list')
+        return new Response(JSON.stringify({ messages: [{ id: hexId(0) }] }))
+      }
+      if (u.includes('/messages?')) order.push('live_list')
+      return inner(url, init)
+    }) as unknown as typeof fetch
+    return base
+  }
+  const lookupLists = (net: Net): number => net.urls.filter((u) => u.includes('/messages?') && (new URL(u).searchParams.get('q') ?? '').includes('12.34')).length
+  const seedTxn = (): string => insertTxn(db, { amount_cents: -1234, posted_date: '2026-12-04', merchant_name: 'Fake Mart', needs_review: 1, review_reason: 'low_confidence', category_id: 'other', category_source: 'auto' })
+  const consent = (v: number) => db.exec(`UPDATE email_connections SET consent_version = ${v}`)
+  const lookupLog = (spy: { mock: { calls: unknown[][] } }): string[] => spy.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"lookup_pass"'))
+
+  beforeEach(() => { seedTxn() })
+
+  it('does not run on a manual run, at consent 2, with the flag off, or with an unset price (the price logs its code)', async () => {
+    consent(3)
+    const manual = lookupNet()
+    await runConnection(makeEnv(LOOKUP_ENV), CONN, null, 'manual', { fetch: manual.fetch, now: () => NOW })
+    expect(lookupLists(manual)).toBe(0)
+
+    consent(2)
+    const low = lookupNet()
+    await run(makeEnv(LOOKUP_ENV), low)
+    expect(lookupLists(low)).toBe(0)
+
+    consent(3)
+    const off = lookupNet()
+    await run(makeEnv({ ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' }), off)
+    expect(lookupLists(off)).toBe(0)
+
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const unset = lookupNet()
+    await run(makeEnv({ ...LOOKUP_ENV, LOOKUP_USD_PER_MTOK_IN: undefined }), unset)
+    const lines = lookupLog(spy)
+    spy.mockRestore()
+    expect(lookupLists(unset)).toBe(0)
+    expect(unset.urls.some((u) => u.includes('format=metadata'))).toBe(false)
+    expect(lines).toHaveLength(1)
+    expect(JSON.parse(lines[0])).toEqual({ event: 'lookup_pass', code: 'lookup_price_unset' })
+    expect(count('txn_email_lookups')).toBe(0)
+  })
+
+  it('runs after the live scan and before the re-match; tokens reach the spend table; the message gets a receipts row, so a second run never re-sends it', async () => {
+    consent(3)
+    const order: string[] = []
+    const net = lookupNet(order)
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const out = await run(makeEnv(LOOKUP_ENV), net)
+    const lines = lookupLog(spy)
+    spy.mockRestore()
+    expect(out.errorCode).toBeNull()
+    expect(order.indexOf('live_list')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('live_list')).toBeLessThan(order.indexOf('lookup_list'))
+    expect(net.anthropic).toBe(1)
+    expect(count('receipts')).toBe(1)
+    expect(spend()).toMatchObject({ model_calls: 1, in_tokens: 400, out_tokens: 90, usd_micros: 85 }) // 400 x 0.10 + 90 x 0.50
+    expect(lastRun()).toMatchObject({ extracted: 1, fetched: 1 })
+    expect(db.get<{ n: number }>("SELECT count(*) n FROM receipt_matches WHERE status = 'suggested'")?.n).toBe(1) // re-match ran after the lookup stored the receipt
+    expect(lines).toHaveLength(1)
+    expect(JSON.parse(lines[0])).toMatchObject({ event: 'lookup_pass', ingested: 1, model_calls: 1 })
+    expect(JSON.parse(lines[0]).rows).toBeGreaterThanOrEqual(1)
+    expect(lines[0]).not.toMatch(/Fake|example|1234|12\.34/)
+
+    // The row is claimed with its try; force it due again and run once more: the dedupe on receipts keeps the model out of it.
+    db.exec("UPDATE txn_email_lookups SET state = 'pending', next_at = '2000-01-01T00:00:00.000Z'")
+    const again = lookupNet()
+    await run(makeEnv(LOOKUP_ENV), again)
+    expect(again.anthropic).toBe(0)
+    expect(count('receipts')).toBe(1)
+  })
+
+  describe('at most once: the seen claim', () => {
+    const seen = (): Array<{ connection_id: string; gmail_msg_id: string }> => db.all('SELECT connection_id, gmail_msg_id FROM receipt_lookup_seen')
+    const okAnswer = (): Response => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ is_receipt: true, kind: 'purchase', merchant: 'Fake Mart', payment_via: 'card', card_last4: null, order_ref: 'FM-1', receipt_date: '2026-12-03', related_date: null,
+      currency: 'USD', total_cents: 1234, tax_cents: null, shipping_cents: null, charges: [], items: [] }) }], usage: { input_tokens: 400, output_tokens: 90 } }))
+    const dueAgain = (): void => { db.exec("UPDATE txn_email_lookups SET state = 'pending', next_at = '2000-01-01T00:00:00.000Z'") }
+
+    it('writes the claim before the call and keeps it on a normal answer', async () => {
+      consent(3)
+      let during: number | null = null
+      const net = lookupNet([], () => { during = seen().length; return okAnswer() })
+      await run(makeEnv(LOOKUP_ENV), net)
+      expect(during).toBe(1) // already claimed when the model call went out
+      expect(seen()).toEqual([{ connection_id: CONN, gmail_msg_id: hexId(0) }])
+      expect(net.anthropic).toBe(1)
+    })
+
+    it('a non-2xx API answer gives the claim back and bills nothing; the next run may try the message again', async () => {
+      consent(3)
+      const net = lookupNet([], () => new Response('{}', { status: 429 }))
+      await run(makeEnv(LOOKUP_ENV), net)
+      expect(net.anthropic).toBe(1)
+      expect(seen()).toEqual([])
+      expect(count('receipts')).toBe(0)
+      expect(spend()?.model_calls ?? 0).toBe(0)
+      dueAgain()
+      const again = lookupNet([], () => okAnswer())
+      await run(makeEnv(LOOKUP_ENV), again)
+      expect(again.anthropic).toBe(1)
+      expect(seen()).toHaveLength(1)
+    })
+
+    it.each([400, 401, 403, 500, 529])('a %i answer releases the claim too', async (status) => {
+      consent(3)
+      await run(makeEnv(LOOKUP_ENV), lookupNet([], () => new Response('{}', { status })))
+      expect(seen()).toEqual([])
+    })
+
+    it('a body timeout after a 2xx keeps the claim and charges the fallback; no later run or scan re-sends it', async () => {
+      consent(3)
+      const timeout = (): Response => {
+        const r = new Response('{}')
+        Object.defineProperty(r, 'json', { value: async () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }) } })
+        return r
+      }
+      const net = lookupNet([], timeout)
+      await run(makeEnv(LOOKUP_ENV), net)
+      expect(net.anthropic).toBe(1)
+      expect(seen()).toHaveLength(1)
+      expect(count('receipts')).toBe(0) // nothing stored: the loss the at-most-once rule accepts
+      expect(spend()).toMatchObject({ model_calls: 1, in_tokens: FALLBACK_USAGE.inputTokens, out_tokens: FALLBACK_USAGE.outputTokens })
+      dueAgain()
+      const again = lookupNet([], () => okAnswer())
+      await run(makeEnv(LOOKUP_ENV), again)
+      expect(again.anthropic).toBe(0)
+      expect(count('receipts')).toBe(0)
+    })
+
+    it('a model fetch that throws keeps the claim and charges the fallback', async () => {
+      consent(3)
+      const net = lookupNet([], () => { throw new TypeError('network down') })
+      await run(makeEnv(LOOKUP_ENV), net)
+      expect(seen()).toHaveLength(1)
+      expect(spend()).toMatchObject({ model_calls: 1, in_tokens: FALLBACK_USAGE.inputTokens, out_tokens: FALLBACK_USAGE.outputTokens })
+      dueAgain()
+      const again = lookupNet([], () => okAnswer())
+      await run(makeEnv(LOOKUP_ENV), again)
+      expect(again.anthropic).toBe(0)
+    })
+
+    it.each([
+      ['max_tokens', { content: [{ type: 'text', text: '{"is_rec' }], stop_reason: 'max_tokens', usage: { input_tokens: 700, output_tokens: 800 } }],
+      ['unparseable text', { content: [{ type: 'text', text: 'not json at all' }], usage: { input_tokens: 650, output_tokens: 30 } }],
+    ])('%s: the real usage reaches the spend table, the claim stays, and the stored failure is final', async (_n, body) => {
+      consent(3)
+      const net = lookupNet([], () => new Response(JSON.stringify(body)))
+      await run(makeEnv(LOOKUP_ENV), net)
+      const u = (body as { usage: { input_tokens: number; output_tokens: number } }).usage
+      expect(spend()).toMatchObject({ model_calls: 1, in_tokens: u.input_tokens, out_tokens: u.output_tokens })
+      expect(seen()).toHaveLength(1)
+      expect(db.get('SELECT status, attempts, error_code FROM receipts')).toMatchObject({ status: 'error', attempts: 3, error_code: 'extract_invalid' })
+      // the retry list never picks it up, and a second pass makes no model call
+      dueAgain()
+      const again = lookupNet([], () => okAnswer())
+      await run(makeEnv(LOOKUP_ENV), again)
+      expect(again.anthropic).toBe(0)
+    })
+
+    it('a 2xx without a usage block is charged the fallback', async () => {
+      consent(3)
+      const net = lookupNet([], () => new Response(JSON.stringify({ content: [{ type: 'text', text: 'not json' }] })))
+      await run(makeEnv(LOOKUP_ENV), net)
+      expect(spend()).toMatchObject({ model_calls: 1, in_tokens: FALLBACK_USAGE.inputTokens, out_tokens: FALLBACK_USAGE.outputTokens })
+    })
+
+    it('a normal answer charges its real usage (not the fallback)', async () => {
+      consent(3)
+      await run(makeEnv(LOOKUP_ENV), lookupNet([], okAnswer))
+      expect(spend()).toMatchObject({ model_calls: 1, in_tokens: 400, out_tokens: 90 })
+    })
+
+    it('the live scan skips an id the lookup already sent, even with no receipts row for it', async () => {
+      consent(3)
+      db.sqlite.prepare('INSERT INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?, ?, ?)').run(CONN, hexId(0), NOW.toISOString())
+      const net = makeNet({ messages: 1 }) // the live list returns hexId(0)
+      await run(makeEnv({ ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' }), net)
+      expect(net.gets).toBe(0)
+      expect(net.anthropic).toBe(0)
+      expect(count('receipts')).toBe(0)
+    })
+
+    it('the history pass and the retry list skip a seen id', async () => {
+      consent(3)
+      // a pending receipt that is also on the seen list is not retried; one that is not, is
+      const mk = (id: string, gm: string) => db.sqlite.prepare(`INSERT INTO receipts (id, connection_id, gmail_msg_id, email_date, status, attempts, error_code, created_at, updated_at, updated_by)
+        VALUES (?, ?, ?, '2026-12-01', 'pending', 1, 'extract_invalid', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'script:receipts')`).run(id, CONN, gm)
+      mk('r' + 'a'.repeat(16), hexId(0))
+      mk('r' + 'b'.repeat(16), hexId(1))
+      db.sqlite.prepare('INSERT INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?, ?, ?)').run(CONN, hexId(0), NOW.toISOString())
+      const net = makeNet({ messages: 0 })
+      await runConnection(makeEnv({ ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' }), CONN, null, 'cron', { fetch: net.fetch, now: () => NOW })
+      const gets = net.urls.filter((u) => /\/messages\/[0-9a-f]+\?format=full/.test(u))
+      expect(gets.some((u) => u.includes(hexId(0)))).toBe(false)
+      expect(gets.some((u) => u.includes(hexId(1)))).toBe(true)
+    })
+
+    it('a second run while one is open does no lookup list and no model call (overlapping runs)', async () => {
+      consent(3)
+      await S.createRun(db.d1, CONN, 'manual', new Date(NOW.getTime()))
+      const net = lookupNet([], okAnswer)
+      const out = await run(makeEnv(LOOKUP_ENV), net)
+      expect(out.errorCode).toBe('run_busy')
+      expect(lookupLists(net)).toBe(0)
+      expect(net.anthropic).toBe(0)
+      expect(seen()).toEqual([])
+    })
+
+    it('an insert that throws after the model call still records the spend and keeps the claim', async () => {
+      consent(3)
+      const spy = vi.spyOn(S, 'insertReceipt').mockRejectedValue(new Error('d1 down'))
+      try {
+        const net = lookupNet([], okAnswer)
+        await run(makeEnv(LOOKUP_ENV), net)
+        expect(net.anthropic).toBe(1)
+      } finally { spy.mockRestore() }
+      expect(seen()).toHaveLength(1)
+      expect(count('receipts')).toBe(0)
+      expect(spend()).toMatchObject({ model_calls: 1, in_tokens: 400, out_tokens: 90 })
+    })
+
+    it('a claim that finds the id already seen inside handle (changes() = 0) skips the model call, stores nothing, and the pass goes on', async () => {
+      consent(3)
+      const order: string[] = []
+      // The id is not seen when the pass filters the listing, but another run claims it before this one does: insert the seen row when the metadata fetch happens.
+      order.push = (...x: string[]): number => {
+        if (x[0] === 'meta') db.sqlite.prepare('INSERT OR IGNORE INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?, ?, ?)').run(CONN, hexId(0), NOW.toISOString())
+        return order.length
+      }
+      const net = lookupNet(order, okAnswer)
+      const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const out = await run(makeEnv(LOOKUP_ENV), net)
+      const lines = lookupLog(spy)
+      spy.mockRestore()
+      expect(out.errorCode).toBeNull()
+      expect(net.anthropic).toBe(0)
+      expect(count('receipts')).toBe(0)
+      expect(seen()).toHaveLength(1)
+      expect(spend()?.model_calls ?? 0).toBe(0)
+      expect(JSON.parse(lines[0])).toMatchObject({ event: 'lookup_pass', ingested: 0, model_calls: 0 })
+      expect(db.get<{ tries: number; state: string; ingested: number }>('SELECT tries, state, ingested FROM txn_email_lookups')).toMatchObject({ tries: 1, state: 'pending', ingested: 0 })
+    })
+
+    /** The same receipt as okAnswer, dated `date`: the matcher scores date 0-5 days from the bank row +20, 6-10 days +10. */
+    const answerDated = (date: string) => (): Response => new Response(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ is_receipt: true, kind: 'purchase', merchant: 'Fake Mart', payment_via: 'card', card_last4: null, order_ref: 'FM-1', receipt_date: date, related_date: null,
+      currency: 'USD', total_cents: 1234, tax_cents: null, shipping_cents: null, charges: [], items: [] }) }], usage: { input_tokens: 400, output_tokens: 90 } }))
+
+    it('after the re-match, a row with a Strong suggested match (score 90 or more) becomes found', async () => {
+      consent(3)
+      await run(makeEnv(LOOKUP_ENV), lookupNet([], answerDated('2026-12-03'))) // exact amount 50 + date 20 + family 15 + unique 10
+      expect(db.get<{ n: number }>("SELECT count(*) n FROM receipt_matches WHERE status = 'suggested'")?.n).toBe(1)
+      expect(db.get<{ score: number }>("SELECT score FROM receipt_matches WHERE status = 'suggested'")!.score).toBeGreaterThanOrEqual(90)
+      expect(db.get<{ state: string }>('SELECT state FROM txn_email_lookups')?.state).toBe('found')
+    })
+
+    it('after the re-match, a row whose suggested match scores under 90 stays pending', async () => {
+      consent(3)
+      await run(makeEnv(LOOKUP_ENV), lookupNet([], answerDated('2026-11-26'))) // 8 days before the bank row: date +10, so under 90
+      expect(db.get<{ n: number }>("SELECT count(*) n FROM receipt_matches WHERE status = 'suggested'")?.n).toBe(1)
+      expect(db.get<{ score: number }>("SELECT score FROM receipt_matches WHERE status = 'suggested'")!.score).toBeLessThan(90)
+      expect(db.get<{ state: string }>('SELECT state FROM txn_email_lookups')?.state).toBe('pending')
+    })
+
+    /** Wrap a net so `hook` sees every Anthropic call and every full message read. */
+    const spyNet = (net: Net, hooks: { model?: () => void; full?: () => Response | undefined }): Net => {
+      const inner = net.fetch
+      net.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url)
+        if (u.startsWith('https://api.anthropic.com/')) hooks.model?.()
+        if (/\/messages\/[0-9a-f]+\?format=full/.test(u)) { const r = hooks.full?.(); if (r) return r }
+        return inner(url, init)
+      }) as unknown as typeof fetch
+      return net
+    }
+
+    it('the live scan claims the id before its model call', async () => {
+      consent(3)
+      let during: number | null = null
+      const net = spyNet(makeNet({ messages: 1 }), { model: () => { during = seen().length } })
+      await run(makeEnv({ ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' }), net)
+      expect(net.anthropic).toBe(1)
+      expect(during).toBe(1)
+      expect(seen()).toEqual([{ connection_id: CONN, gmail_msg_id: hexId(0) }])
+    })
+
+    it('two overlapping runs that both list one id make one model call', async () => {
+      consent(3)
+      const net = makeNet({ messages: 1 })
+      const a = await S.createRun(db.d1, CONN, 'manual', new Date(NOW.getTime()))
+      const b = await S.createRun(db.d1, CONN, 'manual', new Date(NOW.getTime()))
+      const env = makeEnv({ ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' })
+      await Promise.all([
+        runConnection(env, CONN, a, 'manual', { fetch: net.fetch, now: () => NOW }),
+        runConnection(env, CONN, b, 'manual', { fetch: net.fetch, now: () => NOW }),
+      ])
+      expect(net.anthropic).toBe(1)
+      expect(seen()).toHaveLength(1)
+      expect(count('receipts')).toBe(1)
+    })
+
+    it('a retry whose id was claimed meanwhile makes no model call and the stored row is closed with already_sent', async () => {
+      consent(3)
+      db.sqlite.prepare(`INSERT INTO receipts (id, connection_id, gmail_msg_id, email_date, status, attempts, error_code, created_at, updated_at, updated_by)
+        VALUES (?, ?, ?, '2026-12-01', 'pending', 1, 'extract_invalid', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'script:receipts')`).run('r' + 'c'.repeat(16), CONN, hexId(0))
+      // Another run claims the id after the retry list was read, when the message is fetched.
+      const net = spyNet(makeNet({ messages: 0 }), { full: () => { db.sqlite.prepare('INSERT OR IGNORE INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?, ?, ?)').run(CONN, hexId(0), NOW.toISOString()); return undefined } })
+      await run(makeEnv({ ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' }), net)
+      expect(net.anthropic).toBe(0)
+      expect(db.get('SELECT status, attempts, error_code FROM receipts')).toMatchObject({ status: 'error', attempts: 3, error_code: 'already_sent' })
+    })
+
+    /** Replace the model answer: a thrown fetch or a 2xx body (counted as one call either way). */
+    const modelNet = (net: Net, answer: () => Response | Error): Net => {
+      const inner = net.fetch
+      net.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).startsWith('https://api.anthropic.com/')) {
+          net.anthropic++
+          const a = answer()
+          if (a instanceof Error) throw a
+          return a
+        }
+        return inner(url, init)
+      }) as unknown as typeof fetch
+      return net
+    }
+    const pendingRow = (id: string, gm: string): void => {
+      db.sqlite.prepare(`INSERT INTO receipts (id, connection_id, gmail_msg_id, email_date, status, attempts, error_code, created_at, updated_at, updated_by)
+        VALUES (?, ?, ?, '2026-12-01', 'pending', 1, 'client_error', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', 'script:receipts')`).run(id, CONN, gm)
+    }
+    const LIVE_ENV = { ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' }
+    const bad = (): Response => new Response(JSON.stringify({ content: [{ type: 'text', text: 'not json at all' }], usage: { input_tokens: 650, output_tokens: 30 } }))
+
+    it('a live scan whose answer is unreadable closes the row as an error, and a second run makes no call (SF-F1)', async () => {
+      consent(3)
+      const net = modelNet(makeNet({ messages: 1 }), bad)
+      await run(makeEnv(LIVE_ENV), net)
+      expect(db.get('SELECT status, attempts, error_code FROM receipts')).toMatchObject({ status: 'error', attempts: 3, error_code: 'extract_invalid' })
+      const again = modelNet(makeNet({ messages: 1 }), bad)
+      await run(makeEnv(LIVE_ENV), again)
+      expect(again.anthropic).toBe(0)
+    })
+
+    it('a retry whose answer is unreadable closes the stored row as an error (SF-F1)', async () => {
+      consent(3)
+      pendingRow('r' + 'd'.repeat(16), hexId(0))
+      const net = modelNet(makeNet({ messages: 0 }), bad)
+      await run(makeEnv(LIVE_ENV), net)
+      expect(net.anthropic).toBe(1)
+      expect(db.get('SELECT status, attempts, error_code FROM receipts')).toMatchObject({ status: 'error', attempts: 3, error_code: 'extract_invalid' })
+      const again = modelNet(makeNet({ messages: 0 }), bad)
+      await run(makeEnv(LIVE_ENV), again)
+      expect(again.anthropic).toBe(0)
+    })
+
+    it('a live scan whose model call throws keeps the claim and stores one final error row (SF-F2)', async () => {
+      consent(3)
+      const net = modelNet(makeNet({ messages: 1 }), () => new Error('socket closed'))
+      await run(makeEnv(LIVE_ENV), net)
+      expect(seen()).toHaveLength(1)
+      expect(count('receipts')).toBe(1)
+      expect(db.get('SELECT status, attempts, error_code FROM receipts')).toMatchObject({ status: 'error', attempts: 3, error_code: 'model_no_answer' })
+      const again = modelNet(makeNet({ messages: 1 }), bad)
+      await run(makeEnv(LIVE_ENV), again)
+      expect(again.anthropic).toBe(0)
+      expect(count('receipts')).toBe(1)
+    })
+
+    it('a retry whose model call throws keeps the claim and closes the stored row as an error (SF-F2)', async () => {
+      consent(3)
+      pendingRow('r' + 'e'.repeat(16), hexId(0))
+      const net = modelNet(makeNet({ messages: 0 }), () => new Error('socket closed'))
+      await run(makeEnv(LIVE_ENV), net)
+      expect(seen()).toHaveLength(1)
+      expect(db.get('SELECT status, attempts, error_code FROM receipts')).toMatchObject({ status: 'error', attempts: 3, error_code: 'model_no_answer' })
+      const again = modelNet(makeNet({ messages: 0 }), bad)
+      await run(makeEnv(LIVE_ENV), again)
+      expect(again.anthropic).toBe(0)
+    })
+
+    it('a lookup whose full Gmail read fails stores no receipts row, so no later run can send the id', async () => {
+      consent(3)
+      const net = spyNet(lookupNet([], okAnswer), { full: () => new Response('not json at all') })
+      await run(makeEnv(LOOKUP_ENV), net)
+      expect(net.anthropic).toBe(0)
+      expect(count('receipts')).toBe(0)
+      expect(seen()).toEqual([])
+      dueAgain()
+      const again = lookupNet([], okAnswer)
+      await run(makeEnv({ ...LOOKUP_ENV, RECEIPTS_LOOKUP: '0' }), again)
+      expect(again.anthropic).toBe(0) // the retry list has nothing to send
+    })
+
+    it('an auth failure in the lookup writes no seen row, and the live scan then ingests the same id', async () => {
+      consent(3)
+      const base = makeNet({ messages: 1 })
+      const inner = base.fetch
+      base.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const u = String(url)
+        if (u.includes('format=metadata')) return new Response(JSON.stringify({ id: hexId(0), internalDate: String(MAIL_AT), payload: { headers: [{ name: 'From', value: 'Fake Mart <orders@shop.example.com>' }, { name: 'Authentication-Results', value: 'mx.google.com; dmarc=fail header.from=shop.example.com' }] } }))
+        const q = new URL(u).searchParams.get('q') ?? ''
+        if (u.includes('/messages?') && q.includes('12.34')) { base.urls.push(u); return new Response(JSON.stringify({ messages: [{ id: hexId(0) }] })) }
+        return inner(url, init)
+      }) as unknown as typeof fetch
+      seedTxn()
+      await run(makeEnv(LOOKUP_ENV), base)
+      // The lookup's auth gate refused (dmarc fail): it claimed nothing; the live scan (which lists hexId(0)) did the one ingest.
+      expect(base.anthropic).toBe(1)
+      expect(count('receipts')).toBe(1)
+      expect(seen()).toEqual([{ connection_id: CONN, gmail_msg_id: hexId(0) }]) // the live scan's own claim, nothing from the lookup
+    })
+
+    it('two concurrent claims for one id: exactly one wins', async () => {
+      const ins = (): Promise<unknown> => db.d1.prepare('INSERT OR IGNORE INTO receipt_lookup_seen (connection_id, gmail_msg_id, seen_at) VALUES (?1, ?2, ?3)').bind(CONN, hexId(5), NOW.toISOString()).run()
+      const [a, b] = (await Promise.all([ins(), ins()])) as Array<{ meta: { changes: number } }>
+      expect(a.meta.changes + b.meta.changes).toBe(1)
+    })
   })
 })

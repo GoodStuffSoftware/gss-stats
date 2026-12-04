@@ -6,7 +6,7 @@
 import { checkSessionExpired, isAuthError, isNetworkError } from '../../session'
 
 /** The consent text version the connect call sends (the server refuses any other). */
-export const CONSENT_VERSION = 2
+export const CONSENT_VERSION = 3
 
 export interface ReceiptsConnection {
   status: string
@@ -60,6 +60,8 @@ export interface ReceiptMatch {
   proposedCategoryId: string | null
   linkedOther: boolean
   categoryProtectedBy: string | null
+  /** Applied by the receipts Worker on its own (not by a person), and not yet undone: it can be undone. */
+  auto?: boolean
   txn: ReceiptMatchTxn
 }
 export interface ReceiptItem {
@@ -109,11 +111,13 @@ export interface ApplyItem {
 }
 /** Why a linked row kept its category: set by hand ('manual') or by a person's edit ('person_edit'); null when nothing was kept. */
 export type CategoryKept = 'manual' | 'person_edit' | null
-export type SkipReason = 'not_found' | 'not_suggested' | 'stale' | 'txn_linked' | 'incomplete_group' | 'group_blocked' | 'conflict'
+export type SkipReason = 'not_found' | 'not_suggested' | 'stale' | 'txn_linked' | 'incomplete_group' | 'group_blocked' | 'conflict' | 'not_auto' | 'already_undone'
 export interface ApplyResponse {
   applied: { matchId: number; txnId: string; categorySet: boolean; categoryKept: CategoryKept; updatedAt: string }[]
   rejected: number[]
   skipped: { matchId: number; reason: SkipReason | string; currentUpdatedAt?: string }[]
+  /** One per undone automatic settle; `restored` is false when only the link was removed (a person had changed the row). */
+  undone?: { matchId: number; txnId: string; restored: boolean }[]
 }
 export interface ReceiptLinkItem {
   description: string
@@ -320,9 +324,9 @@ export function dismissReceipt(id: string, dismissed = true): Promise<{ id: stri
   return call(`/receipts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ dismissed }) })
 }
 
-/** Apply up to 50 chosen matches and/or reject others, in one batch. */
-export function applyReceipts(items: ApplyItem[], reject: number[] = []): Promise<ApplyResponse> {
-  return call<ApplyResponse>('/apply', post({ items, ...(reject.length ? { reject } : {}) }))
+/** Apply up to 50 chosen matches, reject others and/or undo automatic settles (up to 50 each), in one request. */
+export function applyReceipts(items: ApplyItem[], reject: number[] = [], undo: number[] = []): Promise<ApplyResponse> {
+  return call<ApplyResponse>('/apply', post({ items, ...(reject.length ? { reject } : {}), ...(undo.length ? { undo } : {}) }))
 }
 
 /** The applied receipt for each of up to 200 visible transaction ids: `{ [txnId]: ReceiptLink }`. */
@@ -341,6 +345,8 @@ export const SKIP_TEXT: Record<string, string> = {
   too_many: 'This purchase is split over too many charges to apply here.',
   not_found: 'This match is no longer there.',
   not_suggested: 'This match is no longer a suggestion.',
+  not_auto: 'This match was not applied automatically.',
+  already_undone: 'This was already undone.',
 }
 export const skipText = (reason: string): string => SKIP_TEXT[reason] ?? 'Not applied.'
 

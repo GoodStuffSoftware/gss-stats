@@ -6,6 +6,18 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.100.0] — 2026-12-04
+
+### Added
+- **Fresh rows wait for their receipt** — a new purchase stays out of Needs review for up to a few hours while its email is checked.
+- **Related email lookup** — a purchase waiting for review gets a search of your mail within three days of its date, so its receipt can settle it before it asks you.
+- **Mail search consent** — the Receipts page asks once more before searching your mail for a purchase's receipt.
+- **Receipts settle Needs review:** a Needs review row whose email receipt matches it exactly (the same amount, plus the date or card) is filed under the seller's category and leaves the list, so only rows with no clear receipt wait for you; PayPal rows settle only when the receipt names the same seller, and a category you chose is never changed.
+- **Undo an automatic settle:** the Applied tab tags receipts the system applied by itself with Auto and gives each an Undo, which puts the bank row back in Needs review and frees the receipt; a row you have changed since keeps your category and is only unlinked, and an undone row is never settled again.
+
+### Changed
+- **Repeating charges pair up** — same-amount charges a week apart now match the right email instead of being offered several competing receipts.
+
 ## [0.99.2] — 2026-12-04
 
 ### Changed

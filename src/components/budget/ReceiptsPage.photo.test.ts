@@ -43,7 +43,7 @@ afterEach(() => {
 const notConnected = { configured: true, connection: null, lastRuns: [], nextRunAt: null }
 const connected = {
   configured: true,
-  connection: { status: 'active', lastRunAt: null, lastOkAt: null, lastError: null, consentVersion: 2, googleEmail: 'pat@example.com' },
+  connection: { status: 'active', lastRunAt: null, lastOkAt: null, lastError: null, consentVersion: 3, googleEmail: 'pat@example.com' },
   lastRuns: [],
   nextRunAt: null,
 }

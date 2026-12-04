@@ -2902,6 +2902,13 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     Worker that writes `near` deploys (its match upsert would fail the old CHECK); code from before 0008 runs unchanged on
     the new schema. The rollback is the comment block at the end of the file.
   - **Consent and viewer.** The consent wording is versioned (`CONSENT_VERSION`); a connection made under older wording sees the card once more and agrees with one click (`POST /api/budget/email/consent`), and copies start only after that. The Transactions table has a **Receipts** column (after Note by default): a transaction with a linked receipt shows the seller, total and date and a short list of what was bought, as a button that opens the shared receipt lightbox (photo or saved email, Previous and Next); a transaction with no linked receipt but a suggested one shows each suggestion marked "Suggested", with the same Accept (and the category from the items, as on the Receipts page) and dismiss buttons, and its button opens the lightbox on that receipt alone; a split purchase is linked whole on the Receipts page, so its suggestion there has no buttons. The page's receipts come from the one `POST /api/budget/email/links` call per page of up to 200 ids, which answers `{ links, suggestions }` (suggestions are the caller's own receipts only, up to 5 per transaction, for transactions with no linked receipt); there is no per-row request and no schema change. Receipt text is untrusted and is drawn as text only; the copy is served by `GET /api/budget/email/receipts/:id/original`. See [ADR 0011](docs/adr/0011-receipt-originals.md).
+  - **Related-email lookup and settle.** The hourly run searches mail for a purchase waiting for review (only emails
+    within 3 days of its date, each message read by the model at most once), and an exact receipt match settles a
+    Needs review row; the Applied tab tags those Auto with an Undo button. Needs consent version 3 (`CONSENT_VERSION`).
+    Kill switch `RECEIPTS_LOOKUP` (`"1"` = on); settle flag `RECEIPTS_REVIEW_AUTO_APPLY`; cap vars `LOOKUP_DAILY_USD`,
+    `LOOKUP_DAILY_CAP`, `LOOKUP_FRESH_RESERVE`, `LOOKUP_ROWS_PER_RUN`, `LOOKUP_MSGS_PER_RUN` and the two price vars. Schema
+    `0013_receipt_email_lookup.sql` (apply before the Worker deploys). Details, cost and rollback:
+    [ADR 0013](docs/adr/0013-receipt-email-lookup.md).
   - **Names (values never in the repo).** Secrets Store, read by the Worker `gss-budget-receipts` only:
     `RECEIPTS_GMAIL_CLIENT_ID`, `RECEIPTS_GMAIL_CLIENT_SECRET`, `RECEIPTS_TOKEN_KEY`, `RECEIPTS_TOKEN_KEY_OLD`,
     `RECEIPTS_ANTHROPIC_KEY`, `RECEIPTS_ALLOWED_EMAILS`. Pages secret: `RECEIPTS_GMAIL_CLIENT_ID`. Worker vars

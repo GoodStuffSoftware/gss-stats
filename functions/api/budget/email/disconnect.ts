@@ -12,7 +12,8 @@
 //      to `paused` (token kept), so the hourly run stops reading the mailbox even if this request is cut off.
 //   2. Locally, in one batch: the connection becomes `revoked` with token_ct, token_iv and key_id all NULL (the schema
 //      CHECK requires that trio), last_error, google_email and the sync watermark cleared. With `purge:true` the person's receipts are deleted, and the
-//      FK cascade removes their items and matches, plus their run rows. Applied category edits on transactions stay.
+//      FK cascade removes their items and matches; their run rows and the mail-search seen list (receipt_lookup_seen) are deleted by
+//      explicit statements, because the connection row stays (revoked) and so no cascade fires from it. Applied category edits on transactions stay.
 
 import { budgetJson, type BudgetEnv } from '../../../_lib/budgetAccess'
 import { badRequest, defineRoute, readJsonObject } from '../../../_lib/budgetDb'
@@ -69,6 +70,8 @@ export const onRequest = defineRoute({
     if (purge) {
       stmts.push(db.prepare('DELETE FROM receipts WHERE connection_id = ?').bind(conn.id))
       stmts.push(db.prepare('DELETE FROM receipt_sync_runs WHERE connection_id = ?').bind(conn.id))
+      // The connection row stays (revoked), so the FK cascade does not fire: delete the mail-search seen list explicitly.
+      stmts.push(db.prepare('DELETE FROM receipt_lookup_seen WHERE connection_id = ?').bind(conn.id))
     }
     await db.batch(stmts)
     return budgetJson(200, { ok: true, revoked, purged: purge })

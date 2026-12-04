@@ -149,9 +149,11 @@ function selectDisabled(r: ReceiptRow): string | null {
 
 // The secondary actions (View photo, Dismiss, Delete) sit in their own group so a phone card shows them on one row, never one alone.
 const canView = (r: ReceiptRow) => r.source === 'upload' && !!photoUrlOf(r.imageUrl)
+const autoOf = (r: ReceiptRow): ReceiptMatch[] => r.matches.filter((m) => m.auto)
+const canUndo = (r: ReceiptRow) => tab.value === 'applied' && autoOf(r).length > 0
 const canDismiss = () => tab.value !== 'applied' && tab.value !== 'photos'
 const canDelete = (r: ReceiptRow) => r.source === 'upload' && !!r.mine
-const hasMore = (r: ReceiptRow) => canView(r) || canDismiss() || canDelete(r)
+const hasMore = (r: ReceiptRow) => canUndo(r) || canView(r) || canDismiss() || canDelete(r)
 
 // The tab strip: four tabs and the Refresh icon do not fit one 320px line, so the shared SegmentedControl folds into its own
 // dropdown (its `collapsed` option) when the buttons overflow, and unfolds again once the line is wide enough for them.
@@ -327,6 +329,30 @@ async function reject(r: ReceiptRow) {
   }
 }
 
+/** Undo an automatic settle: the bank row goes back to Needs review (unless a person changed it since) and the receipt is free again. */
+async function undo(r: ReceiptRow) {
+  const ids = autoOf(r).map((m) => m.matchId)
+  if (!ids.length || busy.value) return
+  busy.value = true
+  results.value = []
+  try {
+    const res = await applyReceipts([], [], ids)
+    const done = res.undone ?? []
+    if (done.length) {
+      const kept = done.some((u) => !u.restored)
+      results.value = [{ text: `${nameOf(r)}: ${kept ? 'Unlinked. The bank row was changed since, so it keeps its category.' : 'Undone. The bank row is back in Needs review.'}`, tone: 'ok' }]
+      removeRows(new Set([r.id]))
+    } else {
+      const reason = res.skipped[0]?.reason
+      results.value = [{ text: `${nameOf(r)}: ${reason ? skipText(reason) : 'Could not undo that.'}`, tone: 'bad' }]
+    }
+  } catch (e) {
+    results.value = [{ text: errText(e), tone: 'bad' }]
+  } finally {
+    busy.value = false
+  }
+}
+
 async function dismiss(r: ReceiptRow) {
   if (busy.value) return
   busy.value = true
@@ -437,6 +463,7 @@ const emptyText = computed(() =>
           <span data-testid="rr-store">{{ storeName(row) }}</span>
           <span v-if="receiptText(row.paymentVia, 40)" class="rr-sub"> via {{ receiptText(row.paymentVia, 40) }}</span>
           <span class="rr-sub" data-testid="rr-source"> · {{ row.source === 'upload' ? 'Photo' : 'Email' }}</span>
+          <span v-if="tab === 'applied' && autoOf(row).length" class="rr-sub" data-testid="rr-auto"> · Auto</span>
           <span v-if="tab === 'photos'" class="rr-sub" data-testid="rr-state"> · {{ STATE_TEXT[row.status] ?? row.status }}</span>
         </template>
         <template #cell-bank="{ row }">
@@ -488,6 +515,7 @@ const emptyText = computed(() =>
               <button type="button" class="btn rr-btn" :disabled="busy" data-testid="rr-reject" @click="reject(row)">Reject</button>
             </span>
             <span v-if="hasMore(row)" class="rr-act-group" data-testid="rr-act-more">
+              <button v-if="canUndo(row)" type="button" class="btn btn-ghost rr-btn" :disabled="busy" data-testid="rr-undo" @click="undo(row)">Undo</button>
               <button v-if="canView(row)" type="button" class="btn btn-ghost rr-btn" data-testid="rr-view-photo" @click="viewPhoto(row, $event)">View photo</button>
               <button v-if="canDismiss()" type="button" class="btn btn-ghost rr-btn" :disabled="busy" data-testid="rr-dismiss" @click="dismiss(row)">Dismiss</button>
               <button v-if="canDelete(row)" type="button" class="btn btn-ghost rr-btn" :disabled="busy" data-testid="rr-delete" @click="askDelete(row, $event)">Delete</button>

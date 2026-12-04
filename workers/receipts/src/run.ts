@@ -4,11 +4,13 @@
 import { matchReceipts } from '../../../src/lib/budget/receiptMatch'
 import { extractBodyText, type GmailPart } from './bodyText'
 import { readSecret, type ReceiptsSecretsEnv, type SecretBinding } from './disconnect'
-import { extractReceipt, extractReceiptImage, type ExtractedReceipt } from './extract'
+import { FALLBACK_USAGE, extractReceipt, extractReceiptImage, type ExtractedReceipt } from './extract'
 import { GmailError, RETRY_NEXT_RUN, afterBound, buildReceiptQuery, createGmailClient } from './gmail'
 import { keepDays, selectImageStore, type ImageStoreEnv } from './imageStore'
 import { log } from './log'
+import { LOOKUP_MIN_CONSENT, lookupBudgetMs, markFound, parseLookupConfig, runLookupPass, type IngestOutcome, type LookIngest } from './lookup'
 import { COPY_CONSENT_VERSION, historyKey, ingestOriginal, type OriginalsEnv } from './originalStore'
+import { resolveReviewMatches, reviewAutoApplyEnabled } from './settle'
 import * as S from './store'
 import { TokenCryptoError, decryptToken, reencryptToken } from './tokenCrypto'
 
@@ -28,8 +30,19 @@ export interface Env extends ReceiptsSecretsEnv, ImageStoreEnv, OriginalsEnv {
   RECEIPTS_HISTORY_DAILY_CAP?: string
   RECEIPTS_AUTO_APPLY?: string
   RECEIPTS_AUTO_MIN_SCORE?: string
+  /** Needs-review settle (settle.ts): "1" settles eligible review rows from a Strong receipt match; anything else = off. */
+  RECEIPTS_REVIEW_AUTO_APPLY?: string
   /** Photo uploads one person may make per UTC day (the upload route checks it). */
   RECEIPTS_UPLOAD_DAILY_CAP?: string
+  /** Related-email lookup (lookup.ts): "1" searches mail for a purchase waiting on review; anything else = off. Needs consent v3 and all the vars below. */
+  RECEIPTS_LOOKUP?: string
+  LOOKUP_DAILY_USD?: string
+  LOOKUP_DAILY_CAP?: string
+  LOOKUP_FRESH_RESERVE?: string
+  LOOKUP_ROWS_PER_RUN?: string
+  LOOKUP_MSGS_PER_RUN?: string
+  LOOKUP_USD_PER_MTOK_IN?: string
+  LOOKUP_USD_PER_MTOK_OUT?: string
 }
 
 export interface RunDeps {
@@ -152,7 +165,7 @@ export async function runConnection(env: Env, connectionId: string, runId: numbe
       // Another run of this mailbox is still going: do nothing (no row, no result), so the two never spend at once.
       if (id === null) return { errorCode: 'run_busy', counts }
     }
-    const r = await runInner(env, connectionId, id, counts, deps, clock)
+    const r = await runInner(env, connectionId, id, counts, deps, clock, trigger)
     code = r.code
     watermarkAt = r.watermarkAt
   } catch {
@@ -170,7 +183,7 @@ export async function runConnection(env: Env, connectionId: string, runId: numbe
   return { errorCode: code, counts }
 }
 
-async function runInner(env: Env, connectionId: string, runId: number | null, counts: S.RunCounts, deps: RunDeps, clock: () => Date): Promise<{ code: string | null; watermarkAt: string | null }> {
+async function runInner(env: Env, connectionId: string, runId: number | null, counts: S.RunCounts, deps: RunDeps, clock: () => Date, trigger: 'cron' | 'manual' = 'cron'): Promise<{ code: string | null; watermarkAt: string | null }> {
   const db = env.BUDGET_DB
   const doFetch = deps.fetch ?? fetch
   const startedMs = clock().getTime()
@@ -246,8 +259,10 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
     }
   }
 
-  /** Get, extract and store (or complete) one message. Returns a run-ending code, or null to go on. */
-  const handle = async (gmailId: string, retry: { id: string } | null): Promise<string | null> => {
+  /** Get, extract and store (or complete) one message. Returns a run-ending code, or null to go on.
+   *  Every path claims the id in receipt_lookup_seen just before the model call, and a message already claimed is not sent again.
+   *  `look` (the related-email lookup only) is filled in as the message goes through. */
+  const handle = async (gmailId: string, retry: { id: string } | null, look?: LookIngest): Promise<string | null> => {
     // A disconnect (pause, revoke, purge) while this run is going ends it before the next message is read or paid for.
     if (runId !== null && !(await db.prepare(RUN_ACTIVE_SQL).bind(runId, connectionId).first())) return 'not_active'
     let msg
@@ -256,6 +271,8 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
     } catch (e) {
       if (e instanceof GmailError && (e.code === 'needs_reconnect' || RETRY_NEXT_RUN.has(e.code))) throw e
       const failure = e instanceof GmailError ? e.code : 'client_error'
+      // Lookup mode writes nothing: a pending stub would reach the retry list and send a message the lookup found (SF-A1).
+      if (look) return null
       if (retry) await S.recordFailure(db, retry.id, failure, clock())
       else await S.insertReceipt(db, { connectionId, gmailMsgId: gmailId, emailDate: clock().toISOString().slice(0, 10), extracted: null, failureCode: failure }, clock())
       return null
@@ -267,15 +284,44 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
     if (text === '') {
       receipt = SKIPPED
     } else {
+      // Claim BEFORE the paid call, on every path (live scan, history, retry, lookup; Mike 2026-12-04: a message goes to the model at
+      // most once, ever). changes() = 0 means it was sent before (or an overlapping run is sending it now): make no call.
+      const claim = await db.prepare(S.SEEN_CLAIM_SQL).bind(connectionId, gmailId, clock().toISOString()).run()
+      if ((claim.meta?.changes ?? 0) === 0) {
+        if (look) look.seenBefore = true
+        // A stored row would stay pending forever (the retry list skips seen ids): close it with a clear code.
+        if (retry) await S.markFinal(db, retry.id, 'already_sent', clock())
+        return null
+      }
+      if (look) look.claimed = true
       const r = await extractReceipt({ text, emailDate, categoryIds }, { apiKey, model }, doFetch)
       if (r.usage) { counts.modelInTokens += r.usage.inputTokens; counts.modelOutTokens += r.usage.outputTokens }
+      // Charge what the API reported; when the model may have read the message but no usage came back, charge the high fallback.
+      if (look) look.usage = r.usage ?? (r.ok || !r.unread ? FALLBACK_USAGE : null)
+      // Only a non-2xx answer gives the claim back: the model did not read the message and nothing is billed. A fetch throw, a body
+      // timeout, max_tokens or bad JSON may all have been read (and billed), so those keep it.
+      if (!r.ok && r.unread) {
+        await db.prepare(S.SEEN_RELEASE_SQL).bind(connectionId, gmailId).run()
+        if (look) look.released = true
+      }
       if (!r.ok) {
         if (r.code === 'extract_invalid') {
-          if (retry) await S.recordFailure(db, retry.id, 'extract_invalid', clock())
-          else await S.insertReceipt(db, { connectionId, gmailMsgId: gmailId, emailDate, extracted: null, failureCode: 'extract_invalid', senderDomain: senderDomain(msg.payload) }, clock())
+          // Final on every path (SF-F1): the message was paid for once and its claim stays, so no retry list may pick the row up again;
+          // a pending row would show "Being read" forever.
+          if (retry) await S.markFinal(db, retry.id, 'extract_invalid', clock())
+          else {
+            const ins = await S.insertReceipt(db, { connectionId, gmailMsgId: gmailId, emailDate, extracted: null, failureCode: 'extract_invalid', senderDomain: senderDomain(msg.payload), final: true }, clock())
+            if (look) look.stored = ins.inserted
+          }
           return null
         }
-        return r.reason ?? 'api_unavailable' // stop_run or auth_failed: nothing stored, no attempt used
+        // A call that may have been billed but gave no answer (a fetch throw, a body timeout after a 2xx) keeps its claim, so no run will
+        // send it again: store a final error row so the receipt shows as "Could not be read" (SF-F2). Lookup stores nothing (SF-A1).
+        if (!r.unread && !look) {
+          if (retry) await S.markFinal(db, retry.id, 'model_no_answer', clock())
+          else await S.insertReceipt(db, { connectionId, gmailMsgId: gmailId, emailDate, extracted: null, failureCode: 'model_no_answer', senderDomain: senderDomain(msg.payload), final: true }, clock())
+        }
+        return r.reason ?? 'api_unavailable' // stop_run or auth_failed: no attempt used
       }
       receipt = r.receipt
     }
@@ -289,6 +335,11 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       const ins = await S.insertReceipt(db, { connectionId, gmailMsgId: gmailId, emailDate, extracted: receipt, senderDomain: domain, model }, insertedAt)
       stored = ins.inserted
       receiptId = ins.id
+    }
+    if (look) {
+      look.stored = stored
+      look.amountHit = stored && receipt.status === 'ok' &&
+        (Math.abs(receipt.totalCents ?? -1) === look.amountCents || receipt.charges.some((c) => Math.abs(c.amountCents) === look.amountCents))
     }
     if (stored) {
       if (receipt.status !== 'skipped' && conn.consentVersion >= COPY_CONSENT_VERSION) await keepOriginal(receiptId, gmailId, msg.payload, emailDate)
@@ -304,6 +355,51 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
   const liveFloorSec = afterBound(S.watermarkMs(conn), clock().getTime(), intVar(env.RECEIPTS_BACKFILL_DAYS, 14))
   let queriesCache: Awaited<ReturnType<typeof S.loadReceiptQueries>> | null = null
   const getQueries = async () => (queriesCache ??= await S.loadReceiptQueries(db))
+
+  /** The related-email lookup: after the history pass, for purchases waiting on review (lookup.ts). Cron runs only, consent v3+, flag on and
+   *  every price/cap var valid; otherwise it makes no Gmail call. Every message it sends to the model goes through `handle`, which stores a
+   *  receipts row for it (skipped, no_total and extract_invalid included): that row is what stops a message being sent twice.
+   *  Logs counts and codes only. Returns a run-ending code or null. */
+  let lookupTouched: string[] = []
+  const lookupPass = async (): Promise<string | null> => {
+    if (trigger !== 'cron' || env.RECEIPTS_LOOKUP !== '1' || conn.consentVersion < LOOKUP_MIN_CONSENT) return null
+    const parsed = parseLookupConfig(env as unknown as Record<string, string | undefined>)
+    if (!parsed.ok) { log('lookup_pass', {}, parsed.code); return null }
+    const left = (deps.budgetMs ?? CRON_BUDGET_MS) - (clock().getTime() - startedMs)
+    const deadlineMs = clock().getTime() + lookupBudgetMs(left)
+    let stopCode: string | null = null
+    const r = await runLookupPass({
+      db,
+      connection: { id: connectionId, consentVersion: conn.consentVersion },
+      gmail,
+      kv: env.RECEIPT_IMAGES_KV ?? null,
+      now: clock,
+      // A run-ending code from handle (api down, disconnect) ends the pass: the deadline collapses so no further row or message starts.
+      get deadlineMs() { return stopCode ? 0 : deadlineMs },
+      cfg: parsed.cfg,
+      async ingest(gmailId: string, amountCents: number): Promise<IngestOutcome> {
+        const look: LookIngest = { amountCents, claimed: false, seenBefore: false, released: false, usage: null, stored: false, amountHit: false }
+        let c: string | null = null
+        try {
+          c = await handle(gmailId, null, look) // may throw GmailError (needs_reconnect, RETRY_NEXT_RUN codes) before the claim
+        } catch (e) {
+          // A throw AFTER the claim (the insert failed, say) happened after a paid call: the spend must still be recorded, so report it as billed.
+          if (!look.claimed || look.released) throw e
+          look.usage = look.usage ?? FALLBACK_USAGE
+          c = 'ingest_error'
+        }
+        if (c === 'not_active' || c === 'auth_failed') stopCode = c
+        const billed = look.claimed && !look.released
+        return {
+          modelCalled: billed, inTokens: billed ? (look.usage?.inputTokens ?? 0) : 0, outTokens: billed ? (look.usage?.outputTokens ?? 0) : 0,
+          stored: look.stored, amountHit: look.amountHit, seenBefore: look.seenBefore, code: c,
+        }
+      },
+    })
+    lookupTouched = r.touchedTxnIds
+    log('lookup_pass', { rows: r.rowsSearched, ingested: r.ingested, model_calls: r.modelCalls, touched: r.touchedTxnIds.length, fresh_served: r.freshServed ? 1 : 0 }, r.code ?? stopCode ?? r.stopped)
+    return stopCode === 'not_active' || stopCode === 'auth_failed' ? stopCode : r.code === 'needs_reconnect' ? 'needs_reconnect' : null
+  }
 
   /** The history pass: after the live scan, older mail newest first in date slices, from the cursor down to the floor. Same query, dedupe,
    *  parsing and consent gates as the live scan (it calls the same `handle`); its own per-run and daily caps; the live watermark is untouched.
@@ -445,6 +541,7 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       }
     }
     if (!code && histAllowance > 0 && !timeUp()) code = await historyPass()
+    if (!code && !timeUp()) code = await lookupPass()
   } catch (e) {
     if (e instanceof GmailError) {
       code = e.code
@@ -461,6 +558,22 @@ async function runInner(env: Env, connectionId: string, runId: number | null, co
       await rematch(env, { kind: 'connection', connectionId }, clock(), counts)
     } catch {
       code = code ?? 'match_failed'
+    }
+    // Settle the rows the lookup touched now that their receipts are matched (the post-loop settle in index.ts only covers its own tier window).
+    if (lookupTouched.length > 0 && reviewAutoApplyEnabled(env.RECEIPTS_REVIEW_AUTO_APPLY)) {
+      try {
+        await resolveReviewMatches(env, clock(), { txnIds: lookupTouched })
+      } catch {
+        log('settle_failed')
+      }
+    }
+    // Only now (a match exists) may a lookup row become `found`: an applied match, or a suggested one scoring 90 or more. Never the lookup itself.
+    if (lookupTouched.length > 0) {
+      try {
+        await markFound(db, connectionId, lookupTouched, clock())
+      } catch {
+        log('lookup_found_failed')
+      }
     }
   }
   return { code, watermarkAt: wmMs > 0 ? new Date(wmMs).toISOString() : null }

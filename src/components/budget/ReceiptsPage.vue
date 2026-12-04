@@ -52,10 +52,11 @@ const modalOpen = ref(false)
 const purge = ref(false)
 const disconnectBtn = ref<HTMLElement | null>(null)
 
-/** The consent text, version 2 (v2 adds the 183-day cleaned email copy). Mike 2026-11-23 added the sharing sentence. */
+/** The consent text, version 3 (v2 added the 183-day cleaned email copy, v3 the mail search). Mike 2026-11-23 added the sharing sentence. */
 const CONSENT_LINES = [
   'Read-only access to receipt emails; nothing is sent, deleted or changed.',
   'Receipts you connect are also shown to the other Budget person.',
+  'For a purchase waiting in Needs review, Budget may search your mail for emails from within 3 days of the purchase that show its amount. Each email the search finds is sent to Claude to read, whether or not it is a receipt, and no email is sent to Claude more than once. Its Gmail id is kept so it is never sent again. Mail is never changed or sent.',
 ]
 
 /** Without Gmail, the list still shows when this person has photo receipts: the status answer says so (`hasUploads`), no extra reads. */
@@ -212,7 +213,8 @@ const problemCode = computed<string | null>(() => {
 const needsReconnect = computed(() => connection.value?.status === 'needs_reconnect' || (!!problemCode.value && RECONNECT_CODES.has(problemCode.value)))
 const isConnected = computed(() => !!connection.value && connection.value.status !== 'revoked')
 /** The card shows to connect, and once more for a mailbox connected under older wording (its copies wait for the new agreement). */
-const needsConsent = computed(() => !isConnected.value || (connection.value?.consentVersion ?? 0) < CONSENT_VERSION)
+const heldVersion = computed(() => connection.value?.consentVersion ?? 0)
+const needsConsent = computed(() => !isConnected.value || heldVersion.value < CONSENT_VERSION)
 /** The line under the status: the reconnect words, the code's words, or the plain paused line for a paused connection with no code. */
 const problemText = computed(() => {
   if (needsReconnect.value) return receiptsRunMessage('needs_reconnect')
@@ -355,8 +357,11 @@ async function disconnect() {
     </section>
 
     <section v-if="needsConsent" class="card rp-card" data-testid="receipts-consent">
-      <p v-if="isConnected" class="rp-muted" data-testid="receipts-reconsent">
-        The wording changed: Budget now keeps a cleaned copy of each receipt email. Until you agree, receipts are read as before and no copies are kept.
+      <p v-if="isConnected && heldVersion === 2" class="rp-muted" data-testid="receipts-reconsent">
+        The wording changed: Budget can now search your mail for a purchase's receipt. Until you agree, receipts are read and copied as before and no search is made.
+      </p>
+      <p v-else-if="isConnected" class="rp-muted" data-testid="receipts-reconsent">
+        The wording changed: Budget now keeps a cleaned copy of each receipt email and can search your mail for a purchase's receipt. Until you agree, receipts are read as before, no copies are kept and no search is made.
       </p>
       <p class="rp-lead">{{ CONSENT_LINES[0] }}</p>
       <p>
@@ -371,10 +376,11 @@ async function disconnect() {
         at a time, by reading them again from Gmail (read-only).
       </p>
       <p>
-        To read each receipt, its text is sent to Anthropic's Claude API, which does not train on it; it is used for nothing else. The copy is
+        To read an email, its text is sent to Anthropic's Claude API, which does not train on it; it is used for nothing else. The copy is
         never sent there.
       </p>
       <p data-testid="receipts-share-line">{{ CONSENT_LINES[1] }}</p>
+      <p data-testid="receipts-search-line">{{ CONSENT_LINES[2] }}</p>
       <p>
         You can disconnect at any time, which revokes access, deletes the email copies and can delete what was extracted. Google shows an "unverified app" warning:
         choose Advanced, then continue. This app's use and transfer of information received from Google APIs adheres to the Google API

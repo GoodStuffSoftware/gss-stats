@@ -4,7 +4,7 @@
 // Asks the receipts Worker through the Service Binding `RECEIPTS` to run, for that one connection only.
 //
 // Rate limit: ONE atomic conditional insert of a `manual` run row, refused when any run of this connection (cron or
-// manual) started in the last 5 minutes, so a Check-now spam, or two clicks racing, costs one D1 write and no Worker,
+// manual) started in the last 5 minutes or is still open (not finished) and started in the last 15 minutes, so a Check-now spam, or two clicks racing, costs one D1 write and no Worker,
 // Gmail or model call. The Worker finishes that row (it is handed `runId`).
 //
 // Worker contract, `RECEIPTS.fetch('https://receipts.internal/sync', {method: 'POST', JSON body})`:
@@ -23,6 +23,8 @@ interface ReceiptsEnv extends BudgetEnv {
 }
 
 export const SYNC_MIN_GAP_MS = 5 * 60_000
+/** A run that started and has not finished is treated as still going for this long (the Worker's hard limit is 10 minutes). */
+export const SYNC_OPEN_RUN_MS = 15 * 60_000
 
 export const onRequest = defineRoute({
   POST: async (ctx) => {
@@ -41,21 +43,26 @@ export const onRequest = defineRoute({
     const now = Date.now()
     const startedAt = new Date(now).toISOString()
     const cutoff = new Date(now - SYNC_MIN_GAP_MS).toISOString()
+    const openCutoff = new Date(now - SYNC_OPEN_RUN_MS).toISOString()
     const run = (await db
       .prepare(
         `INSERT INTO receipt_sync_runs (connection_id, run_trigger, started_at)
          SELECT ?1, 'manual', ?2
-          WHERE NOT EXISTS (SELECT 1 FROM receipt_sync_runs WHERE connection_id = ?1 AND started_at > ?3)
+          WHERE NOT EXISTS (SELECT 1 FROM receipt_sync_runs WHERE connection_id = ?1 AND (started_at > ?3 OR (finished_at IS NULL AND started_at > ?4)))
          RETURNING id`,
       )
-      .bind(conn.id, startedAt, cutoff)
+      .bind(conn.id, startedAt, cutoff, openCutoff)
       .first()) as { id: number } | null
     if (!run) {
       const last = (await db
-        .prepare('SELECT started_at FROM receipt_sync_runs WHERE connection_id = ? ORDER BY id DESC LIMIT 1')
-        .bind(conn.id)
-        .first()) as { started_at: string } | null
-      const wait = last ? Math.max(1, Math.ceil((Date.parse(last.started_at) + SYNC_MIN_GAP_MS - now) / 1000)) : 1
+        .prepare(
+          `SELECT started_at, finished_at FROM receipt_sync_runs WHERE connection_id = ? AND (started_at > ? OR (finished_at IS NULL AND started_at > ?))
+            ORDER BY started_at DESC LIMIT 1`,
+        )
+        .bind(conn.id, cutoff, openCutoff)
+        .first()) as { started_at: string; finished_at: string | null } | null
+      const gap = last && last.finished_at === null ? SYNC_OPEN_RUN_MS : SYNC_MIN_GAP_MS
+      const wait = last ? Math.max(1, Math.ceil((Date.parse(last.started_at) + gap - now) / 1000)) : 1
       return budgetJson(429, { error: 'rate_limited', retryAfterSec: wait }, { 'Retry-After': String(wait) })
     }
 

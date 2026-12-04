@@ -802,3 +802,112 @@ describe('transaction facets (the Merchant and Category choices)', () => {
     expect(f.categories.sort()).toEqual(['__none__', 'fun'])
   })
 })
+
+describe('the fresh-row hold on Needs review (count and list)', () => {
+  const NOW = new Date()
+  const iso = (hoursAgo: number) => new Date(NOW.getTime() - hoursAgo * 3_600_000).toISOString()
+  const today = NOW.toISOString().slice(0, 10)
+  const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString().slice(0, 10)
+  const RNG = { from: daysAgo(5), to: today }
+  const beat = (hoursAgo: number | null) => {
+    db.sqlite.exec('DELETE FROM receipt_lookup_beat')
+    if (hoursAgo !== null) db.sqlite.prepare('INSERT INTO receipt_lookup_beat (id, beat_at) VALUES (1, ?)').run(iso(hoursAgo))
+  }
+  const fresh = (o: Record<string, unknown> = {}) => insertTxn(db, { posted_date: today, needs_review: 1, review_reason: 'low_confidence', updated_at: iso(0.5), ...o })
+  const match = (id: number, txn: string, status: string) => db.sqlite.prepare(
+    "INSERT INTO receipt_matches (id, receipt_id, txn_id, group_key, rule, share_cents, score, status, txn_updated_at, created_at) VALUES (?, 'rc1', ?, ?, 'exact', 500, 95, ?, ?, ?)",
+  ).run(id, txn, `g-${id}`, status, iso(1), iso(1))
+  const counts = async () => {
+    const s = await runSummary(db.d1, { ...RNG, person: 'all' })
+    const l = await runTxnList(db.d1, { ...RNG, person: 'all', scope: 'all', review: true, limit: 50 })
+    return { count: s.reviewCount, list: l.rows.map((r) => r.id) }
+  }
+  beforeEach(() => { db.sqlite.exec('PRAGMA foreign_keys = OFF'); beat(0.2) })
+
+  it('holds a fresh eligible row, in the count and the list alike; All still shows it', async () => {
+    const id = fresh()
+    const r = await counts()
+    expect(r.list).not.toContain(id)
+    expect(r.count).toBe(r.list.length)
+    const all = await runTxnList(db.d1, { ...RNG, person: 'all', scope: 'all', limit: 50 })
+    expect(all.rows.map((x) => x.id)).toContain(id)
+  })
+  it('does not hold a row older than 3 hours, or one that posted days ago', async () => {
+    const old = fresh({ updated_at: iso(4) })
+    const dated = fresh({ posted_date: daysAgo(4) })
+    const r = await counts()
+    expect(r.list).toEqual(expect.arrayContaining([old, dated]))
+    expect(r.count).toBe(r.list.length)
+  })
+  it('does not hold a row whose search has run', async () => {
+    const id = fresh()
+    db.sqlite.prepare("INSERT INTO txn_email_lookups (txn_id, connection_id, state, tries, strikes, next_at, first_done_at, created_at, updated_at) VALUES (?, 'c1', 'none', 1, 0, ?, ?, ?, ?)").run(id, iso(0), iso(0.1), iso(0.3), iso(0.1))
+    expect((await counts()).list).toContain(id)
+  })
+  it('holds a row whose lookup is only pending (tries 0)', async () => {
+    const id = fresh()
+    db.sqlite.prepare("INSERT INTO txn_email_lookups (txn_id, connection_id, state, tries, strikes, next_at, created_at, updated_at) VALUES (?, 'c1', 'pending', 0, 0, ?, ?, ?)").run(id, iso(0), iso(0.3), iso(0.3))
+    expect((await counts()).list).not.toContain(id)
+  })
+  it('a stale or absent heartbeat means no hold', async () => {
+    const id = fresh()
+    beat(4)
+    expect((await counts()).list).toContain(id)
+    beat(null)
+    const r = await counts()
+    expect(r.list).toContain(id)
+    expect(r.count).toBe(r.list.length)
+  })
+  it('does not hold manual rows, undone applies, rows with a match, or other reasons and kinds', async () => {
+    const manualKind = fresh({ kind_source: 'manual' })
+    const manualCat = fresh({ category_source: 'manual' })
+    const dup = fresh({ review_reason: 'possible_duplicate' })
+    const income = fresh({ kind: 'income' })
+    const undone = fresh()
+    const matched = fresh()
+    match(1, matched, 'suggested')
+    match(2, undone, 'rejected')
+    db.sqlite.prepare("INSERT INTO receipt_review_applies (match_id, txn_id, receipt_id, prev_category_source, new_category_id, category_basis, applied_stamp, applied_at, undone_at, undone_by) VALUES (2, ?, 'rc1', 'none', 'other', 'kept', 's', ?, ?, 'x@example.com')").run(undone, iso(1), iso(0.5))
+    const r = await counts()
+    for (const id of [manualKind, manualCat, dup, income, undone, matched]) expect(r.list).toContain(id)
+    expect(r.count).toBe(r.list.length)
+  })
+  it('a NULL review reason is not held and does not vanish from the count (coalesce)', async () => {
+    const id = fresh({ review_reason: null })
+    const r = await counts()
+    expect(r.list).toContain(id)
+    expect(r.count).toBe(r.list.length)
+  })
+  it('a database without the 0013 tables falls back to no hold', async () => {
+    const id = fresh()
+    db.sqlite.exec('DROP TABLE txn_email_lookups; DROP TABLE receipt_review_applies; DROP TABLE receipt_lookup_beat')
+    const r = await counts()
+    expect(r.list).toContain(id)
+    expect(r.count).toBe(r.list.length)
+  })
+  it('any other D1 error rejects the summary and the list, and is not retried without the hold', async () => {
+    fresh()
+    const real = db.d1.prepare.bind(db.d1)
+    let hits = 0
+    ;(db.d1 as unknown as { prepare: (s: string) => unknown }).prepare = (sql: string) => {
+      if (sql.includes('txn_email_lookups')) {
+        hits++
+        throw new Error('D1_ERROR: disk I/O')
+      }
+      return real(sql)
+    }
+    try {
+      await expect(runSummary(db.d1, { ...RNG, person: 'all' })).rejects.toThrow(/disk I\/O/)
+      await expect(runTxnList(db.d1, { ...RNG, person: 'all', scope: 'all', review: true, limit: 50 })).rejects.toThrow(/disk I\/O/)
+      expect(hits).toBeGreaterThan(0)
+    } finally {
+      ;(db.d1 as unknown as { prepare: unknown }).prepare = real
+    }
+  })
+  it('the count and list shapes stay index-backed', () => {
+    const plan = buildSummary({ ...RNG, person: 'all' }, ALL)
+    assertIndexed(db.explain(plan.review.sql, plan.review.params))
+    const built = buildTxnList({ ...RNG, person: 'all', scope: 'all', review: true, limit: 50 }, ALL)
+    assertIndexed(db.explain(built.sql, built.params))
+  })
+})
