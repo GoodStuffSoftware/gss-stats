@@ -467,3 +467,117 @@ describe('ComparePanel: health savings account, payment source, emptied boxes', 
     expect(has(w, 'compare-federal-source')).toBe(false)
   })
 })
+
+// Net gain or loss (ADR 0014): the row line, the table, the later defaults. All figures are made up.
+describe('ComparePanel: net gain or loss and the pair table', () => {
+  const v = (w: VueWrapper, id: string) => (w.get(`[data-testid=${id}]`).element as HTMLInputElement).value
+  const NET = /[+−]?\$[\d,]+\.\d\d (gain|loss|even)/
+  const RATES = { 'compare-federal': '20', 'compare-state': '5', 'compare-penalty': '10', 'compare-return': '10', 'compare-taxlater': '25', 'compare-penaltylater': '10', 'compare-years': '1', 'compare-pay-d1': '' }
+  const GUARD = /\b(should|better|recommend|pay off|paid off|consider|makes sense|worth it|winner|best|highlight)\b/i
+  const cellsOf = (w: VueWrapper, row: number) => w.findAll('[data-testid=compare-net-row]')[row].findAll('[data-testid=compare-net-cell]')
+  const cents = (s: string) => { const m = s.match(/([+−])?\$([\d,]+)\.(\d\d)/)!; return (m[1] === '−' ? -1 : 1) * Number(m[2].replace(/,/g, '') + m[3]) }
+
+  async function ready(o: Parameters<typeof mountPanel>[0] = {}) {
+    const w = mountPanel({ assetKey: 'bank:ira', ...o })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, RATES)
+    return w
+  }
+
+  it('T-V1: the row’s net is the same string as its table cell, both rendered', async () => {
+    const w = await ready()
+    const line = w.get('[data-testid=compare-net-d1]').text()
+    const cell = cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.text()
+    expect(line.match(NET)![0]).toBe(cell.match(NET)![0])
+    expect(line).toMatch(/^Net if Old IRA covers it now: about .* at the end of 1 year/)
+  })
+
+  it('T-V2: the tax rate later is never asked for when it can be filled', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira' })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    expect(w.html()).not.toMatch(/tax rate later to see|Type your tax rate later/i)
+    await fill(w, RATES)
+    expect(w.html()).not.toMatch(/tax rate later to see|Type your tax rate later/i)
+  })
+
+  it('T-V3: the tax rate later follows the federal and state boxes, says so, and a typed value changes the net', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira' })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    const { 'compare-taxlater': _typed, ...withoutTaxLater } = RATES
+    await fill(w, withoutTaxLater)
+    expect(v(w, 'compare-taxlater')).toBe('25')
+    expect(w.get('[data-testid=compare-taxlater-source]').text()).toBe('federal + state rate now, as typed above; an estimate, not tax advice')
+    const before = w.get('[data-testid=compare-net-total]').text()
+    await type(w, 'compare-taxlater', '30')
+    expect(w.get('[data-testid=compare-net-total]').text()).not.toBe(before)
+  })
+
+  it('the tax rate later note names the current tax estimate while no rate is typed over it', async () => {
+    const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
+    expect(v(w, 'compare-taxlater')).toBe(String(Number(v(w, 'compare-federal')) + Number(v(w, 'compare-state'))))
+    expect(w.get('[data-testid=compare-taxlater-source]').text()).toBe('federal + state rate now, taken from your current tax estimate; an estimate, not tax advice')
+    expect(w.get('[data-testid=compare-penaltylater-source]').text()).toContain('penalty later')
+  })
+
+  it('T-V4: the interest sentence reads from and to, for a full and a partial cover', async () => {
+    const w = mountPanel()
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, { 'compare-penalty': '0', 'compare-federal': '0', 'compare-state': '0', 'compare-years': '1', 'compare-pay-d1': '', 'compare-withdraw': '1,000' })
+    expect(w.get('[data-testid=compare-s4-text]').text()).toBe('Putting about $1,000.00 toward the ticked debts brings them to $0 now. Their interest over 1 year goes from about $120.00 to $0.00, about $120.00 less.')
+    await type(w, 'compare-withdraw', '500')
+    expect(w.get('[data-testid=compare-s4-text]').text()).toBe('Putting about $500.00 toward the ticked debts lowers their interest over 1 year from about $120.00 to about $60.00, about $60.00 less.')
+  })
+
+  it('T-V5: a gain is green with + and "gain"; a loss is red with − and "loss"', async () => {
+    const w = await ready()
+    const gain = cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.get('.cp-cell-val')
+    expect(gain.classes()).toContain('cp-gain')
+    expect(gain.text()).toMatch(/^\+\$[\d,.]+ gain$/)
+    const low = [debt({ accountId: 'd1', label: 'Card A', balanceCents: 100_000, aprBp: 600, aprSource: 'statement' })]
+    const w2 = await ready({ debts: low })
+    await type(w2, 'compare-penaltylater', '0')
+    const loss = cellsOf(w2, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.get('.cp-cell-val')
+    expect(loss.classes()).toContain('cp-loss')
+    expect(loss.text()).toMatch(/^−\$[\d,.]+ loss$/)
+  })
+
+  it('T-V6: no advice or winner words anywhere; the estimate and not-advice notes are present', async () => {
+    const w = await ready()
+    expect(w.html()).not.toMatch(GUARD)
+    expect(w.get('[data-testid=compare-assumptions]').text()).toContain('monthly compounding')
+    expect(w.get('[data-testid=compare-note]').text()).toContain('Every tax figure is an estimate, not tax advice. This is not financial advice.')
+  })
+
+  it('T-V7: a cosigned debt is not a table row, and a property is neither a column nor in the picker', async () => {
+    const debts = [...DEBTS, debt({ accountId: 'd3', label: 'Cosigned note', balanceCents: 300_000, aprBp: 900, cosigned: true })]
+    const assets = [...ASSETS, asset({ id: 'home', label: 'Lake cabin', assetType: 'property', taxType: null, propertyKind: 'home', balanceCents: 9_000_000 })]
+    const w = await ready({ debts, assets })
+    expect(w.get('[data-testid=compare-net-table]').text()).not.toContain('Cosigned note')
+    expect(w.get('[data-testid=compare-net-table]').text()).not.toContain('Lake cabin')
+    expect(w.findAll('[data-testid=compare-asset] option').map((o) => o.text()).join('|')).not.toContain('Lake cabin')
+    expect(w.get('[data-testid=compare-net-leftout]').text()).toBe('Cosigned debts and debts without a rate or balance are left out.')
+  })
+
+  it('T-V8: a column header shows only the last four of an account number', async () => {
+    const assets = [asset({ id: 'roth', label: 'Roth', mask: '1234', assetType: 'retirement', taxType: 'retirement', balanceCents: 500_000 })]
+    const w = await ready({ assets, assetKey: 'bank:roth' })
+    const heads = w.findAll('[data-testid=compare-net-table] thead th').map((t) => t.text())
+    expect(heads).toEqual(['Debt', 'Roth ••1234'])
+  })
+
+  it('T-V9: the five parts add up to the net shown', async () => {
+    const w = await ready()
+    const val = (id: string) => cents(w.get(`[data-testid=compare-net-part-${id}]`).findAll('span')[1].text())
+    const sum = ['interest', 'freed', 'tax-now', 'growth', 'later'].reduce((a, id) => a + val(id), 0)
+    expect(sum).toBe(cents(w.get('[data-testid=compare-net-total]').text()))
+    expect(val('net')).toBe(sum)
+  })
+
+  it('a partial cover says how much of the debt it covers, and a column with no rates says what it needs', async () => {
+    const small = [asset({ id: 'ira', label: 'Old IRA', assetType: 'retirement', taxType: 'retirement', balanceCents: 30_000 }), asset({ id: 'ira2', label: 'Other IRA', assetType: 'retirement', taxType: 'retirement', balanceCents: 500_000 })]
+    const w = await ready({ assets: small })
+    expect(w.get('[data-testid=compare-net-d1]').text()).toMatch(/\(covers \$[\d,.]+ of \$1,000\.00\)\.$/)
+    const other = cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Other IRA')!
+    expect(other.text()).toBe('needs a federal rate and state rate')
+  })
+})

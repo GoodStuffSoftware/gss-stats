@@ -22,6 +22,9 @@
   --g5: 60 138 63; /* #3C8A3F green */
   --g6: 47 127 184; /* #2F7FB8 sky */
   --on-g: 255 255 255;
+  /* Net gain or loss text (ADR 0014): always paired with a sign and a word, never colour alone. */
+  --gain: 27 122 52; /* #1B7A34 */
+  --loss: 180 35 24; /* #B42318 */
   --scrim: 26 23 21;
 }
 
@@ -46,6 +49,8 @@
   --g5: 124 197 127; /* #7CC57F */
   --g6: 116 182 230; /* #74B6E6 */
   --on-g: 21 18 15;
+  --gain: 110 207 130; /* #6ECF82 */
+  --loss: 255 138 128; /* #FF8A80 */
   --scrim: 0 0 0;
 }
 

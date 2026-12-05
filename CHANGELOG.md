@@ -10,6 +10,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 - **Net gain or loss in the what-if** — each debt under "Debts to cover" shows the estimated net of covering it from the picked asset, and a new table shows that net for every asset and debt, green with + for a gain and red with − for a loss.
 - **Later tax and penalty filled in** — the tax rate later starts from your current tax estimate, a new penalty-later box follows the age rule at the end of the years, and both can be typed over.
 
+### Changed
+- **Two paths shows its numbers** — the net and its five parts (interest saved, growth on freed-up payments, tax and penalty now, growth given up, tax and penalty later avoided) appear above the chart, and the interest sentence now reads from and to.
+- **Property leaves the what-if** — a property can't be withdrawn, so it is no longer offered.
+
 ### Fixed
 - **Interest-only debt cleared in full** — using the asset now counts the interest no longer paid, as it already did for a debt cleared in part.
 

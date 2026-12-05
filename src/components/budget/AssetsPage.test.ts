@@ -139,6 +139,17 @@ describe('AssetsPage', () => {
     expect((w.get('[data-testid=compare-asset]').element as unknown as HTMLSelectElement).value).toBe('bank:brk')
   })
 
+  it('a property row’s Compare button is disabled with a title; other rows are unchanged (T-A1)', async () => {
+    const w = await mountPage()
+    const rows = w.findAll('[data-testid=asset-row]')
+    const cabin = rows.find((r) => r.text().includes('Lake cabin'))!.get('[data-testid=asset-compare]')
+    expect((cabin.element as HTMLButtonElement).disabled).toBe(true)
+    expect(cabin.attributes('title')).toBe('Property can’t be withdrawn')
+    const brk = rows.find((r) => r.text().includes('Brokerage A'))!.get('[data-testid=asset-compare]')
+    expect((brk.element as HTMLButtonElement).disabled).toBe(false)
+    expect(brk.attributes('title')).toBeUndefined()
+  })
+
   it('shows "Rate not known", keeps cosigned debts apart, and sorts by Balance then Rate', async () => {
     const w = await mountPage()
     const own = () => w.findAll('[data-testid=debt-row]').map((r) => r.text())
