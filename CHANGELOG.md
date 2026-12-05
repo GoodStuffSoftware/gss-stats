@@ -1,10 +1,12 @@
-# Changelog
+﻿# Changelog
 
 All notable changes to **gss-stats** are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/), and the project aims to follow
 [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [0.101.0] — 2026-12-05
 
 ### Added
 - **Net gain or loss in the what-if** — each debt under "Debts to cover" shows the estimated net of covering it from the picked asset, and a new table shows that net for every asset and debt, green with + for a gain and red with − for a loss.
