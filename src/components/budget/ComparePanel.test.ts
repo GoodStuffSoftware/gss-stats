@@ -59,20 +59,20 @@ describe('ComparePanel', () => {
     expect((w.get('[data-testid=compare-tick-d1]').element as HTMLInputElement).disabled).toBe(false)
   })
 
-  it('starts with no debt ticked and the penalty at 0 for a taxable asset; the blank rates wait with their own words', async () => {
+  it('starts with no debt ticked and the penalty, federal and state at 0 for a taxable asset (today’s balance is the cost basis); the amount waits with its own words', async () => {
     const w = mountPanel()
     expect((w.get('[data-testid=compare-tick-d1]').element as HTMLInputElement).checked).toBe(false)
     expect((w.get('[data-testid=compare-penalty]').element as HTMLInputElement).value).toBe('0')
-    for (const id of ['compare-federal', 'compare-state']) expect((w.get(`[data-testid=${id}]`).element as HTMLInputElement).value).toBe('')
+    for (const id of ['compare-federal', 'compare-state']) expect((w.get(`[data-testid=${id}]`).element as HTMLInputElement).value).toBe('0')
     expect(w.get('[data-testid=compare-tick-hint]').text()).toContain('Tick a debt')
-    expect(w.get('[data-testid=compare-s2-wait]').text()).toBe('Type your amount to withdraw and federal rate and state rate to see this')
+    expect(w.get('[data-testid=compare-s2-wait]').text()).toBe('Type your amount to withdraw to see this')
     expect((w.get('[data-testid=compare-return]').element as HTMLInputElement).value).toBe('10.02') // the long-run market figure on an investment account
     expect(w.get('[data-testid=compare-s3-wait]').text()).toBe('Type your amount to withdraw to see this')
   })
 
-  it('tax later starts at 0 for a taxable asset and empty for a retirement asset', async () => {
+  it('tax later starts at the 15% gains rate for a taxable investment and empty for a retirement asset with no rates yet', async () => {
     const w = mountPanel()
-    expect((w.get('[data-testid=compare-taxlater]').element as HTMLInputElement).value).toBe('0')
+    expect((w.get('[data-testid=compare-taxlater]').element as HTMLInputElement).value).toBe('15')
     await w.setProps({ assetKey: 'bank:ira' })
     expect((w.get('[data-testid=compare-taxlater]').element as HTMLInputElement).value).toBe('')
   })
@@ -141,8 +141,8 @@ describe('ComparePanel', () => {
     expect(w.get('[data-testid=compare-interest-line]').text().replace(/\s+/g, ' ')).toBe('Over the next 5 years, Card A costs about $58.98 in interest. Its balance reaches $0 in month 11.')
     // 2: $2,000 -> $400 + $100 + $200 = $700; $1,300 in hand.
     expect(w.get('[data-testid=compare-s2-text]').text()).toBe('Withdrawing $2,000.00: about $400.00 federal tax, about $100.00 state tax, about $200.00 penalty; about $1,300.00 in hand.')
-    // 3: 2000 x 1.1^5 = 3221.02; x 0.8 = 2576.82.
-    expect(w.get('[data-testid=compare-s3-text]').text()).toBe('Left in Brokerage A, $2,000.00 would grow to about $3,221.02 in 5 years at 10% (about $2,576.82 after 20% tax later).')
+    // 3: 2000 x 1.1^5 = 3221.02; a taxable investment is taxed on the growth only: 2000 + 1221.02 x 0.8 = 2976.82.
+    expect(w.get('[data-testid=compare-s3-text]').text()).toBe('Left in Brokerage A, $2,000.00 would grow to about $3,221.02 in 5 years at 10% (about $2,976.82 after 20% tax later).')
     // 4: $1,300 in hand but only the $1,000 debt takes any: $1,000 goes to it, $300 stays in hand; $0 interest remains: a difference of $58.98.
     expect(w.get('[data-testid=compare-s4-text]').text().replace(/\s+/g, ' ')).toBe('Putting about $1,000.00 toward the ticked debts (about $300.00 of the cash in hand stays in hand) leaves about $0.00 in interest over 5 years, a difference of about $58.98 from $58.98.')
     expect(w.find('[data-testid=compare-chart]').exists()).toBe(true)
@@ -371,7 +371,7 @@ describe('ComparePanel: tax estimate and long-run return', () => {
     expect(note(w, 'compare-penalty-source')).toBe('0% early-withdrawal penalty: over 59½, from your birth year; an estimate, not tax advice')
   })
 
-  it('the expected return is the long-run figure on an investment or retirement asset and blank on savings', async () => {
+  it('the expected return is the long-run figure on an investment or retirement asset and 0 on savings', async () => {
     const sav = asset({ id: 'sav', label: 'Sample Savings', assetType: 'savings', taxType: 'taxable', balanceCents: 400_000 })
     const w = mountPanel({ assets: [...ASSETS, sav], assetKey: 'bank:brk' })
     expect(v(w, 'compare-return')).toBe('10.02')
@@ -379,8 +379,7 @@ describe('ComparePanel: tax estimate and long-run return', () => {
     await type(w, 'compare-return', '7')
     expect(w.find('[data-testid=compare-return-source]').exists()).toBe(false)
     await w.setProps({ assetKey: 'bank:sav' })
-    expect(v(w, 'compare-return')).toBe('')
-    expect(w.find('[data-testid=compare-return-source]').exists()).toBe(false)
+    expect(v(w, 'compare-return')).toBe('0')
     await w.setProps({ assetKey: 'bank:ira' })
     expect(v(w, 'compare-return')).toBe('10.02')
   })
@@ -440,7 +439,7 @@ describe('ComparePanel: health savings account, payment source, emptied boxes', 
     expect(has(w, 'compare-state-source')).toBe(false)
   })
 
-  it('emptying tax rate later (taxable asset) and the amount to withdraw returns each to its auto value', async () => {
+  it('emptying tax rate later (taxable investment) and the amount to withdraw returns each to its auto value', async () => {
     const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
     const auto = v(w, 'compare-withdraw')
@@ -455,8 +454,8 @@ describe('ComparePanel: health savings account, payment source, emptied boxes', 
     await leave(t, 'compare-taxlater', '15')
     expect(v(t, 'compare-taxlater')).toBe('15')
     await leave(t, 'compare-taxlater', '')
-    expect(v(t, 'compare-taxlater')).toBe('0')
-    expect(t.get('[data-testid=compare-taxlater-source]').text()).toBe('tax on gains is not counted')
+    expect(v(t, 'compare-taxlater')).toBe('15')
+    expect(t.get('[data-testid=compare-taxlater-source]').text()).toContain('on the growth only')
   })
 
   it('a box with no auto value stays empty when it is emptied', async () => {
