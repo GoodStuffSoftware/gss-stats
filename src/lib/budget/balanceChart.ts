@@ -4,6 +4,9 @@ import type { ChartConfiguration } from 'chart.js'
 import { PALETTE } from '../charts'
 import { formatAmount, formatDate } from './tableModel'
 
+/** Dollars to whole cents; Math.round gives -0 for a tiny negative, which prints as -$0.00. */
+export const cents = (v: unknown): number => Math.round(Number(v) * 100) || 0
+
 /** One line of a multi-series chart. `points` may start later than the other series or be empty; a day a series has no
  * point for is a gap in its line (null), never a zero. `color` defaults to PALETTE[index]. */
 export interface BalanceSeries {
@@ -45,11 +48,11 @@ function multiSeriesConfig(series: ReadonlyArray<BalanceSeries>, ink: string, gr
       interaction: { mode: 'index', intersect: false },
       plugins: {
         legend: { display: true, position: 'bottom', labels: { color: ink, boxWidth: 12, usePointStyle: true } },
-        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${formatAmount(Math.round(Number(ctx.raw) * 100))}` } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${formatAmount(cents(ctx.raw))}` } },
       },
       scales: {
         x: { ticks: { color: ink, maxTicksLimit: 6 }, grid: { display: false } },
-        y: { ticks: { color: ink, callback: (v) => formatAmount(Math.round(Number(v) * 100)) }, grid: { color: grid } },
+        y: { ticks: { color: ink, callback: (v) => formatAmount(cents(v)) }, grid: { color: grid } },
       },
     },
   } as ChartConfiguration
@@ -85,11 +88,11 @@ export function balanceLineConfig(
       maintainAspectRatio: false,
       plugins: {
         legend: { display: false },
-        tooltip: { callbacks: { label: (ctx) => formatAmount(Math.round(Number(ctx.raw) * 100)) } },
+        tooltip: { callbacks: { label: (ctx) => formatAmount(cents(ctx.raw)) } },
       },
       scales: {
         x: { ticks: { color: ink, maxTicksLimit: 6 }, grid: { display: false } },
-        y: { ticks: { color: ink, callback: (v) => formatAmount(Math.round(Number(v) * 100)) }, grid: { color: grid } },
+        y: { ticks: { color: ink, callback: (v) => formatAmount(cents(v)) }, grid: { color: grid } },
       },
     },
   } as ChartConfiguration

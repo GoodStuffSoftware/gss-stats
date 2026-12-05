@@ -534,7 +534,7 @@ defineExpose({ root })
             </thead>
             <tbody>
               <tr v-for="r in gridViews" :key="r.debt.accountId" data-testid="compare-net-row">
-                <th scope="row">{{ debtName(r.debt) }}<span class="cp-debt-meta"> {{ money(r.debt.balanceCents ?? 0) }} at {{ formatApr(r.debt.aprBp ?? 0) }}</span></th>
+                <th scope="row">{{ debtName(r.debt) }} <span class="cp-debt-meta">{{ money(r.debt.balanceCents ?? 0) }} at {{ formatApr(r.debt.aprBp ?? 0) }}</span></th>
                 <td v-for="(c, i) in r.cells" :key="keyOf(grid.columns[i])" class="cp-num" :data-label="assetName(grid.columns[i])" data-testid="compare-net-cell">
                   <span class="cp-cell">
                     <template v-if="c.kind === 'net'"><span class="cp-cell-val" :class="c.cls">{{ c.text }}</span><span v-if="c.sub" class="cp-cell-sub">{{ c.sub }}</span></template>
@@ -696,9 +696,11 @@ defineExpose({ root })
 /* Net gain or loss: colour only with a sign and a word beside it (ADR 0014). */
 .cp-gain {
   color: rgb(var(--gain));
+  white-space: nowrap;
 }
 .cp-loss {
   color: rgb(var(--loss));
+  white-space: nowrap;
 }
 .cp-parts {
   display: flex;
@@ -776,7 +778,7 @@ defineExpose({ root })
     content: attr(data-label);
     color: rgb(var(--ink-2));
     text-align: start;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
   }
   .cp-net td .cp-cell {
     text-align: end;

@@ -16,6 +16,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ### Fixed
 - **Interest-only debt cleared in full** — using the asset now counts the interest no longer paid, as it already did for a debt cleared in part.
+- **No more "-$0.00" on balance charts** — a balance that rounds to zero now reads $0.00 on the axis and tooltip, and a gain or loss no longer breaks between its sign and amount.
 
 ## [0.100.0] — 2026-12-04
 

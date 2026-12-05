@@ -492,6 +492,12 @@ describe('ComparePanel: net gain or loss and the pair table', () => {
     expect(line).toMatch(/^Net if Old IRA covers it now: about .* at the end of 1 year/)
   })
 
+  it('the row header keeps a space between the debt name and its balance', async () => {
+    const w = await ready()
+    const th = w.get('[data-testid=compare-net-row] th').text()
+    expect(th).toMatch(/\S \$[\d,]+\.\d\d at /)
+  })
+
   it('T-V2: the tax rate later is never asked for when it can be filled', async () => {
     const w = mountPanel({ assetKey: 'bank:ira' })
     await w.get('[data-testid=compare-tick-d1]').setValue(true)

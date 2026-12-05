@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { PALETTE } from '../charts'
-import { balanceLineConfig, seriesEmpty } from './balanceChart'
+import { balanceLineConfig, cents, seriesEmpty } from './balanceChart'
 
 const HIST = [{ asOf: '2026-01-01', balanceCents: 10000 }, { asOf: '2026-02-01', balanceCents: 8000 }]
 
@@ -46,5 +46,19 @@ describe('balanceLineConfig multi series', () => {
     expect(seriesEmpty([{ label: 'a', points: [] }])).toBe(true)
     expect(seriesEmpty(series)).toBe(false)
     expect(balanceLineConfig([], false, [{ label: 'a', points: [] }]).data.labels).toEqual([])
+  })
+})
+
+describe('balance chart amounts never print a negative zero', () => {
+  it('cents() turns -0 into 0', () => {
+    expect(Object.is(cents(-0.001), 0)).toBe(true)
+    expect(cents(-0)).toBe(0)
+    expect(cents(12.34)).toBe(1234)
+    expect(cents(-5)).toBe(-500)
+  })
+  it('the axis tick for a tiny negative reads $0.00, not -$0.00', () => {
+    const c = balanceLineConfig(HIST, false)
+    const tick = (c.options?.scales as any).y.ticks.callback as (v: number) => string
+    expect(tick(-0.001)).not.toMatch(/[-−]/)
   })
 })
