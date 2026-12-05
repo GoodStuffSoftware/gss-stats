@@ -142,9 +142,9 @@ describe('ComparePanel', () => {
     // 2: $2,000 -> $400 + $100 + $200 = $700; $1,300 in hand.
     expect(w.get('[data-testid=compare-s2-text]').text()).toBe('Withdrawing $2,000.00: about $400.00 federal tax, about $100.00 state tax, about $200.00 penalty; about $1,300.00 in hand.')
     // 3: 2000 x 1.1^5 = 3221.02; a taxable investment is taxed on the growth only: 2000 + 1221.02 x 0.8 = 2976.82.
-    expect(w.get('[data-testid=compare-s3-text]').text()).toBe('Left in Brokerage A, $2,000.00 would grow to about $3,221.02 in 5 years at 10% (about $2,976.82 after 20% tax later).')
-    // 4: $1,300 in hand but only the $1,000 debt takes any: $1,000 goes to it, $300 stays in hand; $0 interest remains: a difference of $58.98.
-    expect(w.get('[data-testid=compare-s4-text]').text().replace(/\s+/g, ' ')).toBe('Putting about $1,000.00 toward the ticked debts (about $300.00 of the cash in hand stays in hand) leaves about $0.00 in interest over 5 years, a difference of about $58.98 from $58.98.')
+    expect(w.get('[data-testid=compare-s3-text]').text()).toBe('Left in Brokerage A, $2,000.00 would grow to about $3,221.02 in 5 years at 10% (about $2,976.82 after 20% tax later on the growth).')
+    // 4: $1,300 in hand but only the $1,000 debt takes any: $1,000 goes to it, $300 stays in hand; the plan's S4 reads from and to: $58.98 to $0.00.
+    expect(w.get('[data-testid=compare-s4-text]').text().replace(/\s+/g, ' ')).toBe('Putting about $1,000.00 toward the ticked debts (about $300.00 of the cash in hand stays in hand) brings them to $0 now. Their interest over 5 years goes from about $58.98 to $0.00, about $58.98 less.')
     expect(w.find('[data-testid=compare-chart]').exists()).toBe(true)
     expect(w.findAll('[data-testid=compare-table-row]').map((r) => r.get('th').text())).toEqual(['1', '5'])
     expect(w.get('[data-testid=compare-crossing]').text()).toContain('do not cross')
