@@ -14,7 +14,7 @@ const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
   aprBp: null, creditLimitCents: null, aprSource: null, debtType: 'card', debtTypeFrom: 'account', ...o,
 })
-const ira = (o: Partial<AssetRow> = {}) => asset({ id: 'ira', assetType: 'retirement', taxType: 'retirement', balanceCents: 5_000_000, ...o })
+const ira = (o: Partial<AssetRow> & { id?: string } = {}) => asset({ id: 'ira', assetType: 'retirement', taxType: 'retirement', balanceCents: 5_000_000, ...o })
 const card = (o: Partial<DebtRow> = {}) => debt({ accountId: 'd1', balanceCents: 1_000_000, aprBp: 1200, ...o })
 const RATES = { federalPct: 20, statePct: 5, penaltyPct: 10, returnPct: 10, taxLaterPct: 25, penaltyLaterPct: 10 }
 const pair = (o: Partial<PairInput> = {}): PairInput => ({ asset: ira(), debt: card(), hh: null, now: NOW, years: 1, paymentCents: null, typed: RATES, ...o })

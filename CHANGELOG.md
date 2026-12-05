@@ -6,6 +6,13 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Net gain or loss in the what-if** — each debt under "Debts to cover" shows the estimated net of covering it from the picked asset, and a new table shows that net for every asset and debt, green with + for a gain and red with − for a loss.
+- **Later tax and penalty filled in** — the tax rate later starts from your current tax estimate, a new penalty-later box follows the age rule at the end of the years, and both can be typed over.
+
+### Fixed
+- **Interest-only debt cleared in full** — using the asset now counts the interest no longer paid, as it already did for a debt cleared in part.
+
 ## [0.100.0] — 2026-12-04
 
 ### Added
