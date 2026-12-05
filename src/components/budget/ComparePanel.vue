@@ -534,7 +534,7 @@ defineExpose({ root })
             </thead>
             <tbody>
               <tr v-for="r in gridViews" :key="r.debt.accountId" data-testid="compare-net-row">
-                <th scope="row">{{ debtName(r.debt) }} <span class="cp-debt-meta">{{ money(r.debt.balanceCents ?? 0) }} at {{ formatApr(r.debt.aprBp ?? 0) }}</span></th>
+                <th scope="row">{{ debtName(r.debt) }} <span class="cp-debt-meta"><span class="cp-nw">{{ money(r.debt.balanceCents ?? 0) }}</span> <span class="cp-nw">at {{ formatApr(r.debt.aprBp ?? 0) }}</span></span></th>
                 <td v-for="(c, i) in r.cells" :key="keyOf(grid.columns[i])" class="cp-num" :data-label="assetName(grid.columns[i])" data-testid="compare-net-cell">
                   <span class="cp-cell">
                     <template v-if="c.kind === 'net'"><span class="cp-cell-val" :class="c.cls">{{ c.text }}</span><span v-if="c.sub" class="cp-cell-sub">{{ c.sub }}</span></template>
@@ -735,6 +735,15 @@ defineExpose({ root })
 }
 .cp-net th[scope='row'] {
   overflow-wrap: anywhere;
+}
+.cp-net .cp-nw {
+  white-space: nowrap;
+}
+@media (min-width: 640px) {
+  .cp-net th[scope='row'] {
+    min-width: 11rem;
+    overflow-wrap: normal;
+  }
 }
 .cp-net td .cp-cell {
   display: inline-block;
