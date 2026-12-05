@@ -177,6 +177,12 @@ describe('penaltyFromBirthYear', () => {
     expect(penaltyFromBirthYear(1970, new Date(2030, 5, 29)).pct).toBe(10)
     expect(penaltyFromBirthYear(1970, new Date(2030, 5, 30))).toEqual({ pct: 0, label: 'over 59½, from your birth year' })
   })
+  it('at a later date the label speaks of then (the what-if horizon end)', () => {
+    // Born 1969: 59½ falls between 2028-07-01 and 2029-06-30.
+    expect(penaltyFromBirthYear(1969, new Date(2027, 11, 2), 'then')).toEqual({ pct: 10, label: 'still under 59½ then, from your birth year' })
+    expect(penaltyFromBirthYear(1969, new Date(2031, 11, 2), 'then')).toEqual({ pct: 0, label: 'over 59½ by then, from your birth year' })
+    expect(penaltyFromBirthYear(1969, new Date(2028, 11, 2), 'then')).toEqual({ pct: 10, label: 'turns 59½ around then; depends on the birth date' })
+  })
 })
 
 describe('wording', () => {

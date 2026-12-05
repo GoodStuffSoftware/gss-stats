@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { breakEvenReturnPct, defaultWithdrawCents, runWhatIf, validateInput, withdrawalBreakdown, type CompareInput, type DebtInput } from './whatIf'
+import { breakEvenReturnPct, defaultWithdrawCents, netParts, runWhatIf, validateInput, withdrawalBreakdown, type CompareInput, type DebtInput } from './whatIf'
 
 // All numbers are made up. Cents everywhere. The worked values are in the comments; every figure was done by hand first.
 const card = (o: Partial<DebtInput> = {}): DebtInput => ({ label: 'Card A', balanceCents: 100_000, aprBp: 1200, paymentCents: 10_000, ...o })
@@ -138,17 +138,16 @@ describe('the crossing year', () => {
 
 describe('break-even return', () => {
   // Asset $1,000 at B = W, no tax, a $1,000 debt at 12% with the payment empty (interest only), Y = 1.
-  // Keep: asset 1000(1+r) minus the debt that stays at 1000 -> value 1000 r. Use: the cash clears the debt, nothing is left in the
-  // asset, and an empty payment on a $0 debt pays nothing -> value 0. Equal only at r = 0.
+  // Keep: 1000 r. Use: the cash clears the debt and keeps the $120 of interest Keep pays -> 120. Equal at r = 12%.
   const inside = base({ assetBalanceCents: 100_000, withdrawCents: 100_000, federalPct: 0, statePct: 0, penaltyPct: 0, debts: [card({ paymentCents: null })] })
   it('inside the range: found by bisection', () => {
-    expect(Math.abs(breakEvenReturnPct(inside)!)).toBe(0)
-    expect(Math.abs(runWhatIf(inside).breakEvenPct!)).toBe(0)
+    expect(breakEvenReturnPct(inside)).toBe(12)
+    expect(runWhatIf(inside).breakEvenPct).toBe(12)
   })
-  it('the values match the hand formulas at 10% (Keep 1000 r, Use 0)', () => {
+  it('the values match the hand formulas at 10% (Keep 1000 r = 100, Use 120)', () => {
     const r = runWhatIf({ ...inside, returnPct: 10 })
-    expect(r.table[0].keepCents).toBe(Math.round(1000 * 0.1 * 100))
-    expect(r.table[0].useCents).toBe(0)
+    expect(r.table[0].keepCents).toBe(10_000)
+    expect(r.table[0].useCents).toBe(12_000)
   })
   it('an amount of 0, or no debt, gives no break-even and no crossing (the paths are equal at every return)', () => {
     const zero = runWhatIf(base({ withdrawCents: 0 }))
@@ -302,5 +301,76 @@ describe('the default amount is the smallest that covers', () => {
       }
     }
     expect(bad).toEqual([])
+  })
+})
+
+describe('net gain or loss (netParts)', () => {
+  // All made up. A: a $50,000 retirement asset, a $10,000 interest-only debt at 12%, 20/5/10 now, 10% return, 25% tax and 10% penalty later, Y = 1.
+  const A: CompareInput = { assetBalanceCents: 5_000_000, withdrawCents: 1_538_461, federalPct: 20, statePct: 5, penaltyPct: 10, returnPct: 10, taxLaterPct: 25, penaltyLaterPct: 10, laterBase: 'all', years: 1, debts: [card({ balanceCents: 1_000_000, aprBp: 1200, paymentCents: null })] }
+  const B: CompareInput = { assetBalanceCents: 500_000, withdrawCents: 120_000, federalPct: 0, statePct: 0, penaltyPct: 0, returnPct: 12, taxLaterPct: 0, penaltyLaterPct: 0, years: 1, debts: [card({ balanceCents: 120_000, aprBp: 0, paymentCents: 10_000 })] }
+  const C: CompareInput = { assetBalanceCents: 2_000_000, withdrawCents: 100_000, federalPct: 0, statePct: 0, penaltyPct: 0, returnPct: 10, taxLaterPct: 20, penaltyLaterPct: 0, laterBase: 'growth', years: 1, debts: [card({ balanceCents: 100_000, aprBp: 2400, paymentCents: null })] }
+  const D: CompareInput = { ...A, assetBalanceCents: 100_000, withdrawCents: 100_000, debts: [card({ balanceCents: 100_000, aprBp: 1200, paymentCents: null })] }
+  const L: CompareInput = { ...A, penaltyLaterPct: 0, debts: [card({ balanceCents: 1_000_000, aprBp: 600, paymentCents: null })] }
+
+  it('A: a retirement asset covering an interest-only debt is a gain of $200.00', () => {
+    expect(netParts(A)).toEqual({ netCents: 20_000, interestSavedCents: 120_000, taxNowCents: 538_461, growthGivenCents: 153_846, laterAvoidedCents: 592_307, freedGrowthCents: 0, coveredCents: 1_000_000, debtCents: 1_000_000 })
+  })
+  it('a typed tax later of 30 overrides the default', () => {
+    const r = netParts({ ...A, taxLaterPct: 30 })
+    expect(r.netCents).toBe(104_616)
+    expect(r.laterAvoidedCents).toBe(676_923)
+  })
+  it('L: a lower debt rate and no penalty later is a loss of $2,092.30', () => {
+    const r = netParts(L)
+    expect(r.netCents).toBe(-209_230)
+    expect(r.interestSavedCents).toBe(60_000)
+    expect(r.laterAvoidedCents).toBe(423_077)
+  })
+  it('B: savings at a typed 12% with a freed payment: a loss of $79.35, of which $64.65 is growth on freed-up payments', () => {
+    const r = netParts(B)
+    expect(r.netCents).toBe(-7_935)
+    expect(r.growthGivenCents).toBe(14_400)
+    expect(r.freedGrowthCents).toBe(6_465)
+    expect(r.interestSavedCents).toBe(0)
+    expect(r.taxNowCents).toBe(0)
+  })
+  it('B0: the same at the cash default return of 0 is even, every part 0', () => {
+    expect(netParts({ ...B, returnPct: 0 })).toEqual({ netCents: 0, interestSavedCents: 0, taxNowCents: 0, growthGivenCents: 0, laterAvoidedCents: 0, freedGrowthCents: 0, coveredCents: 120_000, debtCents: 120_000 })
+  })
+  it('C: a taxable investment is taxed on the growth only', () => {
+    const r = netParts(C)
+    expect(r.netCents).toBe(16_000)
+    expect(r.laterAvoidedCents).toBe(2_000)
+    expect(r.growthGivenCents).toBe(10_000)
+    expect(r.interestSavedCents).toBe(24_000)
+  })
+  it('D: an asset that cannot cover the whole debt uses the whole balance and says how much it covers', () => {
+    const r = netParts(D)
+    expect(r.netCents).toBe(1_300)
+    expect(r.coveredCents).toBe(65_000)
+    expect(r.debtCents).toBe(100_000)
+    expect(r.taxNowCents).toBe(35_000)
+    expect(r.laterAvoidedCents).toBe(38_500)
+  })
+  it('the five parts add up to the net', () => {
+    for (const inp of [A, { ...A, taxLaterPct: 30 }, L, B, { ...B, returnPct: 0 }, C, D]) {
+      const r = netParts(inp)
+      expect(r.interestSavedCents + r.freedGrowthCents - r.taxNowCents - r.growthGivenCents + r.laterAvoidedCents).toBe(r.netCents)
+    }
+  })
+  it('runWhatIf carries the same net and the after-tax grown amount of both later parts', () => {
+    const r = runWhatIf(A)
+    expect(r.net).toEqual(netParts(A))
+    expect(r.grownAfterTaxCents).toBe(1_100_000) // 1,538,461 x 1.1 = 1,692,307.1; x 0.65 = 1,099,999.6
+    expect(runWhatIf(C).grownAfterTaxCents).toBe(108_000) // 110,000 less 20% of the 10,000 growth
+  })
+  it('refuses a negative penalty later, and tax plus penalty later over 100%', () => {
+    expect(validateInput({ ...A, penaltyLaterPct: -1 })).toMatch(/negative/)
+    expect(validateInput({ ...A, taxLaterPct: 95, penaltyLaterPct: 10 })).toMatch(/later cannot add up to more than 100%/)
+    expect(() => netParts({ ...A, penaltyLaterPct: -1 })).toThrow(/negative/)
+  })
+  it('without the new fields a path is valued as before (penalty later 0, all)', () => {
+    const old = base({ returnPct: 10, taxLaterPct: 25 })
+    expect(runWhatIf(old)).toEqual(runWhatIf({ ...old, penaltyLaterPct: 0, laterBase: 'all' }))
   })
 })

@@ -122,13 +122,14 @@ export function solveWithdrawCents(debtCents: number, balanceCents: number, f: (
 
 /**
  * The early-withdrawal penalty from a birth year alone (no birth month): age 59 and a half falls between July 1 of year+59 and
- * June 30 of year+60.
+ * June 30 of year+60. `at` is the date asked about; `when` only picks the label's tense ('then' = a date ahead, the what-if's horizon end).
  */
-export function penaltyFromBirthYear(birthYear: number, now: Date): { pct: 10 | 0; label: string } {
-  const today = now.getFullYear() * 10000 + (now.getMonth() + 1) * 100 + now.getDate()
-  if (today < (birthYear + 59) * 10000 + 701) return { pct: 10, label: 'under 59½, from your birth year' }
-  if (today >= (birthYear + 60) * 10000 + 630) return { pct: 0, label: 'over 59½, from your birth year' }
-  return { pct: 10, label: 'turns 59½ around now; depends on the birth date' }
+export function penaltyFromBirthYear(birthYear: number, at: Date, when: 'now' | 'then' = 'now'): { pct: 10 | 0; label: string } {
+  const today = at.getFullYear() * 10000 + (at.getMonth() + 1) * 100 + at.getDate()
+  const then = when === 'then'
+  if (today < (birthYear + 59) * 10000 + 701) return { pct: 10, label: then ? 'still under 59½ then, from your birth year' : 'under 59½, from your birth year' }
+  if (today >= (birthYear + 60) * 10000 + 630) return { pct: 0, label: then ? 'over 59½ by then, from your birth year' : 'over 59½, from your birth year' }
+  return { pct: 10, label: then ? 'turns 59½ around then; depends on the birth date' : 'turns 59½ around now; depends on the birth date' }
 }
 
 /** The table for the year the estimate is made in (see tableFor). */

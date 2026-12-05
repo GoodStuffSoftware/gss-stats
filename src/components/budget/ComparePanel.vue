@@ -16,7 +16,7 @@
 import { computed, ref, watch } from 'vue'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { PALETTE } from '../../lib/charts'
-import { federalAuto, federalBasisCents, isHsa, PAY_LABEL, penaltyAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
+import { federalAuto, federalBasisCents, isHsa, laterBaseFor, PAY_LABEL, penaltyAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
 import { householdFor } from '../../lib/budget/taxEstimate'
 import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
@@ -67,7 +67,7 @@ const nowDate = computed(() => props.now ?? new Date())
 const household = computed(() => (asset.value ? householdFor(asset.value.personId, props.taxProfiles) : null))
 const stateDefault = computed(() => (asset.value ? stateAuto(asset.value, household.value) : null))
 const penaltyDefault = computed(() => (asset.value ? penaltyAuto(asset.value, household.value, nowDate.value) : null))
-const taxLaterDefault = computed(() => (asset.value ? taxLaterAuto(asset.value) : null))
+const taxLaterDefault = computed(() => (asset.value ? taxLaterAuto(asset.value, { federalPct: null, statePct: null, hh: household.value }) : null)) // stage 2: follow the federal and state boxes
 const returnDefault = computed(() => (asset.value ? returnAuto(asset.value) : null))
 const noteIf = (touched: boolean, text: string, auto: { text: string; label: string } | null) => (!touched && auto !== null && text === auto.text ? auto.label : null)
 const federalNote = computed(() => noteIf(federalTouched.value, federalText.value, federalDefault.value))
@@ -199,6 +199,7 @@ function model(zeroFill: boolean): CompareInput | null {
     penaltyPct: penalty.value ?? 0,
     returnPct: returnPct.value ?? 0,
     taxLaterPct: taxLater.value ?? 0,
+    laterBase: laterBaseFor(a),
     years: years.value ?? 5,
     debts: tickedDebts.value.map((d) => ({ label: debtName(d), balanceCents: d.balanceCents ?? 0, aprBp: d.aprBp ?? 0, paymentCents: payment(d) ?? null })),
   }

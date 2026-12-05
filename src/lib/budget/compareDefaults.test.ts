@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_W_CENTS, federalAuto, federalBasisCents, PAY_LABEL, penaltyAuto, returnAuto, stateAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from './compareDefaults'
+import { DEFAULT_W_CENTS, federalAuto, federalBasisCents, laterBaseFor, PAY_LABEL, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from './compareDefaults'
 import { householdFor } from './taxEstimate'
 import { defaultWithdrawCents } from './whatIf'
 import type { AssetRow, AssetType, TaxProfile, TaxType } from './types'
@@ -48,7 +48,7 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
     expect(f.text).toBe('12')
     expect(f.label).toBe('federal estimate from your 2025 W-2 and 2026 brackets, single, standard deduction, withdrawal counted as income; an estimate, not tax advice')
     expect(federalAuto(asset('retirement', 'retirement'), null, 10_000, NOW)).toBeNull()
-    expect(federalAuto(asset('investment', 'taxable'), HH, 10_000, NOW)).toBeNull()
+    expect(federalAuto(asset('investment', 'taxable'), HH, 10_000, NOW)?.text).toBe('0') // taxable account: today's balance is the cost basis
     expect(federalAuto(asset('property', 'retirement'), HH, 10_000, NOW)).toBeNull()
   })
   it('stateAuto: 0 for taxable cash, the withholding average for a retirement account, blank without state boxes', () => {
@@ -58,10 +58,11 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
     expect(stateAuto(asset('retirement', 'retirement'), householdFor('p1', [{ ...PROFILE, stateWagesCents: null, stateTaxCents: null }]))).toBeNull()
     expect(stateAuto(asset('retirement', 'retirement'), null)).toBeNull()
   })
-  it('returnAuto: the long-run figure for an investment or retirement asset, blank for the rest', () => {
+  it('returnAuto: the long-run figure for an investment or retirement asset, 0 for cash or savings, blank for property', () => {
     expect(returnAuto(asset('investment', 'taxable'))?.text).toBe('10.02')
     expect(returnAuto(asset('retirement', 'retirement'))?.label).toContain('not a forecast')
-    for (const t of ['cash', 'savings', 'property'] as AssetType[]) expect(returnAuto(asset(t, 'taxable'))).toBeNull()
+    expect(returnAuto(asset('property', 'taxable'))).toBeNull()
+    for (const t of ['cash', 'savings'] as AssetType[]) expect(returnAuto(asset(t, 'taxable'))).toEqual({ text: '0', label: 'cash or savings: 0% unless you type its interest rate' })
   })
   it('federalBasisCents: a typed amount counts as typed (empty as 0); untouched it solves for the ticked debts or uses the default', () => {
     const a = { ...asset('retirement', 'retirement'), balanceCents: 500_000 }
@@ -77,11 +78,15 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
 })
 
 describe('taxNowAuto', () => {
-  it('is 0 for taxable cash and savings, and blank for every other asset', () => {
+  it('is 0 for taxable cash, savings and investments, and blank for every other asset', () => {
     const zero = { text: '0', label: 'cash or savings: no income tax to take it out' }
     expect(taxNowAuto(asset('cash', 'taxable'))).toEqual(zero)
     expect(taxNowAuto(asset('savings', 'taxable'))).toEqual(zero)
-    expect(taxNowAuto(asset('investment', 'taxable'))).toBeNull()
+    const basis = taxNowAuto(asset('investment', 'taxable'))!
+    expect(basis.text).toBe('0')
+    expect(basis.label).toContain('cost basis')
+    expect(federalAuto(asset('investment', 'taxable'), null, 10_000, NOW)?.text).toBe('0')
+    expect(stateAuto(asset('investment', 'taxable'), null)?.text).toBe('0')
     expect(taxNowAuto(asset('retirement', 'retirement'))).toBeNull()
     expect(taxNowAuto(asset('property', 'taxable'))).toBeNull()
     expect(taxNowAuto(asset('savings', 'retirement'))).toBeNull()
@@ -89,12 +94,64 @@ describe('taxNowAuto', () => {
 })
 
 describe('taxLaterAuto', () => {
-  it('is blank for a retirement account and 0 for the rest, each with its label', () => {
-    expect(taxLaterAuto(asset('retirement', 'retirement'))).toBeNull()
-    expect(taxLaterAuto(asset('savings', 'taxable'))).toEqual({ text: '0', label: 'cash or savings: no tax later' })
-    expect(taxLaterAuto(asset('cash', 'taxable'))).toEqual({ text: '0', label: 'cash or savings: no tax later' })
-    expect(taxLaterAuto(asset('property', 'taxable'))).toEqual({ text: '0', label: 'tax on a sale is not counted' })
-    expect(taxLaterAuto(asset('investment', 'taxable'))).toEqual({ text: '0', label: 'tax on gains is not counted' })
+  const none = { federalPct: null, statePct: null, hh: null }
+  it('a retirement account: the federal + state rate now, blank until both are known', () => {
+    const o = { federalPct: 20, statePct: 5, hh: HH }
+    expect(taxLaterAuto(asset('retirement', 'retirement'), o)).toEqual({ text: '25', label: 'federal + state rate now, taken from your current tax estimate; an estimate, not tax advice' })
+    expect(taxLaterAuto(asset('savings', 'retirement'), o)?.text).toBe('25')
+    expect(taxLaterAuto(asset('retirement', 'retirement'), { ...o, federalPct: null })).toBeNull()
+    expect(taxLaterAuto(asset('retirement', 'retirement'), { ...o, statePct: null })).toBeNull()
+    expect(taxLaterAuto(asset('retirement', 'retirement'), none)).toBeNull()
+  })
+  it('a taxable investment: the 15% gains rate plus the W-2 state rate, on the growth only', () => {
+    const withState = taxLaterAuto(asset('investment', 'taxable'), { ...none, hh: { ...HH, stateRatePct: 4.5 } })!
+    expect(withState.text).toBe('19.5')
+    expect(withState.label).toContain('on the growth only')
+    expect(withState.label).toContain('cost basis')
+    const noState = taxLaterAuto(asset('investment', 'taxable'), none)!
+    expect(noState.text).toBe('15')
+    expect(noState.label).toContain('no state rate on file')
+    expect(taxLaterAuto(asset('investment', 'taxable'), { ...none, hh: { ...HH, stateRatePct: null } })?.text).toBe('15')
+  })
+  it('cash, savings and property: 0, each with its label', () => {
+    expect(taxLaterAuto(asset('savings', 'taxable'), none)).toEqual({ text: '0', label: 'cash or savings: no tax later' })
+    expect(taxLaterAuto(asset('cash', 'taxable'), none)).toEqual({ text: '0', label: 'cash or savings: no tax later' })
+    expect(taxLaterAuto(asset('property', 'taxable'), none)).toEqual({ text: '0', label: 'tax on a sale is not counted' })
+  })
+})
+
+describe('penaltyLaterAuto', () => {
+  // Born 1969: 59½ falls between 2028-07-01 and 2029-06-30. NOW is 2026-12-02.
+  const hhBorn = (birthYear: number | null) => ({ ...HH, birthYear })
+  const ret = asset('retirement', 'retirement')
+  it('a retirement account follows the age rule at the end of the years', () => {
+    expect(penaltyLaterAuto(ret, hhBorn(1969), NOW, 1)).toEqual({ text: '10', label: '10% penalty later: still under 59½ then, from your birth year; an estimate, not tax advice' })
+    const mid = penaltyLaterAuto(ret, hhBorn(1969), NOW, 2)
+    expect(mid.text).toBe('10')
+    expect(mid.label).toContain('around then')
+    expect(penaltyLaterAuto(ret, hhBorn(1969), NOW, 5)).toEqual({ text: '0', label: '0% penalty later: over 59½ by then, from your birth year; an estimate, not tax advice' })
+  })
+  it('no birth year: the penalty now is taken as still due', () => {
+    expect(penaltyLaterAuto(ret, null, NOW, 5)).toEqual({ text: '10', label: 'retirement account: 10% penalty taken as still due then; no birth year on file' })
+    expect(penaltyLaterAuto(ret, hhBorn(null), NOW, 5).text).toBe('10')
+    expect(penaltyLaterAuto(asset('savings', 'retirement'), null, NOW, 5)).toEqual({ text: '20', label: 'health savings account: 20% penalty taken as still due then; no birth year on file' })
+  })
+  it('an HSA follows the age-65 rule at the end of the years', () => {
+    const hsa = asset('savings', 'retirement')
+    expect(penaltyLaterAuto(hsa, hhBorn(1962), NOW, 1).text).toBe('20')
+    expect(penaltyLaterAuto(hsa, hhBorn(1962), NOW, 1).label).toContain('turns 65 around then')
+    expect(penaltyLaterAuto(hsa, hhBorn(1962), NOW, 3).text).toBe('0')
+    expect(penaltyLaterAuto(hsa, hhBorn(1970), NOW, 3).text).toBe('20')
+  })
+  it('cash, a taxable account and property: no penalty later', () => {
+    for (const a of [asset('cash', 'taxable'), asset('investment', 'taxable'), asset('property', 'taxable')]) expect(penaltyLaterAuto(a, HH, NOW, 5)).toEqual({ text: '0', label: 'no penalty later' })
+  })
+})
+
+describe('laterBaseFor', () => {
+  it('growth for a taxable investment, all for the rest', () => {
+    expect(laterBaseFor(asset('investment', 'taxable'))).toBe('growth')
+    for (const a of [asset('retirement', 'retirement'), asset('savings', 'retirement'), asset('cash', 'taxable'), asset('savings', 'taxable')]) expect(laterBaseFor(a)).toBe('all')
   })
 })
 
@@ -105,7 +162,8 @@ describe('labels', () => {
     const all = [...Object.values(PAY_LABEL), withdrawAutoLabel()]
     for (const t of types) for (const x of taxes) {
       const a = asset(t, x)
-      for (const v of [penaltyAuto(a), penaltyAuto(a, HH, NOW), taxNowAuto(a), taxLaterAuto(a), federalAuto(a, HH, 10_000, NOW), stateAuto(a, HH), returnAuto(a)]) if (v) all.push(v.label)
+      const o = { federalPct: 20, statePct: 5, hh: HH }
+      for (const v of [penaltyAuto(a), penaltyAuto(a, HH, NOW), taxNowAuto(a), taxLaterAuto(a, o), taxLaterAuto(a, { federalPct: null, statePct: null, hh: null }), penaltyLaterAuto(a, HH, NOW, 1), penaltyLaterAuto(a, HH, NOW, 5), penaltyLaterAuto(a, null, NOW, 5), federalAuto(a, HH, 10_000, NOW), stateAuto(a, HH), returnAuto(a)]) if (v) all.push(v.label)
     }
     for (const label of all) expect(label).not.toMatch(GUARD)
   })

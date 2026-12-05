@@ -38,18 +38,66 @@ export function penaltyAuto(a: AssetRow, hh?: Household | null, now?: Date): Aut
   return { text: '0', label: 'no penalty on a taxable account' }
 }
 
-/** Federal and state tax now: 0 only for taxable cash or savings (the money is already after tax); every other asset waits for a typed rate. */
+/** Federal and state tax now: 0 for taxable cash or savings (the money is already after tax) and for a taxable investment (today's balance
+ * is taken as the cost basis, so taking it out has no gain); every other asset waits for a typed rate. */
 export function taxNowAuto(a: AssetRow): AutoValue | null {
   if (a.taxType === 'taxable' && isCashLike(a)) return { text: '0', label: 'cash or savings: no income tax to take it out' }
+  if (a.taxType === 'taxable' && a.assetType === 'investment') return { text: '0', label: 'taxable account: today’s balance taken as the cost basis, so no gains tax to take it out; an estimate, not tax advice' }
   return null
 }
 
-/** Tax rate later: blank for a retirement tax type (a typed rate); 0 for the rest, with the reason. */
-export function taxLaterAuto(a: AssetRow): AutoValue | null {
-  if (isRetirement(a)) return null
+/** Federal long-term capital gains rate, middle bracket (percent). A taxable account's gains are taxed at this plus the state rate. */
+export const GAINS_RATE_PCT = 15
+
+/**
+ * Tax rate later. A retirement tax type (incl. an HSA): the federal + state rate now (`o`), null until both are known. A taxable investment:
+ * the gains rate plus the W-2 state rate, on the growth only. Cash or savings: 0. Property and the rest: 0, not counted.
+ */
+export function taxLaterAuto(a: AssetRow, o: { federalPct: number | null; statePct: number | null; hh: Household | null }): AutoValue | null {
+  if (isRetirement(a)) {
+    const { federalPct, statePct } = o
+    if (federalPct === null || statePct === null || Number.isNaN(federalPct) || Number.isNaN(statePct)) return null
+    return { text: rateText(federalPct + statePct), label: 'federal + state rate now, taken from your current tax estimate; an estimate, not tax advice' }
+  }
   if (isCashLike(a)) return { text: '0', label: 'cash or savings: no tax later' }
   if (a.assetType === 'property') return { text: '0', label: 'tax on a sale is not counted' }
+  if (a.assetType === 'investment') {
+    const s = o.hh?.stateRatePct ?? null
+    if (s === null) return { text: rateText(GAINS_RATE_PCT), label: '15% federal long-term gains, on the growth only; no state rate on file; today’s balance taken as the cost basis; an estimate, not tax advice' }
+    return { text: rateText(GAINS_RATE_PCT + s), label: `${rateText(GAINS_RATE_PCT + s)}%: 15% federal long-term gains + ${rateText(s)}% state from your W-2, on the growth only; today’s balance taken as the cost basis; an estimate, not tax advice` }
+  }
   return { text: '0', label: 'tax on gains is not counted' }
+}
+
+/**
+ * Penalty later: the penalty rule of `penaltyAuto` at the end of the what-if's years (`years` from `now`). No birth year on file: the
+ * penalty now, taken as still due then.
+ */
+export function penaltyLaterAuto(a: AssetRow, hh: Household | null, now: Date, years: number): AutoValue {
+  const then = new Date(now.getFullYear() + years, now.getMonth(), now.getDate())
+  const hasBirth = !!hh && hh.birthYear !== null
+  if (isHsa(a)) {
+    if (hasBirth) {
+      const age = then.getFullYear() - (hh as Household).birthYear!
+      if (age >= 66) return { text: '0', label: 'health savings account: no 20% penalty from age 65 by then, from your birth year; an estimate, not tax advice' }
+      if (age === 65) return { text: '20', label: 'health savings account: 20% penalty; turns 65 around then, depends on the birth date; an estimate, not tax advice' }
+      return { text: '20', label: 'health savings account: 20% penalty later on a non-medical withdrawal before 65, from your birth year; an estimate, not tax advice' }
+    }
+    return { text: '20', label: 'health savings account: 20% penalty taken as still due then; no birth year on file' }
+  }
+  if (isRetirement(a)) {
+    if (hasBirth) {
+      const p = penaltyFromBirthYear((hh as Household).birthYear!, then, 'then')
+      return { text: String(p.pct), label: `${p.pct}% penalty later: ${p.label}; an estimate, not tax advice` }
+    }
+    return { text: '10', label: 'retirement account: 10% penalty taken as still due then; no birth year on file' }
+  }
+  return { text: '0', label: 'no penalty later' }
+}
+
+/** What the tax later is charged on: the whole asset (retirement, HSA, cash), or only its growth from today (a taxable investment). */
+export function laterBaseFor(a: AssetRow): 'all' | 'growth' {
+  return a.taxType === 'taxable' && a.assetType === 'investment' ? 'growth' : 'all'
 }
 
 /** The note under a prefilled payment, by where the server took it from (budgetDb.ts mapMinPayment). */
@@ -111,8 +159,9 @@ export function stateAuto(a: AssetRow, hh: Household | null): AutoValue | null {
   return { text: rateText(hh.stateRatePct), label: `state estimate from W-2 withholding (Box 17 / Box 16), ${hh.w2Year}; an average rate, not your bracket; an estimate, not tax advice` }
 }
 
-/** Expected yearly return: the long-run US stock average for an investment or retirement asset; blank for the rest. */
+/** Expected yearly return: the long-run US stock average for an investment or retirement asset; 0 for cash or savings (until its rate is typed); blank for the rest. */
 export function returnAuto(a: AssetRow): AutoValue | null {
+  if (isCashLike(a)) return { text: '0', label: 'cash or savings: 0% unless you type its interest rate' }
   if (a.assetType !== 'investment' && a.assetType !== 'retirement') return null
   return { text: rateText(LONG_RUN_RETURN.pct), label: `long-run US stock average ${LONG_RUN_RETURN.span} (Damodaran, NYU Stern), compounded; not your account and not a forecast` }
 }

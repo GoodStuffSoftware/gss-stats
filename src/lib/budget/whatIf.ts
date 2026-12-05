@@ -14,7 +14,7 @@ import { solveWithdrawCents } from './taxEstimate'
 // interest out of pocket, and the interest Use-the-asset does not have to pay, against what Keep-both pays on the full
 // balance, is kept as cash in Use's value (not invested, no growth). So the lines, years table, crossing and break-even
 // count the same money the interest sentence does.
-// Shown value of a path at a month: asset x (1 - tax later) + S - the debts still owed.
+// Shown value of a path at a month: asset x (1 - tax and penalty later) - gains tax later on the asset's growth + S + kept - the debts still owed.
 // Internal steps stay in unrounded cents; every figure that leaves this file is rounded to a whole cent.
 // No tax on S's growth, a fixed APR and return, monthly compounding, no new borrowing.
 
@@ -41,6 +41,10 @@ export interface CompareInput {
   penaltyPct: number
   returnPct: number
   taxLaterPct: number
+  /** Penalty later, percent (default 0). Charged on the whole asset at the horizon end. */
+  penaltyLaterPct?: number
+  /** 'all': tax and penalty later on the whole asset (retirement, HSA). 'growth': gains tax on the asset's growth since month 0, penalty on the whole (taxable investment). Default 'all'. */
+  laterBase?: 'all' | 'growth'
   years: number
   /** In payoff order: the cash pays the first one first. */
   debts: DebtInput[]
@@ -48,15 +52,23 @@ export interface CompareInput {
 
 const finite = (n: number) => typeof n === 'number' && Number.isFinite(n)
 
+/** Tax and penalty later as two shares of the asset's value: `all` of the whole value, `gain` of its growth since the path's start. */
+function laterShares(inp: CompareInput): { all: number; gain: number } {
+  const penalty = (inp.penaltyLaterPct ?? 0) / 100
+  const tax = inp.taxLaterPct / 100
+  return (inp.laterBase ?? 'all') === 'growth' ? { all: penalty, gain: tax } : { all: tax + penalty, gain: 0 }
+}
+
 /** The reason an input can't be run, or null. Negative values, a return of -100% or less, and more than 30 years are refused. */
 export function validateInput(inp: CompareInput): string | null {
-  const nums = [inp.assetBalanceCents, inp.withdrawCents, inp.federalPct, inp.statePct, inp.penaltyPct, inp.returnPct, inp.taxLaterPct, inp.years]
+  const nums = [inp.assetBalanceCents, inp.withdrawCents, inp.federalPct, inp.statePct, inp.penaltyPct, inp.returnPct, inp.taxLaterPct, inp.penaltyLaterPct ?? 0, inp.years]
   if (!nums.every(finite)) return 'Every number must be a number.'
   if (!Number.isInteger(inp.years) || inp.years < 1 || inp.years > MAX_YEARS) return `Years must be a whole number from 1 to ${MAX_YEARS}.`
   if (inp.assetBalanceCents < 0 || inp.withdrawCents < 0) return 'Amounts cannot be negative.'
-  if (inp.federalPct < 0 || inp.statePct < 0 || inp.penaltyPct < 0 || inp.taxLaterPct < 0) return 'Tax rates and the penalty cannot be negative.'
+  if (inp.federalPct < 0 || inp.statePct < 0 || inp.penaltyPct < 0 || inp.taxLaterPct < 0 || (inp.penaltyLaterPct ?? 0) < 0) return 'Tax rates and the penalty cannot be negative.'
   if (inp.federalPct + inp.statePct + inp.penaltyPct > 100) return 'Tax and penalty cannot add up to more than 100%.'
   if (inp.taxLaterPct > 100) return 'The tax rate later cannot be more than 100%.'
+  if (inp.taxLaterPct + (inp.penaltyLaterPct ?? 0) > 100) return 'Tax and penalty later cannot add up to more than 100%.'
   if (inp.returnPct <= -100) return 'The yearly return must be more than -100%.'
   if (inp.withdrawCents > inp.assetBalanceCents) return 'The amount taken out cannot be more than the balance.'
   for (const d of inp.debts) {
@@ -100,8 +112,9 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
   const months = inp.years * 12
   const i = growth(inp.returnPct)
   const { inHandCents } = withdrawalBreakdown(inp.withdrawCents, inp.federalPct, inp.statePct, inp.penaltyPct)
-  const later = 1 - inp.taxLaterPct / 100
+  const later = laterShares(inp)
   let asset = useAsset ? inp.assetBalanceCents - inp.withdrawCents : inp.assetBalanceCents
+  const asset0 = asset
   let cash = useAsset ? inHandCents : 0
   const pay = inp.debts.map((d) => d.paymentCents)
   const bal = inp.debts.map((d) => {
@@ -115,13 +128,18 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
   const zeroMonth: Array<number | null> = bal.map((b) => (b <= 0 ? 0 : null))
   const growing = inp.debts.map((d, k) => pay[k] !== null && (pay[k] as number) < d.balanceCents * monthlyRate(d.aprBp) - 1e-9)
   const owed = () => bal.reduce((a, b) => a + b, 0)
-  const value = [asset * later + s + kept - owed()]
+  const shown = () => asset * (1 - later.all) - later.gain * (asset - asset0) + s + kept - owed()
+  const value = [shown()]
   for (let m = 1; m <= months; m++) {
     asset *= 1 + i
     s *= 1 + i
     for (let k = 0; k < bal.length; k++) {
       const fixed = pay[k]
-      if (bal[k] <= 0) { if (fixed !== null) s += fixed; continue }
+      if (bal[k] <= 0) {
+        if (fixed !== null) s += fixed
+        else if (useAsset) kept += inp.debts[k].balanceCents * monthlyRate(inp.debts[k].aprBp) // Leave's level interest, no longer paid
+        continue
+      }
       const add = bal[k] * monthlyRate(inp.debts[k].aprBp)
       interest[k] += add
       if (fixed === null) { // interest only: the balance stays level
@@ -134,7 +152,7 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
       s += fixed - paid
       if (bal[k] <= 0 && zeroMonth[k] === null) zeroMonth[k] = m
     }
-    value.push(asset * later + s + kept - owed())
+    value.push(shown())
   }
   return { value, interest, zeroMonth, growing }
 }
@@ -185,12 +203,49 @@ export interface WhatIfResult {
   /** Shown values at each year-end, year 0..Y. */
   keepByYear: number[]
   useByYear: number[]
+  /** Cover-now minus leave-it at the horizon end, and its five parts. */
+  net: NetParts
   /** The years table: years 1, 5, 10 and Y that fit in Y. */
   table: Array<{ year: number; keepCents: number; useCents: number }>
   /** The first month the Use-the-asset value moves from one side of Keep both to the other (and the year it falls in), or null. */
   crossing: { month: number; year: number } | null
   /** Yearly return at which the paths end equal; null = none in -20% to +30%. */
   breakEvenPct: number | null
+}
+
+export interface NetParts {
+  netCents: number
+  interestSavedCents: number
+  taxNowCents: number
+  growthGivenCents: number
+  laterAvoidedCents: number
+  freedGrowthCents: number
+  coveredCents: number
+  debtCents: number
+}
+
+function netFrom(inp: CompareInput, keep: PathResult, use: PathResult): NetParts {
+  const sum = (a: number[]) => a.reduce((x, y) => x + y, 0)
+  const end = keep.value.length - 1
+  const netCents = Math.round(use.value[end] - keep.value[end])
+  const interestSavedCents = Math.round(sum(keep.interest)) - Math.round(sum(use.interest))
+  const b = withdrawalBreakdown(inp.withdrawCents, inp.federalPct, inp.statePct, inp.penaltyPct)
+  const taxNowCents = b.federalCents + b.stateCents + b.penaltyCents
+  const g = Math.pow(1 + inp.returnPct / 100, inp.years)
+  const w = inp.withdrawCents
+  const later = laterShares(inp)
+  const growthGivenCents = Math.round(w * (g - 1))
+  const laterAvoidedCents = Math.round(later.all * w * g + later.gain * w * (g - 1))
+  const freedGrowthCents = netCents - (interestSavedCents - taxNowCents - growthGivenCents + laterAvoidedCents)
+  const debtCents = inp.debts.reduce((a, d) => a + d.balanceCents, 0)
+  return { netCents, interestSavedCents, taxNowCents, growthGivenCents, laterAvoidedCents, freedGrowthCents, coveredCents: Math.min(b.inHandCents, debtCents), debtCents }
+}
+
+/** Cover-now minus leave-it at the horizon end, and its five parts (whole cents; freedGrowth is the rest, so they add up). Throws on an invalid input. */
+export function netParts(inp: CompareInput): NetParts {
+  const why = validateInput(inp)
+  if (why) throw new Error(why)
+  return netFrom(inp, simulatePath(inp, false), simulatePath(inp, true))
 }
 
 /** Everything the panel shows, from a valid input. Throws on an invalid one (call `validateInput` first). */
@@ -214,6 +269,7 @@ export function runWhatIf(inp: CompareInput): WhatIfResult {
     prev = d
   }
   const grown = inp.withdrawCents * Math.pow(1 + inp.returnPct / 100, inp.years)
+  const later = laterShares(inp)
   return {
     keepInterestCents,
     keepInterestTotalCents: Math.round(sum(keep.interest)),
@@ -223,10 +279,11 @@ export function runWhatIf(inp: CompareInput): WhatIfResult {
     growing: keep.growing,
     breakdown: withdrawalBreakdown(inp.withdrawCents, inp.federalPct, inp.statePct, inp.penaltyPct),
     grownCents: Math.round(grown),
-    grownAfterTaxCents: Math.round(grown * (1 - inp.taxLaterPct / 100)),
+    grownAfterTaxCents: Math.round(grown * (1 - later.all) - later.gain * (grown - inp.withdrawCents)),
     keepByYear: Array.from({ length: inp.years + 1 }, (_, y) => at(keep, y)),
     useByYear: Array.from({ length: inp.years + 1 }, (_, y) => at(use, y)),
     table: years.map((year) => ({ year, keepCents: at(keep, year), useCents: at(use, year) })),
+    net: netFrom(inp, keep, use),
     crossing,
     breakEvenPct: breakEvenReturnPct(inp),
   }
