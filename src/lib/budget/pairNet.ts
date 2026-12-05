@@ -22,7 +22,8 @@ export function assetClass(a: AssetRow): AssetClass {
 }
 
 /** The assets that get a column: counted in totals, not property, with a balance; in the given order. */
-export const netColumns = (assets: AssetRow[]): AssetRow[] => assets.filter((a) => a.counted && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
+export const netColumns = (assets: AssetRow[], alsoKey: string | null = null): AssetRow[] =>
+  assets.filter((a) => (a.counted || `${a.ref.kind}:${a.ref.id}` === alsoKey) && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
 
 /** The debts that get a row: not cosigned, with a balance and a rate; in the given order. */
 export const netRows = (debts: DebtRow[]): DebtRow[] => debts.filter((d) => !d.cosigned && d.balanceCents !== null && d.balanceCents > 0 && d.aprBp !== null)
@@ -102,7 +103,7 @@ export function netGrid(o: {
   typed: PairTyped
   payments: Record<string, number | null>
 }): { columns: AssetRow[]; rows: Array<{ debt: DebtRow; cells: Cell[] }> } {
-  const columns = netColumns(o.assets)
+  const columns = netColumns(o.assets, o.pickedKey) // the picked asset always has a column, even when it is left out of totals
   const hhOf = new Map(columns.map((a) => [keyOf(a), householdFor(a.personId, o.profiles)]))
   const rows = netRows(o.debts).map((debt) => {
     const min = debt.minPaymentCents

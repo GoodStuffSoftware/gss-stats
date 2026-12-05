@@ -161,6 +161,7 @@ export function stateAuto(a: AssetRow, hh: Household | null): AutoValue | null {
 
 /** Expected yearly return: the long-run US stock average for an investment or retirement asset; 0 for cash or savings (until its rate is typed); blank for the rest. */
 export function returnAuto(a: AssetRow): AutoValue | null {
+  if (isHsa(a)) return { text: '0', label: 'HSA: 0% unless you type its interest or investment return' }
   if (isCashLike(a)) return { text: '0', label: 'cash or savings: 0% unless you type its interest rate' }
   if (a.assetType !== 'investment' && a.assetType !== 'retirement') return null
   return { text: rateText(LONG_RUN_RETURN.pct), label: `long-run US stock average ${LONG_RUN_RETURN.span} (Damodaran, NYU Stern), compounded; not your account and not a forecast` }

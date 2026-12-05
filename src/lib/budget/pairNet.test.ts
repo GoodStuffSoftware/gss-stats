@@ -131,6 +131,15 @@ describe('netGrid', () => {
     expect(g.rows[0].cells[0].kind).toBe('net')
     expect(g.rows[0].cells[1]).toEqual({ kind: 'wait', needs: ['federal rate', 'state rate'] })
   })
+  it('T-P13 the picked asset gets a column even when it is left out of totals, and its cell equals the row net', () => {
+    const off = ira({ id: 'off', counted: false })
+    const other = ira({ id: 'ira2' })
+    const g = netGrid({ assets: [off, other], debts: [card()], profiles: [], now: NOW, years: 1, pickedKey: 'bank:off', typed: RATES, payments: {} })
+    expect(g.columns.map((a) => a.ref.id)).toEqual(['off', 'ira2'])
+    expect(g.rows[0].cells[0]).toEqual(cellFor(pair({ asset: off, typed: RATES })))
+    const none = netGrid({ assets: [off, other], debts: [card()], profiles: [], now: NOW, years: 1, pickedKey: 'bank:ira2', typed: RATES, payments: {} })
+    expect(none.columns.map((a) => a.ref.id)).toEqual(['ira2'])
+  })
 
   it('T-P12 the payment: the typed one (null = interest only), else the minimum on file, else interest only', () => {
     const sav = asset({ id: 'sav', assetType: 'savings', balanceCents: 500_000 })

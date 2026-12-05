@@ -373,4 +373,11 @@ describe('net gain or loss (netParts)', () => {
     const old = base({ returnPct: 10, taxLaterPct: 25 })
     expect(runWhatIf(old)).toEqual(runWhatIf({ ...old, penaltyLaterPct: 0, laterBase: 'all' }))
   })
+  it('a taxable investment that falls gets no gains-tax credit later (the later gains tax is clamped at 0)', () => {
+    const r = netParts({ ...C, returnPct: -10 })
+    expect(r.laterAvoidedCents).toBe(0)
+    expect(r.growthGivenCents).toBeLessThan(0)
+    expect(runWhatIf({ ...C, returnPct: -10 }).grownAfterTaxCents).toBe(90_000) // 100,000 less 10%: no tax credit on the loss
+    expect(r.interestSavedCents - r.taxNowCents - r.growthGivenCents + r.laterAvoidedCents + r.freedGrowthCents).toBe(r.netCents)
+  })
 })

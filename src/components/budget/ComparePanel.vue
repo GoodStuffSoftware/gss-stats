@@ -39,7 +39,7 @@ const ASSUMPTIONS = [
   'a payment no longer needed goes to savings that grow at the asset’s return',
   'interest no longer owed on an interest-only debt is kept as cash',
   'tax and penalty later are charged on the asset at the end of the years, as if it were taken out then',
-  'a taxable account’s cost basis is today’s balance, so only its growth is taxed later',
+  'a taxable account’s cost basis is today’s balance, so only its growth is taxed later (a fall earns no tax credit)',
   'cash and savings earn 0% unless a rate is typed',
   'no tax on the savings growth',
   'a fixed rate on each debt and a fixed return',
@@ -313,7 +313,7 @@ const pairPayments = computed(() => {
 })
 const paymentFor = (d: DebtRow): number | null => (d.accountId in pairPayments.value ? pairPayments.value[d.accountId] : d.minPaymentCents != null && d.minPaymentCents > 0 ? d.minPaymentCents : null)
 /** Null while the years or a rate is unusable (the panel shows its error instead). */
-const netUsable = computed(() => asset.value !== null && yearsOk.value && ![federal.value, state.value, penalty.value, returnPct.value, taxLater.value, penaltyLater.value].some(isBad))
+const netUsable = computed(() => asset.value !== null && yearsOk.value && inputError.value === null && ![federal.value, state.value, penalty.value, returnPct.value, taxLater.value, penaltyLater.value].some(isBad))
 const rowCell = (d: DebtRow): Cell | null => {
   const a = asset.value
   if (!a || !netUsable.value || !canTick(d) || d.cosigned) return null
@@ -341,18 +341,19 @@ function view(c: Cell): CellView {
 }
 const rowViews = computed(() => new Map([...rowCells.value].map(([id, c]) => [id, view(c)])))
 const gridViews = computed(() => (grid.value ? grid.value.rows.map((r) => ({ debt: r.debt, cells: r.cells.map(view) })) : []))
-const signed = (cents: number, sign: '+' | '−') => (cents === 0 ? money(0) : `${sign}${money(Math.abs(cents))}`)
+/** A part's contribution to the net, signed by its own value (a negative return flips growth given up and the later gains tax). */
+const signed = (cents: number) => (cents === 0 ? money(0) : `${cents < 0 ? '−' : '+'}${money(Math.abs(cents))}`)
 const netTotal = computed(() => (result.value ? netLabel(result.value.net.netCents) : null))
 const netParts = computed(() => {
   const n = result.value?.net
   const a = asset.value
   if (!n || !a) return []
   return [
-    { id: 'interest', label: 'Interest saved', value: signed(n.interestSavedCents, '+') },
-    { id: 'freed', label: 'Growth on freed-up payments', value: signed(n.freedGrowthCents, n.freedGrowthCents < 0 ? '−' : '+') },
-    { id: 'tax-now', label: 'Tax and penalty now', value: signed(n.taxNowCents, '−') },
-    { id: 'growth', label: `Growth given up in ${assetName(a)}`, value: signed(n.growthGivenCents, '−') },
-    { id: 'later', label: 'Tax and penalty later avoided', value: signed(n.laterAvoidedCents, '+') },
+    { id: 'interest', label: 'Interest saved', value: signed(n.interestSavedCents) },
+    { id: 'freed', label: 'Growth on freed-up payments', value: signed(n.freedGrowthCents) },
+    { id: 'tax-now', label: 'Tax and penalty now', value: signed(-n.taxNowCents) },
+    { id: 'growth', label: `Growth given up in ${assetName(a)}`, value: signed(-n.growthGivenCents) },
+    { id: 'later', label: 'Tax and penalty later avoided', value: signed(n.laterAvoidedCents) },
   ]
 })
 
@@ -526,6 +527,7 @@ defineExpose({ root })
           <h4 class="cp-h4">Net gain or loss by asset and debt, at the end of {{ yearsWord }}</h4>
           <p class="cp-sub">Each cell covers that one debt now from that one asset, against leaving the asset and paying the debt on its schedule. A gain has + and is green; a loss has − and is red.</p>
           <p class="cp-sub">The {{ assetName(asset) }} column uses the rates above; every other column uses its own estimates. Payments: the one typed above for a ticked debt, else the one on file; none on file means interest only.</p>
+          <div class="cp-scroll" data-testid="compare-net-scroll">
           <table class="cp-table cp-net" data-testid="compare-net-table">
             <thead>
               <tr><th scope="col">Debt</th><th v-for="a in grid.columns" :key="keyOf(a)" scope="col" class="cp-num">{{ assetName(a) }}</th></tr>
@@ -543,6 +545,7 @@ defineExpose({ root })
               </tr>
             </tbody>
           </table>
+          </div>
           <p v-if="leftOut" class="cp-sub" data-testid="compare-net-leftout">Cosigned debts and debts without a rate or balance are left out.</p>
         </section>
 
@@ -723,6 +726,10 @@ defineExpose({ root })
   padding-top: 4px;
   border-top: 1px solid rgb(var(--line));
   font-weight: 600;
+}
+.cp-scroll {
+  max-width: 100%;
+  overflow-x: auto;
 }
 .cp-net th[scope='row'] {
   overflow-wrap: anywhere;

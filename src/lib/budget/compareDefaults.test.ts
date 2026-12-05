@@ -58,6 +58,12 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
     expect(stateAuto(asset('retirement', 'retirement'), householdFor('p1', [{ ...PROFILE, stateWagesCents: null, stateTaxCents: null }]))).toBeNull()
     expect(stateAuto(asset('retirement', 'retirement'), null)).toBeNull()
   })
+  it('returnAuto: an HSA is labelled as an HSA, not as cash or savings', () => {
+    const hsa = returnAuto(asset('savings', 'retirement'))!
+    expect(hsa.text).toBe('0')
+    expect(hsa.label).toMatch(/^HSA/)
+    expect(hsa.label).not.toContain('cash or savings')
+  })
   it('returnAuto: the long-run figure for an investment or retirement asset, 0 for cash or savings, blank for property', () => {
     expect(returnAuto(asset('investment', 'taxable'))?.text).toBe('10.02')
     expect(returnAuto(asset('retirement', 'retirement'))?.label).toContain('not a forecast')

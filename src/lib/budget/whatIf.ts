@@ -128,7 +128,7 @@ export function simulatePath(inp: CompareInput, useAsset: boolean): PathResult {
   const zeroMonth: Array<number | null> = bal.map((b) => (b <= 0 ? 0 : null))
   const growing = inp.debts.map((d, k) => pay[k] !== null && (pay[k] as number) < d.balanceCents * monthlyRate(d.aprBp) - 1e-9)
   const owed = () => bal.reduce((a, b) => a + b, 0)
-  const shown = () => asset * (1 - later.all) - later.gain * (asset - asset0) + s + kept - owed()
+  const shown = () => asset * (1 - later.all) - later.gain * Math.max(0, asset - asset0) + s + kept - owed()
   const value = [shown()]
   for (let m = 1; m <= months; m++) {
     asset *= 1 + i
@@ -235,7 +235,7 @@ function netFrom(inp: CompareInput, keep: PathResult, use: PathResult): NetParts
   const w = inp.withdrawCents
   const later = laterShares(inp)
   const growthGivenCents = Math.round(w * (g - 1))
-  const laterAvoidedCents = Math.round(later.all * w * g + later.gain * w * (g - 1))
+  const laterAvoidedCents = Math.round(later.all * w * g + later.gain * w * Math.max(0, g - 1))
   const freedGrowthCents = netCents - (interestSavedCents - taxNowCents - growthGivenCents + laterAvoidedCents)
   const debtCents = inp.debts.reduce((a, d) => a + d.balanceCents, 0)
   return { netCents, interestSavedCents, taxNowCents, growthGivenCents, laterAvoidedCents, freedGrowthCents, coveredCents: Math.min(b.inHandCents, debtCents), debtCents }
@@ -279,7 +279,7 @@ export function runWhatIf(inp: CompareInput): WhatIfResult {
     growing: keep.growing,
     breakdown: withdrawalBreakdown(inp.withdrawCents, inp.federalPct, inp.statePct, inp.penaltyPct),
     grownCents: Math.round(grown),
-    grownAfterTaxCents: Math.round(grown * (1 - later.all) - later.gain * (grown - inp.withdrawCents)),
+    grownAfterTaxCents: Math.round(grown * (1 - later.all) - later.gain * Math.max(0, grown - inp.withdrawCents)),
     keepByYear: Array.from({ length: inp.years + 1 }, (_, y) => at(keep, y)),
     useByYear: Array.from({ length: inp.years + 1 }, (_, y) => at(use, y)),
     table: years.map((year) => ({ year, keepCents: at(keep, year), useCents: at(use, year) })),

@@ -580,4 +580,41 @@ describe('ComparePanel: net gain or loss and the pair table', () => {
     const other = cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Other IRA')!
     expect(other.text()).toBe('needs a federal rate and state rate')
   })
+  it('T-V9b: at a typed -5% return the five parts still add up to the net, for a retirement asset and a taxable one', async () => {
+    const val = (w: VueWrapper, id: string) => cents(w.get(`[data-testid=compare-net-part-${id}]`).findAll('span')[1].text())
+    const parts = ['interest', 'freed', 'tax-now', 'growth', 'later']
+    const w = await ready()
+    await type(w, 'compare-return', '-5')
+    expect(val(w, 'growth')).toBeGreaterThan(0) // a fall: giving up the growth is a plus
+    expect(parts.reduce((a, id) => a + val(w, id), 0)).toBe(cents(w.get('[data-testid=compare-net-total]').text()))
+    const inv = [asset({ id: 'inv', label: 'Index fund', balanceCents: 2_000_000 })]
+    const t = mountPanel({ assetKey: 'bank:inv', assets: inv })
+    await t.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(t, { ...RATES, 'compare-return': '-5', 'compare-taxlater': '15', 'compare-penaltylater': '0' })
+    expect(parts.reduce((a, id) => a + val(t, id), 0)).toBe(cents(t.get('[data-testid=compare-net-total]').text()))
+    expect(val(t, 'later')).toBe(0) // no gains-tax credit on a fall
+  })
+
+  it('T-V1b: a picked asset left out of totals still has its own column, matching the row net', async () => {
+    const off = [asset({ id: 'ira', label: 'Old IRA', assetType: 'retirement', taxType: 'retirement', balanceCents: 500_000, counted: false }), asset({ id: 'brk', label: 'Brokerage A', balanceCents: 1_000_000 })]
+    const w = await ready({ assets: off })
+    const heads = w.findAll('[data-testid=compare-net-table] thead th').map((t) => t.text())
+    expect(heads).toEqual(['Debt', 'Old IRA', 'Brokerage A'])
+    const line = w.get('[data-testid=compare-net-d1]').text()
+    const cell = cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.text()
+    expect(line.match(NET)![0]).toBe(cell.match(NET)![0])
+  })
+
+  it('T-V10: an invalid typed later rate shows the panel error once, with no row net and no doubled period', async () => {
+    const w = await ready()
+    await fill(w, { 'compare-taxlater': '95', 'compare-penaltylater': '10' })
+    expect(w.get('[data-testid=compare-error]').text()).toMatch(/later cannot add up to more than 100%/)
+    expect(w.html()).not.toContain('..')
+    expect(w.find('[data-testid=compare-net-d1]').exists()).toBe(false)
+  })
+
+  it('the net table scrolls inside its own wrapper instead of running off the card', async () => {
+    const w = await ready()
+    expect(w.get('[data-testid=compare-net-scroll]').find('[data-testid=compare-net-table]').exists()).toBe(true)
+  })
 })
