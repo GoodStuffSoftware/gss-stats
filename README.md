@@ -2563,6 +2563,64 @@ The same Gmail-or-Workspace rule as `ALLOWED_EMAILS` applies. If the Google OAut
 in **Testing**, add the viewer under Google Auth Platform → Audience → Test users too, or Google
 won't let them sign in.
 
+### Sign-in A/B (`/signin-ab`)
+
+An opt-in second sign-in path, run as an A/B beside the legacy login. It serves the shared
+`<signin-panel>` component with two ways in: **Continue with Google** (a bridge that reuses an
+existing stats Google session, so there is no second Google prompt) and **passkeys**. The legacy
+Google login described above stays the default and is unchanged: `/`, every page and the 401 JSON
+`signIn` hint still go to `/auth/google/login`, and nothing links to `/signin-ab`. Only someone who
+opens `/signin-ab` directly sees the new panel. Its routes live under `/auth/v2/*` (`/auth/me` and
+`/auth/logout` belong to the legacy login). Design and the opt-in decision are in the
+[ADR 0002](docs/adr/0002-google-auth.md) amendment of 2026-12-06 (platform ADR 0008 covers the panel).
+
+**The flag.** The KV key `signin:ab` in `STATS_CONFIG` turns it on, and only when its value is
+exactly `on`. Absent, or any other value, means off: `/signin-ab` and `/auth/v2/*` then fall through
+to the legacy gate as if the feature did not exist, and a new-panel cookie is ignored.
+
+```sh
+# turn on (takes effect within about 60 s, the KV edge cache; no deploy)
+npx wrangler kv key put signin:ab on --binding STATS_CONFIG --remote
+# rollback: switch back to legacy only (about 60 s, no deploy)
+npx wrangler kv key delete signin:ab --binding STATS_CONFIG --remote
+```
+
+The full rollback is reverting the merge that added it. The D1 tables below are harmless if left.
+
+**Storage.** One D1 database, `gss-stats-signin` (binding `gss_signin`; preview has its own,
+`gss-stats-signin-preview`). Its schema is in `migrations/gss-stats-signin/`. Apply it before the
+first use of the flag:
+
+```sh
+npx wrangler d1 migrations apply gss-stats-signin --remote
+```
+
+**Audit.** Every sign-in event writes a row to the `audit` table (`at` is epoch milliseconds).
+Example, the last 20 events (no real addresses are shown here; `example.com` is a placeholder):
+
+```sh
+npx wrangler d1 execute gss-stats-signin --remote --command \
+  "SELECT datetime(a.at/1000,'unixepoch') AS at_utc, a.name, a.outcome, a.method, a.reason, u.email
+   FROM audit a LEFT JOIN users u ON u.id = a.actor_id
+   ORDER BY a.at DESC LIMIT 20"
+# one person:  ... WHERE u.email = 'someone@example.com' ORDER BY a.at DESC
+```
+
+**Idle lock.** After `SIGNIN_AB_IDLE_LOCK_MINUTES` without activity (a plain var in
+`wrangler.toml`, default `15`) a new-panel session is locked: the page hides its content and the
+server refuses the session until the user unlocks it. The server-side check is the authority.
+
+**Local setup.**
+
+1. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
+   `SIGNIN_AB_ORIGIN=http://localhost:<port>` (names in [`.dev.vars.example`](.dev.vars.example)).
+   `AUTH_DEV_BYPASS=1` counts as a legacy session for the bridge, on loopback only.
+2. Apply the schema to the local D1: `npx wrangler d1 migrations apply gss-stats-signin --local`.
+3. Turn the flag on locally: `npx wrangler kv key put signin:ab on --binding STATS_CONFIG --local`.
+4. Run `npx wrangler pages dev` and open **`http://localhost:<port>/signin-ab`**. Use `localhost`,
+   not `127.0.0.1`: passkeys bind to the `localhost` relying-party ID, and a `127.0.0.1` page
+   redirects there. (A worktree agent passes its own `--port`; keep `--ip 127.0.0.1`.)
+
 ### Settings (Pages project secrets, Production)
 
 | Name | Required | Value |
@@ -3028,6 +3086,7 @@ the Cloudflare account id come from one of these at run time, never from a commi
 | Where it runs | Source | Set with |
 |---|---|---|
 | Pages Functions (production) | Pages project secrets: `CF_ANALYTICS_TOKEN`, `CF_ACCOUNT_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ALLOWED_EMAILS` | `npx wrangler pages secret put <NAME> --project-name gss-stats`, value on stdin |
+| Pages Functions (sign-in A/B) | Pages project secret `SIGNIN_AB_SECRET` (production and preview): the HMAC key that signs the A/B's session and bridge tokens ([Sign-in A/B](#sign-in-ab-signin-ab)). A copy lives in the owner's secrets manager. Never committed, never printed | `npx wrangler pages secret put SIGNIN_AB_SECRET --project-name gss-stats`, value on stdin |
 | Pages Functions (viewer list) | KV `STATS_CONFIG` keys `auth:viewer:<email>` ([View-only access](#view-only-access)) | `npx wrangler kv key put … --binding STATS_CONFIG --remote` |
 | `gss-stats-sync` Worker | Cloudflare Secrets Store (the four Google Ads credentials) | `npm run ads:worker-secrets` (from Bitwarden) |
 | GitHub Actions | Repo secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_WORKERS_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `GSS_GEO_D1_ID` | `gh secret set <NAME>`, value on stdin |
