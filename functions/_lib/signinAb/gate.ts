@@ -7,6 +7,8 @@
 // Order of precedence: the legacy cookie wins when it is valid, so anyone who never opens /signin-ab sees no change.
 // The one exception is POST /auth/logout, which ends the new session too whichever cookie wins.
 import type { SigninAbBuilt } from './deps'
+import { isLocked } from '@platform/signin-server'
+import type { SessionRecord } from '@platform/signin-server'
 import { SIGNIN_AB_BASE_PATH, SIGNIN_AB_COOKIE_PREFIX, SIGNIN_AB_PAGE_PATH, checkSigninAbSession } from './deps'
 import type { AuthEnv } from '../auth'
 import {
@@ -55,6 +57,26 @@ function jsonResponse(status: number, body: unknown, cookies: readonly string[] 
   const headers = new Headers({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
   for (const c of cookies) headers.append('Set-Cookie', c)
   return new Response(JSON.stringify(body), { status, headers })
+}
+
+/**
+ * Does this request count as the person acting (and so slide the idle lock and the session's idle end)? A top-level navigation
+ * or an API write. Everything else is background traffic (`/auth/me`, assets, `/build-id.json`, live-push refetches, timed GETs)
+ * and only checks the lock: see ADR 0008 (`me` and timed polling must not count as activity). The page's own input is reported
+ * through `POST /auth/v2/activity` (handler.ts).
+ */
+function countsAsActivity(request: Request, method: string, path: string): boolean {
+  if (request.headers.get('Sec-Fetch-Mode') === 'navigate') return true
+  return isApiPath(path) && !isSafeMethod(method)
+}
+
+/** The lock check without the touch: the live session behind the cookie and whether it is idle-locked. Mirrors `checkSession` minus `touch`. */
+async function peekSession(request: Request, built: SigninAbBuilt): Promise<{ session: SessionRecord; locked: boolean } | null> {
+  const id = getCookie(request, signinAbSessionCookieName(new URL(request.url)))
+  if (id === null || id === '') return null
+  const record = await built.deps.sessions.get(id)
+  if (record === null || record.enrollOnly) return null
+  return { session: record, locked: isLocked(record, { idleLockMinutes: built.idleLockMinutes }, built.deps.clock.now()) }
 }
 
 /** Paths the legacy gate answers the same for everyone (public sign-in routes, the privacy page, Plaid's webhook). */
@@ -132,7 +154,7 @@ export async function signinAbGate(
   let checked: Awaited<ReturnType<typeof checkSigninAbSession>>
   let email: string | undefined
   try {
-    checked = await checkSigninAbSession(request, built)
+    checked = countsAsActivity(request, method, path) ? await checkSigninAbSession(request, built) : await peekSession(request, built)
     if (checked === null) return null
     email = (await built.deps.users.get(checked.session.userId))?.email
   } catch (err) {

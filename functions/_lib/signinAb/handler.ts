@@ -4,8 +4,8 @@
 // Requests that carry a new-panel session cookie go to the gate (gate.ts). With the flag off, the page and its assets answer as an unknown path.
 import type { Clock } from '@platform/signin-server'
 import { authGate, isLoopbackHost } from '../auth'
-import { SIGNIN_AB_BASE_PATH, SIGNIN_AB_PAGE_PATH, buildSigninAb, signinAbFlagOn, sweepDaily } from './deps'
-import type { SigninAbEnv } from './deps'
+import { SIGNIN_AB_BASE_PATH, SIGNIN_AB_PAGE_PATH, buildSigninAb, checkSigninAbSession, signinAbFlagOn, sweepDaily } from './deps'
+import type { SigninAbBuilt, SigninAbEnv } from './deps'
 import { hasSigninAbSessionCookie, signinAbGate } from './gate'
 
 /** The page's CSP (Decision 7). A violation is fixed with a hash, never `'unsafe-inline'`. */
@@ -18,6 +18,23 @@ export interface SigninAbOptions {
   /** Pages `ctx.waitUntil`: the daily sweep runs after the response. Absent: it is awaited. */
   waitUntil?: (promise: Promise<unknown>) => void
   clock?: Clock
+}
+
+/** The main SPA reports the person's input here (at most once a minute): the platform has no activity route, `checkSession` is the touch. */
+export const SIGNIN_AB_ACTIVITY_PATH = `${SIGNIN_AB_BASE_PATH}/activity`
+
+/** `sweepDaily` writes a D1 row per call; this isolate asks at most once a day (the D1 window dedupes across isolates). */
+const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000
+let lastSweepAskedAt = 0
+/** Tests only. */
+export function resetSweepMemo(): void {
+  lastSweepAskedAt = 0
+}
+
+function runSweep(built: SigninAbBuilt, options: SigninAbOptions): Promise<void> | void {
+  const sweep = sweepDaily(built)
+  if (options.waitUntil !== undefined) options.waitUntil(sweep)
+  else return sweep
 }
 
 export function isSigninAbApiPath(pathname: string): boolean {
@@ -95,6 +112,22 @@ function unknownPathNext(request: Request, env: SigninAbEnv, next: () => Promise
   }
 }
 
+/** POST /auth/v2/activity: same-origin only (an Origin header equal to this origin is required). A live, unlocked session is touched (204);
+ *  a locked one answers 423 and is not unlocked by this; no session is 401. */
+async function activity(request: Request, url: URL, built: SigninAbBuilt): Promise<Response> {
+  if (request.headers.get('Origin') !== url.origin) return refusal(403, 'cross-origin request refused')
+  let checked: Awaited<ReturnType<typeof checkSigninAbSession>>
+  try {
+    checked = await checkSigninAbSession(request, built)
+  } catch (err) {
+    console.error(`signin-ab: activity check failed: ${String((err as Error)?.message ?? err)}`)
+    return refusal(503, 'signin_ab_unavailable')
+  }
+  if (checked === null) return refusal(401, 'unauthorized')
+  if (checked.locked) return refusal(423, 'session-locked')
+  return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } })
+}
+
 export async function signinAb(
   request: Request,
   env: SigninAbEnv,
@@ -145,11 +178,15 @@ export async function signinAb(
   if (isAsset) return secured(await next(), { page: false })
   if (carriesSession) return signinAbGate(request, env, next, build.built)
 
-  const response = await build.built.handler(request)
-  if (url.pathname === `${SIGNIN_AB_BASE_PATH}/sign-out` && method === 'POST') {
-    const sweep = sweepDaily(build.built)
-    if (options.waitUntil !== undefined) options.waitUntil(sweep)
-    else await sweep
-  }
+  // An authenticated /auth/v2 request also runs the daily sweep (at most once a day per isolate), not only sign-out.
+  const authed = hasSigninAbSessionCookie(request)
+  const sweepNow = build.built.deps.clock.now()
+  const sweepDue = authed && sweepNow - lastSweepAskedAt >= SWEEP_EVERY_MS
+  if (sweepDue) lastSweepAskedAt = sweepNow
+
+  let response: Response
+  if (url.pathname === SIGNIN_AB_ACTIVITY_PATH && method === 'POST') response = await activity(request, url, build.built)
+  else response = await build.built.handler(request)
+  if ((url.pathname === `${SIGNIN_AB_BASE_PATH}/sign-out` && method === 'POST') || sweepDue) await runSweep(build.built, options)
   return response
 }

@@ -64,7 +64,9 @@ async function fetchIdentity(): Promise<void> {
       return
     }
     if (!res.ok) return
-    const data = (await res.json()) as { email?: unknown; role?: unknown }
+    const data = (await res.json()) as { email?: unknown; role?: unknown; via?: unknown }
+    // A new-panel (sign-in A/B) session: report the person's input so the server's idle lock follows it, not background polling.
+    if (data?.via === 'signin-ab') startActivityReports()
     signedInEmail.value = typeof data?.email === 'string' ? data.email : null
     // Only an explicit "viewer" turns the edit controls off; the server enforces it either way.
     viewOnly.value = data?.role === 'viewer'
@@ -72,3 +74,56 @@ async function fetchIdentity(): Promise<void> {
     // no Functions (vite-only dev) or offline — just don't show the account
   }
 }
+
+// ---- Idle lock (sign-in A/B) -------------------------------------------------------------------
+// The server locks a new-panel session after a quiet spell and answers 423 `session-locked` to every call. Background
+// requests (/auth/me, /build-id.json, live refetches) never count as activity, so the SPA reports the person's own input
+// (at most once a minute) and, on a 423, goes to the sign-in page, which shows the unlock view. A legacy session never
+// answers 423 and never starts the reports: none of this runs.
+export const SIGNIN_PAGE = '/signin-ab'
+export const ACTIVITY_URL = '/auth/v2/activity'
+export const ACTIVITY_EVERY_MS = 60_000
+const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
+
+/** Wraps `window.fetch`: a same-origin 423 `session-locked` answer navigates the top-level page to the sign-in page. Once only. */
+export function installLockGuard(navigate: (path: string) => void = (path) => location.assign(path)): void {
+  const original = window.fetch.bind(window)
+  let leaving = false
+  window.fetch = async (input, init) => {
+    const res = await original(input, init)
+    if (res.status === 423 && !leaving) {
+      let locked = false
+      try {
+        locked = ((await res.clone().json()) as { error?: unknown } | null)?.error === 'session-locked'
+      } catch {
+        // not our JSON answer
+      }
+      if (locked) {
+        leaving = true
+        navigate(SIGNIN_PAGE)
+      }
+    }
+    return res
+  }
+}
+
+let reporting = false
+/** Reports user input to the server, at most once per ACTIVITY_EVERY_MS, while a new-panel session is active. Idempotent. */
+export function startActivityReports(now: () => number = () => Date.now()): () => void {
+  if (reporting) return stopReports
+  reporting = true
+  let last = 0
+  const onInput = (): void => {
+    const t = now()
+    if (t - last < ACTIVITY_EVERY_MS) return
+    last = t
+    fetch(ACTIVITY_URL, { method: 'POST', cache: 'no-store', credentials: 'same-origin' }).catch(() => {})
+  }
+  for (const name of ACTIVITY_EVENTS) document.addEventListener(name, onInput, { passive: true })
+  stopReports = () => {
+    for (const name of ACTIVITY_EVENTS) document.removeEventListener(name, onInput)
+    reporting = false
+  }
+  return stopReports
+}
+let stopReports: () => void = () => {}

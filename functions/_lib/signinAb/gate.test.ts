@@ -1,12 +1,12 @@
 // The sign-in A/B's gate and flag-gated page serving (T8 plan, Decisions 6 and 7), through the whole chain as Pages runs it
 // (`hostGuard ?? signinAb ?? authGate`) on the real D1 schema. A new-panel session is made straight in the session store.
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { onRequest } from '../../_middleware'
 import { authGate, b64urlEncode, createSessionCookie, readAuthConfig } from '../auth'
 import type { AuthEnv } from '../auth'
 import { SIGNIN_AB_FLAG_KEY } from './deps'
 import type { SigninAbEnv } from './deps'
-import { SIGNIN_AB_ASSET_PATTERN, SIGNIN_AB_PAGE_CSP } from './handler'
+import { SIGNIN_AB_ASSET_PATTERN, SIGNIN_AB_PAGE_CSP, resetSweepMemo } from './handler'
 import { createD1SessionPort } from './stores/sessions'
 import { createD1UserDirectory } from './stores/users'
 import { installFakeHtmlRewriter } from './testing/htmlRewriter'
@@ -174,6 +174,86 @@ describe('the idle lock', () => {
     expect(page.status).toBe(302)
     expect(page.headers.get('Location')).toBe('/signin-ab')
     expect(await page.text()).toBe('')
+  })
+})
+
+describe('background traffic never slides the idle lock', () => {
+  beforeEach(() => resetSweepMemo())
+  const lastActivity = async (env: { gss_signin: Db }): Promise<number> =>
+    (await env.gss_signin.prepare('SELECT last_activity_at AS a FROM sessions').first<{ a: number }>())!.a
+  const BACKGROUND = ['/auth/me', '/build-id.json', '/assets/index-abc12345.js', '/api/live', '/api/sites']
+
+  it('a locked session stays locked after /auth/me, /build-id.json and asset requests', async () => {
+    const env = envFor({ idle: '1' })
+    const cookie = await newSession(env, OWNER, 5)
+    const before = await lastActivity(env)
+    for (const path of BACKGROUND) await run(get(path, cookie), env)
+    expect(await lastActivity(env)).toBe(before)
+    expect((await run(get('/api/sites', cookie), env)).status).toBe(423)
+  })
+
+  it('polling does not move last_activity_at, so a session polled past the window locks', async () => {
+    const env = envFor({ idle: '15' })
+    const cookie = await newSession(env, OWNER, 10)
+    const before = await lastActivity(env)
+    for (let i = 0; i < 3; i++) for (const path of BACKGROUND) expect((await run(get(path, cookie), env)).status, path).toBe(200)
+    expect(await lastActivity(env)).toBe(before)
+    // The same polling a few minutes on: still no touch, and the window has now passed.
+    await env.gss_signin.prepare('UPDATE sessions SET last_activity_at = ?').bind(before - 6 * 60_000).run()
+    expect((await run(get('/build-id.json', cookie), env)).status).toBe(302)
+    expect(await lastActivity(env)).toBe(before - 6 * 60_000)
+  })
+
+  it('a top-level navigation slides the window', async () => {
+    const env = envFor({ idle: '15' })
+    const cookie = await newSession(env, OWNER, 10)
+    const before = await lastActivity(env)
+    expect((await run(get('/', cookie, { headers: { 'Sec-Fetch-Mode': 'navigate' } }), env)).status).toBe(200)
+    expect(await lastActivity(env)).toBeGreaterThan(before + 5 * 60_000)
+  })
+
+  it('an API write slides the window; a timed GET with Sec-Fetch-Mode cors does not', async () => {
+    const env = envFor({ idle: '15' })
+    const cookie = await newSession(env, OWNER, 10)
+    const before = await lastActivity(env)
+    await run(get('/api/sites', cookie, { headers: { 'Sec-Fetch-Mode': 'cors' } }), env)
+    expect(await lastActivity(env)).toBe(before)
+    const write = await run(get('/api/stats', cookie, { method: 'POST', headers: { Origin: HOST } }), env)
+    expect(write.status).toBe(200)
+    expect(await lastActivity(env)).toBeGreaterThan(before + 5 * 60_000)
+  })
+
+  it('POST /auth/v2/activity slides the window (same-origin only)', async () => {
+    const env = envFor({ idle: '15' })
+    const cookie = await newSession(env, OWNER, 10)
+    const before = await lastActivity(env)
+    expect((await run(get('/auth/v2/activity', cookie, { method: 'POST' }), env)).status).toBe(403)
+    expect((await run(get('/auth/v2/activity', cookie, { method: 'POST', headers: { Origin: 'https://evil.example' } }), env)).status).toBe(403)
+    expect(await lastActivity(env)).toBe(before)
+    expect((await run(get('/auth/v2/activity', cookie, { method: 'POST', headers: { Origin: HOST } }), env)).status).toBe(204)
+    expect(await lastActivity(env)).toBeGreaterThan(before + 5 * 60_000)
+  })
+
+  it('an activity report on a locked session answers 423 and does not unlock it', async () => {
+    const env = envFor({ idle: '1' })
+    const cookie = await newSession(env, OWNER, 5)
+    const before = await lastActivity(env)
+    expect((await run(get('/auth/v2/activity', cookie, { method: 'POST', headers: { Origin: HOST } }), env)).status).toBe(423)
+    expect(await lastActivity(env)).toBe(before)
+  })
+
+  it('an authenticated /auth/v2 request runs the daily sweep once, not on every request', async () => {
+    const env = envFor({ idle: '15' })
+    const cookie = await newSession(env, OWNER, 1)
+    const sweeps = () => env.gss_signin.statements.filter((q) => /rate_limit|rate_window/i.test(q)).length
+    const report = () => run(get('/auth/v2/activity', cookie, { method: 'POST', headers: { Origin: HOST } }), env)
+    await report()
+    await new Promise((r) => setTimeout(r, 20))
+    const first = sweeps()
+    expect(first).toBeGreaterThan(0)
+    await report()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(sweeps()).toBe(first)
   })
 })
 
