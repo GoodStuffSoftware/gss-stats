@@ -37,6 +37,13 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // Two pages: the dashboard and the sign-in A/B page (the only one that bundles the sign-in element).
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        'signin-ab': fileURLToPath(new URL('./signin-ab.html', import.meta.url)),
+      },
+    },
   },
   server: {
     port: 5173,

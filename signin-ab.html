@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Sign in · GSS Stats</title>
+    <meta name="robots" content="noindex, nofollow" />
+    <!-- The serving Function replaces the content with the org's idle-lock minutes (a positive integer); absent or 0 means no idle lock. -->
+    <meta name="signin-idle-lock-minutes" content="0" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23E0722C'/><text x='16' y='22' font-size='18' text-anchor='middle' fill='white' font-family='monospace' font-weight='700'>S</text></svg>" />
+  </head>
+  <body>
+    <main class="signin-ab">
+      <div id="signin-ab-content">
+        <h1>GSS Stats</h1>
+        <p class="overline">Sign in</p>
+      </div>
+      <signin-panel id="signin-ab-panel"></signin-panel>
+    </main>
+    <script type="module" src="/src/signinAb/main.ts"></script>
+  </body>
+</html>

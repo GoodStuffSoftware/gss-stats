@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Sign-in trial page** — an opt-in page at /signin-ab with the new sign-in panel (Continue with Google, passkeys, idle lock); the existing login is unchanged.
+
 ## [0.101.0] — 2026-12-05
 
 ### Added
