@@ -19,6 +19,18 @@ describe('D1 rate limit store', () => {
     expect(await store.get('k')).toEqual({ count: 10, resetAt: T0 + 60_000 })
   })
 
+  it('sweep deletes windows that ended over a day ago and keeps newer ones', async () => {
+    const { store, clock } = rig()
+    const day = 24 * 60 * 60 * 1000
+    await store.increment('old', 1000) // ends at T0 + 1000
+    await store.increment('live', 3 * day)
+    clock.t = T0 + day + 2000 // 'old' ended more than a day ago
+    await store.increment('recent', 1000) // ends in the future
+    expect(await store.sweep(clock.t)).toBe(1)
+    expect(await store.get('live')).not.toBeNull()
+    expect(await store.get('recent')).not.toBeNull()
+  })
+
   it('resets the window at the boundary, not before', async () => {
     const { store, clock } = rig()
     await store.increment('k', 1000)

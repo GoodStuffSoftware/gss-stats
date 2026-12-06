@@ -33,6 +33,14 @@ describe('D1 CredentialStore', () => {
     expect(await s.get('nope')).toBeNull()
   })
 
+  it('decodes a public_key that D1 returns as a number[] (workerd and miniflare)', async () => {
+    const row = { id: 'c1', user_id: 'u1', rp_id: 'stats.example.com', public_key: [1, 2, 3, 250, 0, 255], sign_count: 5, transports: '["internal"]', backup_eligible: 1, backup_state: 0, uv_at_registration: 1, aaguid: null, label: null, created_at: 0, last_used_at: null, status: 'active', revoked_at: null, revoked_by: null, revoked_reason: null }
+    const db = { prepare: () => ({ bind: () => ({ first: () => Promise.resolve(row) }) }) } as unknown as Parameters<typeof createD1CredentialStore>[0]
+    const got = await createD1CredentialStore(db).get('c1')
+    expect(got?.publicKey).toBeInstanceOf(Uint8Array)
+    expect([...(got?.publicKey ?? [])]).toEqual([1, 2, 3, 250, 0, 255])
+  })
+
   it('stores public_key as a BLOB and transports as JSON text', async () => {
     const d1 = sqliteD1()
     await createD1CredentialStore(d1).create(rec())

@@ -2610,11 +2610,20 @@ npx wrangler d1 execute gss-stats-signin --remote --command \
 `wrangler.toml`, default `15`) a new-panel session is locked: the page hides its content and the
 server refuses the session until the user unlocks it. The server-side check is the authority.
 
+**Accepted risks.** Both match the legacy login's trust in a verified email and are deliberate.
+A second Google account with the same email address links to the existing user (and so sees its
+passkeys), as a legacy session for that address always had the same access. A sign-in the bridge refuses
+(no role on the allowlists) is audited with the attempted `google:<sub>` in the internal D1 audit table
+only; no email is written.
+
 **Local setup.**
 
 1. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
    `SIGNIN_AB_ORIGIN=http://localhost:<port>` (names in [`.dev.vars.example`](.dev.vars.example)).
-   `AUTH_DEV_BYPASS=1` counts as a legacy session for the bridge, on loopback only.
+   `AUTH_DEV_BYPASS=1` counts as a legacy session for the bridge, on loopback only. The legacy auth
+   settings are still required even with the bypass: add dummy `GOOGLE_CLIENT_ID`,
+   `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` (32+ characters) too, or `/signin-ab` answers 503.
+   A valid new-panel session wins over the bypass, so you can test the gate locally.
 2. Apply the schema to the local D1: `npx wrangler d1 migrations apply gss-stats-signin --local`.
 3. Turn the flag on locally: `npx wrangler kv key put signin:ab on --binding STATS_CONFIG --local`.
 4. Run `npx wrangler pages dev` and open **`http://localhost:<port>/signin-ab`**. Use `localhost`,

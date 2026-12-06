@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineSigninPanel } from '@platform/signin-element'
+import type { SigninPanelConfig } from '@platform/signin-element'
 import { bridgeMethod, localhostTarget, mountPage, panelConfig, readIdleLockMinutes, wantsBridge } from './main'
 
 function loc(href: string): Location {
@@ -12,6 +14,25 @@ beforeEach(() => {
   document.body.innerHTML = '<div id="signin-ab-content"></div><signin-panel id="signin-ab-panel"></signin-panel>'
   document.documentElement.className = ''
   globalThis.sessionStorage?.clear()
+})
+
+// The unit tests above never mount the real element, and the element refuses any copy key outside signin-core's DEFAULT_COPY
+// (it then shows "Sign-in is unavailable" and emits signin-error). This mounts the real element with the shipped panelConfig.
+describe('signin-ab page with the real <signin-panel>', () => {
+  it('renders the Google button with its label and no config error', async () => {
+    const errors: unknown[] = []
+    const host = document.getElementById('signin-ab-panel') as HTMLElement & { config?: SigninPanelConfig }
+    host.addEventListener('signin-error', (e) => errors.push((e as CustomEvent).detail))
+    defineSigninPanel()
+    const anonymous = (): Promise<Response> => Promise.resolve(new Response(JSON.stringify({ kind: 'anonymous' }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    host.config = { ...panelConfig(undefined), fetch: anonymous as unknown as typeof fetch }
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0))
+    expect(errors).toEqual([])
+    const shadow = host.shadowRoot as ShadowRoot
+    expect(shadow.textContent).not.toContain('Sign-in is unavailable')
+    const labels = [...shadow.querySelectorAll('button')].map((b) => b.textContent?.trim())
+    expect(labels).toContain('Continue with Google')
+  })
 })
 
 describe('signin-ab page', () => {

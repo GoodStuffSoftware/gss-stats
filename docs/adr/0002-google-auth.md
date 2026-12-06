@@ -273,3 +273,7 @@ legacy Google flow in this ADR is unchanged and remains the default: with the fl
 through to the existing gate, and nothing links to the new page. The allowlist stays the single authority
 for who may sign in. Rollback is deleting the flag (about 60 s). Design of the panel: platform ADR 0008.
 README "Auth" → "Sign-in A/B" has the operator steps.
+
+Accepted risks of the A/B, both consistent with the legacy trust in a verified email: a second Google account
+with the same email address links to the existing user, and a refused bridge sign-in is audited with the
+attempted `google:<sub>` in the internal audit table (no email is written).

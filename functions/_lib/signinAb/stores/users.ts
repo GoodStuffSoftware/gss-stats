@@ -28,7 +28,7 @@ export function createD1UserDirectory(db: D1Like): UserDirectory {
     toUser(await db.prepare(`SELECT ${COLUMNS} FROM users u WHERE u.id = ?`).bind(userId).first<UserRow>())
   // The email column is COLLATE NOCASE, so the comparison is case-insensitive.
   const findByEmail = async (email: string): Promise<LocalUser | null> =>
-    toUser(await db.prepare(`SELECT ${COLUMNS} FROM users u WHERE u.email = ?`).bind(email).first<UserRow>())
+    toUser(await db.prepare(`SELECT ${COLUMNS} FROM users u WHERE u.email = ?`).bind(email.toLowerCase()).first<UserRow>())
 
   return {
     get,

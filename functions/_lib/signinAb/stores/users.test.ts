@@ -24,24 +24,31 @@ describe('D1 UserDirectory', () => {
 
   it('honours a given id', async () => {
     const dir = make()
-    const r = await dir.create({ id: 'fixed-id', email: 'a@x.io' })
+    const r = await dir.create({ id: 'fixed-id', email: 'a@example.com' })
     expect(r.status === 'created' && r.user.id).toBe('fixed-id')
   })
 
   it('id-in-use when the id is taken, and never overwrites', async () => {
     const dir = make()
-    await dir.create({ id: 'u1', email: 'a@x.io' })
-    expect(await dir.create({ id: 'u1', email: 'b@x.io' })).toEqual({ status: 'id-in-use' })
-    expect(await dir.findByEmail('b@x.io')).toBeNull()
-    expect((await dir.get('u1'))?.email).toBe('a@x.io')
+    await dir.create({ id: 'u1', email: 'a@example.com' })
+    expect(await dir.create({ id: 'u1', email: 'b@example.com' })).toEqual({ status: 'id-in-use' })
+    expect(await dir.findByEmail('b@example.com')).toBeNull()
+    expect((await dir.get('u1'))?.email).toBe('a@example.com')
   })
 
   it('email-in-use, case-insensitive, and never merges by email', async () => {
     const dir = make()
-    await dir.create({ id: 'u1', email: 'a@x.io' })
-    expect(await dir.create({ id: 'u2', email: 'A@X.IO' })).toEqual({ status: 'email-in-use' })
+    await dir.create({ id: 'u1', email: 'a@example.com' })
+    expect(await dir.create({ id: 'u2', email: 'A@EXAMPLE.COM' })).toEqual({ status: 'email-in-use' })
     expect(await dir.get('u2')).toBeNull()
-    expect((await dir.findByEmail('A@x.Io'))?.id).toBe('u1')
+    expect((await dir.findByEmail('A@Example.Com'))?.id).toBe('u1')
+    expect((await dir.findByEmail('A@EXAMPLE.COM'))?.id).toBe('u1')
+  })
+
+  it('finds a non-ASCII email by its lowercased form, as create stores it', async () => {
+    const dir = make()
+    await dir.create({ id: 'u1', email: 'Émile@example.com' })
+    expect((await dir.findByEmail('ÉMILE@example.com'))?.id).toBe('u1')
   })
 
   it('allows several users without an email', async () => {
@@ -79,7 +86,7 @@ describe('D1 UserDirectory', () => {
     const dir = make()
     const byId = await Promise.all(Array.from({ length: 10 }, () => dir.create({ id: 'same' })))
     expect(byId.filter((r) => r.status === 'created')).toHaveLength(1)
-    const byEmail = await Promise.all(Array.from({ length: 10 }, (_, i) => dir.create({ email: i % 2 ? 'E@x.io' : 'e@x.io' })))
+    const byEmail = await Promise.all(Array.from({ length: 10 }, (_, i) => dir.create({ email: i % 2 ? 'E@example.com' : 'e@example.com' })))
     expect(byEmail.filter((r) => r.status === 'created')).toHaveLength(1)
     expect(byEmail.filter((r) => r.status === 'email-in-use')).toHaveLength(9)
   })
