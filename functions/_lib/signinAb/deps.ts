@@ -15,6 +15,7 @@ import type { D1AuditPort } from './stores/audit'
 import { createD1ChallengeStore } from './stores/challenges'
 import { createD1CredentialStore } from './stores/credentials'
 import { createD1RateLimitStore } from './stores/rateLimits'
+import type { D1RateLimitStore } from './stores/rateLimits'
 import { createD1SessionPort } from './stores/sessions'
 import type { D1SessionPort } from './stores/sessions'
 import { createD1UserDirectory } from './stores/users'
@@ -71,7 +72,7 @@ export interface SigninAbBuilt {
   idleLockMinutes: number
   sessions: D1SessionPort
   audit: D1AuditPort
-  rateLimits: RateLimitStore
+  rateLimits: D1RateLimitStore
 }
 export type SigninAbBuild = { ok: true; built: SigninAbBuilt } | { ok: false; problems: string[] }
 
@@ -181,14 +182,14 @@ export function checkSigninAbSession(request: Request, built: SigninAbBuilt): Re
 
 /**
  * Retention, at most once a day with no cron: the first caller in each 24-hour window (the window is a D1 row) deletes audit rows
- * older than 90 days and expired challenges and sessions. Called on the sign-out path. Never throws; a sweep that fails is retried
+ * older than 90 days, expired challenges and sessions, and rate-limit windows that ended over a day ago. Called on the sign-out path. Never throws; a sweep that fails is retried
  * by the next sign-out only after the window ends, which is fine for housekeeping.
  */
 export async function sweepDaily(built: SigninAbBuilt, now: number = built.deps.clock.now()): Promise<void> {
   try {
     const window = await built.rateLimits.increment(SWEEP_KEY, DAY_MS)
     if (window.count !== 1) return
-    await Promise.all([built.audit.sweep(now), built.sessions.sweep(now)])
+    await Promise.all([built.audit.sweep(now), built.sessions.sweep(now), built.rateLimits.sweep(now)])
   } catch (err) {
     console.error(`signin-ab: sweep failed: ${String((err as Error)?.message ?? err)}`)
   }

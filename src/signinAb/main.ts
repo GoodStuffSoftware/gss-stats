@@ -62,7 +62,10 @@ export function panelConfig(idleLockMinutes: number | undefined, navigate?: (url
       // The element detects nothing itself: without `capabilities` the passkey method and the backup offer never show.
       capabilities: { webauthn: typeof globalThis.PublicKeyCredential !== 'undefined', apple: false },
     },
-    copy: { 'method.stats-google': 'Continue with Google' },
+    // The element has no per-method label and rejects copy keys outside signin-core's DEFAULT_COPY ("unknown copy key",
+    // shown as "Sign-in is unavailable"). A method id without its own key (stats-google) falls back to `method.link`, so
+    // that key is the sanctioned label. The passkey method has its own key and is not affected.
+    copy: { 'method.link': 'Continue with Google' },
   }
 }
 

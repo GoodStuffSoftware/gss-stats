@@ -9,7 +9,8 @@ interface PasskeyRow {
   id: string
   user_id: string
   rp_id: string
-  public_key: Uint8Array | ArrayBuffer
+  // What D1 returns for a BLOB: a number[] in workerd/miniflare, a Uint8Array in the node:sqlite test harness.
+  public_key: number[] | ArrayBuffer | Uint8Array
   sign_count: number
   transports: string | null
   backup_eligible: number

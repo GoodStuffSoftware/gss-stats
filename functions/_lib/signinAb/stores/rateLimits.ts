@@ -3,7 +3,14 @@
 import type { Clock, RateLimitStore } from '@platform/signin-server'
 import type { D1Like } from '../testing/sqliteD1'
 
-export function createD1RateLimitStore(options: { db: D1Like; clock: Clock }): RateLimitStore {
+const SWEEP_GRACE_MS = 24 * 60 * 60 * 1000
+
+export interface D1RateLimitStore extends RateLimitStore {
+  /** Retention: delete windows that ended more than a day ago (rate and lockout rows carry an unsalted hash of an address or subject). Returns the rows removed. */
+  sweep(now: number): Promise<number>
+}
+
+export function createD1RateLimitStore(options: { db: D1Like; clock: Clock }): D1RateLimitStore {
   const { db, clock } = options
   return {
     async increment(key, windowMs) {
@@ -28,6 +35,10 @@ export function createD1RateLimitStore(options: { db: D1Like; clock: Clock }): R
     },
     async reset(key) {
       await db.prepare('DELETE FROM rate_windows WHERE key = ?').bind(key).run()
+    },
+    async sweep(now) {
+      const r = await db.prepare('DELETE FROM rate_windows WHERE reset_at < ?').bind(now - SWEEP_GRACE_MS).run()
+      return r.meta.changes
     },
   }
 }

@@ -45,6 +45,10 @@ RECEIPTS_ORIGINAL_SHARE=owner
 
 # Sign-in A/B (README "Auth" -> "Sign-in A/B"). Only used when the KV flag signin:ab is on; locally the
 # flag is set with `wrangler kv key put signin:ab on --binding STATS_CONFIG --local`.
+# The bridge reads the legacy auth settings too, so even with AUTH_DEV_BYPASS=1 these must be set (dummies are fine):
+# GOOGLE_CLIENT_ID=dummy-client-id
+# GOOGLE_CLIENT_SECRET=dummy-client-secret
+# SESSION_SECRET=dummy-session-secret-at-least-32-characters
 # HMAC key for the A/B's session and bridge tokens: 32+ random characters. Placeholder only, never a real value.
 SIGNIN_AB_SECRET=your-random-32-plus-character-test-secret
 # The local origin the A/B handler builds from. Must be http://localhost:<port> (not 127.0.0.1).
