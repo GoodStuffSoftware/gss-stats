@@ -22,6 +22,8 @@
 //    README "Auth" / "View-only access".
 
 import { authGate, type AuthEnv } from './_lib/auth'
+import { signinAb } from './_lib/signinAb/handler'
+import type { SigninAbEnv } from './_lib/signinAb/deps'
 
 // The loopback entries must match isLoopbackHost in functions/_lib/auth.ts.
 export const ALLOWED_HOSTS = new Set([
@@ -35,7 +37,7 @@ export interface HostGuardEnv {
   PREVIEW_HOST?: string
 }
 
-export type MiddlewareEnv = AuthEnv & HostGuardEnv
+export type MiddlewareEnv = AuthEnv & HostGuardEnv & SigninAbEnv
 
 /** True iff the deployment names a preview host and this is exactly it. Unset or empty
  *  (production, local dev) never matches, and there is no suffix or wildcard matching. */
@@ -54,5 +56,10 @@ export function hostGuard(request: Request, env: MiddlewareEnv = {}): Response |
 }
 
 export const onRequest: PagesFunction<MiddlewareEnv> = async (ctx) => {
-  return hostGuard(ctx.request, ctx.env) ?? authGate(ctx.request, ctx.env, () => ctx.next())
+  const next = () => ctx.next()
+  return (
+    hostGuard(ctx.request, ctx.env) ??
+    (await signinAb(ctx.request, ctx.env, next, { waitUntil: (p) => ctx.waitUntil(p) })) ??
+    authGate(ctx.request, ctx.env, next)
+  )
 }
