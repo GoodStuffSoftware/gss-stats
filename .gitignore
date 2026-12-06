@@ -17,3 +17,6 @@ statements/
 *.csv
 *.budget.json
 *.budget.sql
+
+# T8 sign-in A/B: local tarballs of the private @platform/signin-* packages (never commit: the repo is public)
+.signin-vendor/
