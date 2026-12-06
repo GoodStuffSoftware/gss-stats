@@ -3086,7 +3086,7 @@ the Cloudflare account id come from one of these at run time, never from a commi
 | Where it runs | Source | Set with |
 |---|---|---|
 | Pages Functions (production) | Pages project secrets: `CF_ANALYTICS_TOKEN`, `CF_ACCOUNT_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ALLOWED_EMAILS` | `npx wrangler pages secret put <NAME> --project-name gss-stats`, value on stdin |
-| Pages Functions (sign-in A/B) | Pages project secret `SIGNIN_AB_SECRET` (production and preview): the HMAC key that signs the A/B's session and bridge tokens ([Sign-in A/B](#sign-in-ab-signin-ab)). A copy lives in the owner's secrets manager. Never committed, never printed | `npx wrangler pages secret put SIGNIN_AB_SECRET --project-name gss-stats`, value on stdin |
+| Pages Functions (sign-in A/B) | Pages project secret `SIGNIN_AB_SECRET` (production and preview): the key for the A/B handler's HMAC (the attempt and pending cookies, passkey tokens and the bridge token; sessions are random D1 rows, not signed) ([Sign-in A/B](#sign-in-ab-signin-ab)). A copy lives in the owner's secrets manager. Never committed, never printed | `npx wrangler pages secret put SIGNIN_AB_SECRET --project-name gss-stats`, value on stdin |
 | Pages Functions (viewer list) | KV `STATS_CONFIG` keys `auth:viewer:<email>` ([View-only access](#view-only-access)) | `npx wrangler kv key put … --binding STATS_CONFIG --remote` |
 | `gss-stats-sync` Worker | Cloudflare Secrets Store (the four Google Ads credentials) | `npm run ads:worker-secrets` (from Bitwarden) |
 | GitHub Actions | Repo secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_WORKERS_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `GSS_GEO_D1_ID` | `gh secret set <NAME>`, value on stdin |

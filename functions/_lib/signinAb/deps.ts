@@ -49,6 +49,8 @@ export interface SigninAbEnv extends AuthEnv {
   SIGNIN_AB_IDLE_LOCK_MINUTES?: string
   /** Set by `[env.preview]` only. */
   PREVIEW_HOST?: string
+  /** The Pages static-asset binding (present in every Pages Function; the flag-off page answer reads the SPA shell through it). */
+  ASSETS?: { fetch(request: Request): Promise<Response> }
 }
 
 /** Is the A/B on? Only the exact KV value `on`. A KV failure reads as off, so today's behaviour is what a failure falls back to. */
@@ -65,6 +67,8 @@ export interface SigninAbBuilt {
   /** `createAuthHandler(deps)`: every `/auth/v2/*` route. */
   handler: (request: Request) => Promise<Response>
   origin: string
+  /** The validated SIGNIN_AB_IDLE_LOCK_MINUTES (the page's `<meta>` value). */
+  idleLockMinutes: number
   sessions: D1SessionPort
   audit: D1AuditPort
   rateLimits: RateLimitStore
@@ -164,7 +168,7 @@ export function buildSigninAb(request: Request, env: SigninAbEnv, options: { clo
       orgLookup: async () => org,
       passkey: { credentials, rpName: RP_NAME, relyingParty: resolveRelyingParty({ family: 'own', origins: [origin] }) },
     }
-    return { ok: true, built: { deps, handler: createAuthHandler(deps), origin, sessions, audit, rateLimits } }
+    return { ok: true, built: { deps, handler: createAuthHandler(deps), origin, idleLockMinutes: lock, sessions, audit, rateLimits } }
   } catch {
     return { ok: false, problems: ['sign-in A/B configuration'] }
   }

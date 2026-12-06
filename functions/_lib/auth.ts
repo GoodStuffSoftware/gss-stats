@@ -904,7 +904,7 @@ function denyFraming(headers: Headers): void {
  *    doesn't store it, which also keeps the page out of the back/forward cache: Back
  *    after Sign out can't bring the dashboard back;
  *  - it can't be framed. */
-function gatedResponse(res: Response): Response {
+export function gatedResponse(res: Response): Response {
   const out = new Response(res.body, res)
   out.headers.set('Cache-Control', 'private, no-store')
   denyFraming(out.headers)

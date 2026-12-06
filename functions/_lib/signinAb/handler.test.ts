@@ -7,7 +7,10 @@ import type { AuthEnv } from '../auth'
 import { SIGNIN_AB_COOKIE_PREFIX, SIGNIN_AB_FLAG_KEY, signinAbFlagOn } from './deps'
 import type { SigninAbEnv } from './deps'
 import { SIGNIN_AB_PAGE_CSP } from './handler'
+import { installFakeHtmlRewriter } from './testing/htmlRewriter'
 import { sqliteD1 } from './testing/sqliteD1'
+
+installFakeHtmlRewriter()
 
 const HOST = 'https://stats.goodstuff.software'
 const OWNER = 'owner@example.com'
