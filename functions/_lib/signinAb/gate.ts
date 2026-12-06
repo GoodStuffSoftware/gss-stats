@@ -60,14 +60,15 @@ function jsonResponse(status: number, body: unknown, cookies: readonly string[] 
 }
 
 /**
- * Does this request count as the person acting (and so slide the idle lock and the session's idle end)? A top-level navigation
- * or an API write. Everything else is background traffic (`/auth/me`, assets, `/build-id.json`, live-push refetches, timed GETs)
- * and only checks the lock: see ADR 0008 (`me` and timed polling must not count as activity). The page's own input is reported
- * through `POST /auth/v2/activity` (handler.ts).
+ * Does this request count as the person acting (and so slide the idle lock and the session's idle end)? A top-level document
+ * navigation (not an iframe) or a real API write (not one of the read-only POSTs the dashboard refetches with). Everything else
+ * is background traffic (`/auth/me`, assets, `/build-id.json`, live-push refetches, timed GETs) and only checks the lock: see
+ * ADR 0008 (`me` and timed polling must not count as activity). The page's own input is reported through
+ * `POST /auth/v2/activity` (handler.ts).
  */
 function countsAsActivity(request: Request, method: string, path: string): boolean {
-  if (request.headers.get('Sec-Fetch-Mode') === 'navigate') return true
-  return isApiPath(path) && !isSafeMethod(method)
+  if (request.headers.get('Sec-Fetch-Mode') === 'navigate' && request.headers.get('Sec-Fetch-Dest') === 'document') return true
+  return isApiPath(path) && !isSafeMethod(method) && !viewerMayRequest(method, path)
 }
 
 /** The lock check without the touch: the live session behind the cookie and whether it is idle-locked. Mirrors `checkSession` minus `touch`. */
@@ -177,7 +178,7 @@ export async function signinAbGate(
   }
 
   if (path === ME_PATH) {
-    return jsonResponse(200, { email, exp: Math.floor(checked.session.expiresAt / 1000), role, via: 'signin-ab' })
+    return jsonResponse(200, { email, exp: Math.floor(checked.session.expiresAt / 1000), role, via: 'signin-ab', idleLockMinutes: built.idleLockMinutes })
   }
   if (path === '/auth' || path.startsWith('/auth/')) {
     return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' } })

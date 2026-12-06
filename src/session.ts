@@ -64,9 +64,12 @@ async function fetchIdentity(): Promise<void> {
       return
     }
     if (!res.ok) return
-    const data = (await res.json()) as { email?: unknown; role?: unknown; via?: unknown }
+    const data = (await res.json()) as { email?: unknown; role?: unknown; via?: unknown; idleLockMinutes?: unknown }
     // A new-panel (sign-in A/B) session: report the person's input so the server's idle lock follows it, not background polling.
-    if (data?.via === 'signin-ab') startActivityReports()
+    if (data?.via === 'signin-ab') {
+      const minutes = Number(data.idleLockMinutes)
+      startActivityReports(undefined, Number.isFinite(minutes) && minutes > 0 ? minutes : undefined)
+    }
     signedInEmail.value = typeof data?.email === 'string' ? data.email : null
     // Only an explicit "viewer" turns the edit controls off; the server enforces it either way.
     viewOnly.value = data?.role === 'viewer'
@@ -78,12 +81,28 @@ async function fetchIdentity(): Promise<void> {
 // ---- Idle lock (sign-in A/B) -------------------------------------------------------------------
 // The server locks a new-panel session after a quiet spell and answers 423 `session-locked` to every call. Background
 // requests (/auth/me, /build-id.json, live refetches) never count as activity, so the SPA reports the person's own input
-// (at most once a minute) and, on a 423, goes to the sign-in page, which shows the unlock view. A legacy session never
-// answers 423 and never starts the reports: none of this runs.
+// (at most once every min(60 s, a third of the lock window), so a person who keeps working never hits the lock) and, on a
+// 423, goes to the sign-in page, which shows the unlock view. While reports run, a 60 s check of /auth/me (which never counts
+// as activity) finds a lock that fell while the page sat unattended. A legacy session never answers 423 and never starts
+// the reports: none of this runs.
 export const SIGNIN_PAGE = '/signin-ab'
 export const ACTIVITY_URL = '/auth/v2/activity'
 export const ACTIVITY_EVERY_MS = 60_000
+export const LOCK_CHECK_EVERY_MS = 60_000
+/** How often input is reported: at most 60 s and at most a third of the lock window (20 s when the window is not known). */
+export function reportEveryMs(idleLockMinutes?: number): number {
+  return Math.min(ACTIVITY_EVERY_MS, idleLockMinutes === undefined ? ACTIVITY_EVERY_MS / 3 : (idleLockMinutes * 60_000) / 3)
+}
 const ACTIVITY_EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const
+
+function sameOrigin(url: string): boolean {
+  if (url === '') return true
+  try {
+    return new URL(url, location.href).origin === location.origin
+  } catch {
+    return false
+  }
+}
 
 /** Wraps `window.fetch`: a same-origin 423 `session-locked` answer navigates the top-level page to the sign-in page. Once only. */
 export function installLockGuard(navigate: (path: string) => void = (path) => location.assign(path)): void {
@@ -91,7 +110,7 @@ export function installLockGuard(navigate: (path: string) => void = (path) => lo
   let leaving = false
   window.fetch = async (input, init) => {
     const res = await original(input, init)
-    if (res.status === 423 && !leaving) {
+    if (res.status === 423 && !leaving && sameOrigin(res.url)) {
       let locked = false
       try {
         locked = ((await res.clone().json()) as { error?: unknown } | null)?.error === 'session-locked'
@@ -108,20 +127,33 @@ export function installLockGuard(navigate: (path: string) => void = (path) => lo
 }
 
 let reporting = false
-/** Reports user input to the server, at most once per ACTIVITY_EVERY_MS, while a new-panel session is active. Idempotent. */
-export function startActivityReports(now: () => number = () => Date.now()): () => void {
+/** Reports user input to the server, at most once per reportEveryMs(idleLockMinutes), while a new-panel session is active; the first input is
+ *  reported at once. Also checks the lock every LOCK_CHECK_EVERY_MS while the tab is visible. Idempotent. */
+export function startActivityReports(now: () => number = () => Date.now(), idleLockMinutes?: number): () => void {
   if (reporting) return stopReports
   reporting = true
+  const every = reportEveryMs(idleLockMinutes)
   let last = 0
   const onInput = (): void => {
     const t = now()
-    if (t - last < ACTIVITY_EVERY_MS) return
+    if (last !== 0 && t - last < every) return
     last = t
-    fetch(ACTIVITY_URL, { method: 'POST', cache: 'no-store', credentials: 'same-origin' }).catch(() => {})
+    fetch(ACTIVITY_URL, { method: 'POST', cache: 'no-store', credentials: 'same-origin' }).catch(() => {
+      last = 0 // not delivered: the next input tries again
+    })
   }
+  // GET /auth/me answers 423 once the session is locked (the guard then navigates) and never counts as activity.
+  const checkLock = (): void => {
+    if (document.visibilityState === 'hidden') return
+    fetch('/auth/me', { cache: 'no-store', credentials: 'same-origin' }).catch(() => {})
+  }
+  const timer = setInterval(checkLock, LOCK_CHECK_EVERY_MS)
+  document.addEventListener('visibilitychange', checkLock)
   for (const name of ACTIVITY_EVENTS) document.addEventListener(name, onInput, { passive: true })
   stopReports = () => {
     for (const name of ACTIVITY_EVENTS) document.removeEventListener(name, onInput)
+    document.removeEventListener('visibilitychange', checkLock)
+    clearInterval(timer)
     reporting = false
   }
   return stopReports

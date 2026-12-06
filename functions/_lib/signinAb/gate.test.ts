@@ -133,7 +133,7 @@ describe('the gate lets a new-panel session through', () => {
     const res = await run(get('/auth/me', await newSession(env, OWNER)), env)
     expect(res.status).toBe(200)
     const body = (await res.json()) as { email: string; exp: number; role: string; via: string }
-    expect(body).toMatchObject({ email: OWNER, role: 'owner', via: 'signin-ab' })
+    expect(body).toMatchObject({ email: OWNER, role: 'owner', via: 'signin-ab', idleLockMinutes: 15 })
     expect(body.exp).toBeGreaterThan(Date.now() / 1000)
   })
 
@@ -208,19 +208,40 @@ describe('background traffic never slides the idle lock', () => {
     const env = envFor({ idle: '15' })
     const cookie = await newSession(env, OWNER, 10)
     const before = await lastActivity(env)
-    expect((await run(get('/', cookie, { headers: { 'Sec-Fetch-Mode': 'navigate' } }), env)).status).toBe(200)
+    expect((await run(get('/', cookie, { headers: { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' } }), env)).status).toBe(200)
     expect(await lastActivity(env)).toBeGreaterThan(before + 5 * 60_000)
   })
 
-  it('an API write slides the window; a timed GET with Sec-Fetch-Mode cors does not', async () => {
+  it('an iframe navigation (Sec-Fetch-Dest: iframe), or a navigation without a Dest, does not slide the window', async () => {
+    const env = envFor({ idle: '15' })
+    const cookie = await newSession(env, OWNER, 10)
+    const before = await lastActivity(env)
+    const cases: Record<string, string>[] = [{ 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe' }, { 'Sec-Fetch-Mode': 'navigate' }]
+    for (const headers of cases) {
+      await run(get('/', cookie, { headers }), env)
+      expect(await lastActivity(env)).toBe(before)
+    }
+  })
+
+  it('a real API write slides the window; a timed GET with Sec-Fetch-Mode cors does not', async () => {
     const env = envFor({ idle: '15' })
     const cookie = await newSession(env, OWNER, 10)
     const before = await lastActivity(env)
     await run(get('/api/sites', cookie, { headers: { 'Sec-Fetch-Mode': 'cors' } }), env)
     expect(await lastActivity(env)).toBe(before)
-    const write = await run(get('/api/stats', cookie, { method: 'POST', headers: { Origin: HOST } }), env)
+    const write = await run(get('/api/layout', cookie, { method: 'PUT', headers: { Origin: HOST } }), env)
     expect(write.status).toBe(200)
     expect(await lastActivity(env)).toBeGreaterThan(before + 5 * 60_000)
+  })
+
+  it('a read-only POST (a live-push refetch) does not slide the window', async () => {
+    const env = envFor({ idle: '15' })
+    const cookie = await newSession(env, OWNER, 10)
+    const before = await lastActivity(env)
+    for (const path of ['/api/stats', '/api/metrics', '/api/geo', '/api/popups', '/api/completions', '/api/features']) {
+      expect((await run(get(path, cookie, { method: 'POST', headers: { Origin: HOST } }), env)).status, path).toBe(200)
+    }
+    expect(await lastActivity(env)).toBe(before)
   })
 
   it('POST /auth/v2/activity slides the window (same-origin only)', async () => {
