@@ -2638,7 +2638,8 @@ only; no email is written.
    The three packages are `optionalDependencies`, so an install with no registry access succeeds and skips them.
    That keeps the ads cloud routine's `npm ci` working: its environment has no route to GitHub Packages and
    no token, and the routine never imports them. Anything that builds or deploys the app needs them, so CI
-   and deploy fail loudly when they are missing.
+   and deploy fail loudly when they are missing. The skip is silent: if `node_modules/@platform` is empty
+   after an install, the `npm config set` line above or the token is missing.
 2. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
    `SIGNIN_AB_ORIGIN=http://localhost:<port>` (names in [`.dev.vars.example`](.dev.vars.example)).
    `AUTH_DEV_BYPASS=1` counts as a legacy session for the bridge, on loopback only. The legacy auth
