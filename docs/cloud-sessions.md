@@ -10,7 +10,8 @@ Local development is in the README ([Local development](../README.md#local-devel
   `wrangler … --remote` call fails with a bare `fetch failed` (the proxy answers 403 to
   CONNECT). Also allow `sparrow.cloudflare.com` (wrangler's usage metrics). Queries work
   without it, but the proxy logs a denial on every call.
-- Run `npm ci` first. Wrangler isn't on the image, only in `node_modules`.
+- Run `npm ci` first. Wrangler isn't on the image, only in `node_modules`. The install needs
+  `npm.pkg.github.com` allowed and a package token in `NODE_AUTH_TOKEN` (README, Sign-in A/B, Local setup).
 - Read the beacon with
   `npx wrangler d1 execute gss-geo --remote --json --command "<SQL>" 2>/dev/null`.
   Wrangler prints a proxy warning to stderr, so drop stderr before parsing the JSON.

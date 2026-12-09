@@ -12,6 +12,7 @@ The API token stays server-side (in a Pages Function); it never reaches the brow
 ## Quick start
 
 ```powershell
+# needs NODE_AUTH_TOKEN, a GitHub token that can read packages (see the note below)
 npm install
 # one-time: create .dev.vars, then put your Cloudflare analytics token in it. The
 # example turns on the local-only sign-in bypass (see Auth → Local development).
@@ -2630,8 +2631,9 @@ only; no email is written.
    ```
 
    Then install with the token in `NODE_AUTH_TOKEN`: `NODE_AUTH_TOKEN="$(gh auth token)" npm install`,
-   or `bws run -- npm install` when the token is in the secrets manager. The token needs the
-   `read:packages` scope. CI uses the workflow `GITHUB_TOKEN`, and the packages must grant this
+   or `bws run -- npm install` when the secrets manager holds the token under the name
+   `NODE_AUTH_TOKEN`. The token needs the `read:packages` scope; for the `gh` login, add it once with
+   `gh auth refresh -s read:packages`. CI uses the workflow `GITHUB_TOKEN`, and the packages must grant this
    repository Actions read access.
 2. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
    `SIGNIN_AB_ORIGIN=http://localhost:<port>` (names in [`.dev.vars.example`](.dev.vars.example)).
