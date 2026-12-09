@@ -63,6 +63,12 @@ jobs:
       - run: npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the sign-in packages
+        # They are optionalDependencies, so a failed registry fetch does not fail npm ci; fail here instead.
+        run: |
+          for p in core server element; do
+            test -d "node_modules/@platform/signin-$p" || { echo "::error::signin packages not installed: check GitHub Packages Actions access for this repo ($p missing)"; exit 1; }
+          done
       - run: npm test # a red test (e.g. the auth gate) stops the deploy
       - run: npm run typecheck # a type error stops the deploy too
       - run: npm run build

@@ -28,7 +28,7 @@ npm run typecheck   # tsc --noEmit over src/**/*.ts + functions/**/*.ts (not .vu
 
 `.dev.vars` is gitignored. See [`.dev.vars.example`](.dev.vars.example).
 
-`npm install` needs a GitHub token that can read packages, because the sign-in components come from a private registry. See [Sign-in A/B](#sign-in-ab-signin-ab), step 1 of Local setup.
+`npm install` needs a GitHub token that can read packages to install the sign-in components, which come from a private registry. Without one the install still succeeds and skips them (they are optional dependencies), but `npm run build` and the sign-in trial page then fail. See [Sign-in A/B](#sign-in-ab-signin-ab), step 1 of Local setup.
 
 ## Stack
 
@@ -2635,6 +2635,10 @@ only; no email is written.
    `NODE_AUTH_TOKEN`. The token needs the `read:packages` scope; for the `gh` login, add it once with
    `gh auth refresh -s read:packages`. CI uses the workflow `GITHUB_TOKEN`, and the packages must grant this
    repository Actions read access.
+   The three packages are `optionalDependencies`, so an install with no registry access succeeds and skips them.
+   That keeps the ads cloud routine's `npm ci` working: its environment has no route to GitHub Packages and
+   no token, and the routine never imports them. Anything that builds or deploys the app needs them, so CI
+   and deploy fail loudly when they are missing.
 2. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
    `SIGNIN_AB_ORIGIN=http://localhost:<port>` (names in [`.dev.vars.example`](.dev.vars.example)).
    `AUTH_DEV_BYPASS=1` counts as a legacy session for the bridge, on loopback only. The legacy auth
