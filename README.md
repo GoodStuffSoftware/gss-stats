@@ -27,6 +27,8 @@ npm run typecheck   # tsc --noEmit over src/**/*.ts + functions/**/*.ts (not .vu
 
 `.dev.vars` is gitignored. See [`.dev.vars.example`](.dev.vars.example).
 
+`npm install` needs a GitHub token that can read packages, because the sign-in components come from a private registry. See [Sign-in A/B](#sign-in-ab-signin-ab), step 1 of Local setup.
+
 ## Stack
 
 | Layer | Choice |
@@ -2618,15 +2620,28 @@ only; no email is written.
 
 **Local setup.**
 
-1. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
+1. Install with a GitHub token. The panel packages (`@platform/signin-core`, `-server` and `-element`)
+   are private, published as `@msantoro12/signin-*` to GitHub Packages, and the committed `.npmrc` only
+   points the `@msantoro12` scope at that registry. It holds no token. Tell npm once to read the token
+   from the environment (this stores a variable name, not a secret):
+
+   ```sh
+   npm config set "//npm.pkg.github.com/:_authToken" '${NODE_AUTH_TOKEN}'
+   ```
+
+   Then install with the token in `NODE_AUTH_TOKEN`: `NODE_AUTH_TOKEN="$(gh auth token)" npm install`,
+   or `bws run -- npm install` when the token is in the secrets manager. The token needs the
+   `read:packages` scope. CI uses the workflow `GITHUB_TOKEN`, and the packages must grant this
+   repository Actions read access.
+2. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
    `SIGNIN_AB_ORIGIN=http://localhost:<port>` (names in [`.dev.vars.example`](.dev.vars.example)).
    `AUTH_DEV_BYPASS=1` counts as a legacy session for the bridge, on loopback only. The legacy auth
    settings are still required even with the bypass: add dummy `GOOGLE_CLIENT_ID`,
    `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` (32+ characters) too, or `/signin-ab` answers 503.
    A valid new-panel session wins over the bypass, so you can test the gate locally.
-2. Apply the schema to the local D1: `npx wrangler d1 migrations apply gss-stats-signin --local`.
-3. Turn the flag on locally: `npx wrangler kv key put signin:ab on --binding STATS_CONFIG --local`.
-4. Run `npx wrangler pages dev` and open **`http://localhost:<port>/signin-ab`**. Use `localhost`,
+3. Apply the schema to the local D1: `npx wrangler d1 migrations apply gss-stats-signin --local`.
+4. Turn the flag on locally: `npx wrangler kv key put signin:ab on --binding STATS_CONFIG --local`.
+5. Run `npx wrangler pages dev` and open **`http://localhost:<port>/signin-ab`**. Use `localhost`,
    not `127.0.0.1`: passkeys bind to the `localhost` relying-party ID, and a `127.0.0.1` page
    redirects there. (A worktree agent passes its own `--port`; keep `--ip 127.0.0.1`.)
 

@@ -51,13 +51,18 @@ jobs:
       cancel-in-progress: true
     permissions:
       contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: '@msantoro12'
       - run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: npm test # a red test (e.g. the auth gate) stops the deploy
       - run: npm run typecheck # a type error stops the deploy too
       - run: npm run build
@@ -75,6 +80,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: read
     # Never cancel a Worker deploy mid-flight; a newer push waits its turn.
     concurrency:
       group: deploy-live
@@ -115,8 +121,12 @@ jobs:
         with:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: '@msantoro12'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - if: steps.changes.outputs.deploy == 'true'
         run: npx vitest run workers/live # a red gss-live unit test stops its deploy too
       # Declares the HUB Durable Object (migration v1) and the Notify entrypoint in
@@ -142,6 +152,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: read
     # Never cancel a Worker deploy mid-flight; a newer push waits its turn.
     concurrency:
       group: deploy-receipts
@@ -183,8 +194,12 @@ jobs:
         with:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: '@msantoro12'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - if: steps.changes.outputs.deploy == 'true'
         run: npx vitest run workers/receipts src/lib/budget # a red receipts or matcher test stops its deploy too
       # The D1 and Secrets Store bindings, the cron and the vars are declared in workers/receipts/wrangler.toml;
@@ -210,6 +225,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: read
     # Never cancel a Worker deploy mid-flight; a newer push waits its turn.
     concurrency:
       group: deploy-banks
@@ -250,8 +266,12 @@ jobs:
         with:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: '@msantoro12'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - if: steps.changes.outputs.deploy == 'true'
         run: npx vitest run workers/banks src/lib/budget # a red banks or classifier test stops its deploy too
       # The D1 and Secrets Store bindings, the cron and the vars are declared in workers/banks/wrangler.toml;
@@ -274,6 +294,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: read
     # Never cancel a Worker deploy mid-flight; a newer push waits its turn.
     concurrency:
       group: deploy-worker
@@ -314,8 +335,12 @@ jobs:
         with:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
+          registry-url: https://npm.pkg.github.com
+          scope: '@msantoro12'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - if: steps.changes.outputs.deploy == 'true'
         run: npm test # a red test stops the Worker deploy too
       # Same command as the manual deploy: stamps the version (tag, message, GIT_SHA var) with
