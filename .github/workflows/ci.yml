@@ -27,7 +27,7 @@ jobs:
         # They are optionalDependencies, so a failed registry fetch does not fail npm ci; fail here instead.
         run: |
           for p in core server element; do
-            test -d "node_modules/@platform/signin-$p" || { echo "::error::signin packages not installed: check GitHub Packages Actions access for this repo ($p missing)"; exit 1; }
+            test -f "node_modules/@platform/signin-$p/package.json" || { echo "::error::signin packages not installed: check GitHub Packages Actions access for this repo ($p missing)"; exit 1; }
           done
       - run: npm test
       - run: npm run typecheck

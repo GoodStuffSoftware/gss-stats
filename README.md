@@ -28,7 +28,7 @@ npm run typecheck   # tsc --noEmit over src/**/*.ts + functions/**/*.ts (not .vu
 
 `.dev.vars` is gitignored. See [`.dev.vars.example`](.dev.vars.example).
 
-`npm install` needs a GitHub token that can read packages to install the sign-in components, which come from a private registry. Without one the install still succeeds and skips them (they are optional dependencies), but `npm run build` and the sign-in trial page then fail. See [Sign-in A/B](#sign-in-ab-signin-ab), step 1 of Local setup.
+`npm install` needs a GitHub token that can read packages to install the sign-in components, which come from a private registry. Without one the install still succeeds and skips them (they are optional dependencies), but tests, typecheck, `npm run build` and the sign-in trial page then fail. See [Sign-in A/B](#sign-in-ab-signin-ab), step 1 of Local setup.
 
 ## Stack
 

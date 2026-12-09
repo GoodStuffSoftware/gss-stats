@@ -67,7 +67,7 @@ jobs:
         # They are optionalDependencies, so a failed registry fetch does not fail npm ci; fail here instead.
         run: |
           for p in core server element; do
-            test -d "node_modules/@platform/signin-$p" || { echo "::error::signin packages not installed: check GitHub Packages Actions access for this repo ($p missing)"; exit 1; }
+            test -f "node_modules/@platform/signin-$p/package.json" || { echo "::error::signin packages not installed: check GitHub Packages Actions access for this repo ($p missing)"; exit 1; }
           done
       - run: npm test # a red test (e.g. the auth gate) stops the deploy
       - run: npm run typecheck # a type error stops the deploy too
@@ -347,6 +347,13 @@ jobs:
         run: npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require the sign-in packages
+        if: steps.changes.outputs.deploy == 'true'
+        # npm test below runs the sign-in tests, which import them.
+        run: |
+          for p in core server element; do
+            test -f "node_modules/@platform/signin-$p/package.json" || { echo "::error::signin packages not installed: check GitHub Packages Actions access for this repo ($p missing)"; exit 1; }
+          done
       - if: steps.changes.outputs.deploy == 'true'
         run: npm test # a red test stops the Worker deploy too
       # Same command as the manual deploy: stamps the version (tag, message, GIT_SHA var) with
