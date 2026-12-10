@@ -3,7 +3,7 @@
 // The Assets summary read (GET /api/budget/assets): linked bank accounts that are assets, typed-in (manual) assets, and the
 // debts, in ONE db.batch. The model (defaults, person rule, totals) is src/lib/budget/assets.ts; the shapes are in types.ts.
 
-import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, resolvePerson, shapeTrend, type TrendSeries } from '../../src/lib/budget/assets'
+import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, noWithdrawDefault, resolvePerson, shapeTrend, type TrendSeries } from '../../src/lib/budget/assets'
 import type { AccountKind, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
 import { findDebtDuplicates } from '../../src/lib/budget/debtType'
 import { MAX_RANGE_DAYS } from '../../src/lib/budget/viewState'
@@ -13,6 +13,7 @@ type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
 const strOrNull = (v: unknown): string | null => (v === null || v === undefined ? null : String(v))
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v))
+const setOrNull = (v: unknown): boolean | null => (v === null || v === undefined ? null : Number(v) === 1)
 
 /**
  * Linked non-debt accounts with the person's choices (bank_account_assets) and the Budget account they map to. Never returns
@@ -20,13 +21,13 @@ const numOrNull = (v: unknown): number | null => (v === null || v === undefined 
  */
 export const LINKED_SQL = `SELECT b.id, b.name, b.mask, b.type, b.subtype, b.balance_cents, b.balance_as_of, b.account_id,
        a.kind AS budget_kind, a.person_id AS budget_person, a.label AS budget_label,
-       x.asset_type, x.tax_type, x.person_id AS asset_person, x.counted, i.status, (i.owner_email = ?1) AS mine
+       x.asset_type, x.tax_type, x.person_id AS asset_person, x.counted, x.withdrawable, x.rate_bp, b.apy_bp, i.status, (i.owner_email = ?1) AS mine
 FROM bank_accounts b JOIN bank_items i ON i.id = b.item_id
 LEFT JOIN accounts a ON a.id = b.account_id LEFT JOIN bank_account_assets x ON x.bank_account_id = b.id
 WHERE i.status IN ('active','needs_reconnect','pending_disconnect') AND b.type IN ('depository','investment')`
 
 /** Every live manual asset with its newest value (a PK search on manual_asset_values); an asset with no value yet has NULLs. */
-export const MANUAL_LATEST_SQL = `SELECT m.id, m.label, m.asset_type, m.property_kind, m.tax_type, m.person_id, v.as_of, v.value_cents
+export const MANUAL_LATEST_SQL = `SELECT m.id, m.label, m.asset_type, m.property_kind, m.tax_type, m.person_id, m.withdrawable, m.rate_bp, v.as_of, v.value_cents
 FROM manual_assets m
 LEFT JOIN manual_asset_values v ON v.asset_id = m.id AND v.as_of = (SELECT MAX(v2.as_of) FROM manual_asset_values v2 WHERE v2.asset_id = m.id)
 WHERE m.archived = 0 ORDER BY m.sort, m.created_at, m.id`
@@ -60,6 +61,8 @@ function mapLinked(r: Row, now: Date): AssetRow | null {
   const asOf = strOrNull(r.balance_as_of)
   const t = asOf ? Date.parse(asOf) : NaN
   const old = Number.isFinite(t) && now.getTime() - t > STALE_DAYS * DAY_MS
+  const auto = noWithdrawDefault(strOrNull(r.subtype), [strOrNull(r.name), strOrNull(r.budget_label)])
+  const set = setOrNull(r.withdrawable)
   return {
     ref: { kind: 'bank', id: str(r.id) },
     label: strOrNull(r.budget_label) ?? str(r.name),
@@ -73,20 +76,27 @@ function mapLinked(r: Row, now: Date): AssetRow | null {
     counted: r.counted == null ? true : Number(r.counted) === 1,
     canEdit: Number(r.mine) === 1,
     overridden: r.asset_type != null || r.tax_type != null || (r.counted != null && Number(r.counted) === 0),
+    canWithdraw: set ?? auto === null, withdrawSet: set, withdrawAutoWhy: auto,
+    rateBp: numOrNull(r.rate_bp), apyBp: numOrNull(r.apy_bp),
   }
 }
 
-function mapManual(r: Row): AssetRow {
+/** Also the archived list's mapper (no value or date there: pass `archived`). */
+export function mapManual(r: Row, archived = false): AssetRow {
   const assetType = str(r.asset_type) as AssetType
+  const auto = noWithdrawDefault(null, [str(r.label)])
+  const set = setOrNull(r.withdrawable)
   return {
     ref: { kind: 'manual', id: str(r.id) },
     label: str(r.label), mask: null, assetType,
     taxType: strOrNull(r.tax_type) as TaxType | null,
     propertyKind: strOrNull(r.property_kind) as AssetRow['propertyKind'],
     personId: strOrNull(r.person_id),
-    balanceCents: numOrNull(r.value_cents),
-    asOf: strOrNull(r.as_of),
-    stale: false, counted: true, canEdit: true, overridden: false,
+    balanceCents: archived ? null : numOrNull(r.value_cents),
+    asOf: archived ? null : strOrNull(r.as_of),
+    stale: false, counted: !archived, canEdit: true, overridden: false,
+    canWithdraw: assetType === 'property' ? false : (set ?? auto === null), withdrawSet: set, withdrawAutoWhy: auto,
+    rateBp: numOrNull(r.rate_bp), apyBp: null,
   }
 }
 
@@ -136,7 +146,7 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
 // ---------- the trend (GET /api/budget/assets/trend) -------------------------------------------------
 
 /** Every live manual asset, shaped like MANUAL_LATEST_SQL's rows but with no value (the values come from MANUAL_VALUES_SQL). */
-export const MANUAL_LIST_SQL = `SELECT id, label, asset_type, property_kind, tax_type, person_id, NULL AS as_of, NULL AS value_cents
+export const MANUAL_LIST_SQL = `SELECT id, label, asset_type, property_kind, tax_type, person_id, withdrawable, rate_bp, NULL AS as_of, NULL AS value_cents
 FROM manual_assets WHERE archived = 0 ORDER BY sort, created_at, id`
 
 /** The day range over every account, answered from the covering index alone. ?1 = from, ?2 = to; reads LOOKBACK_DAYS before `from` to seed carry-forward. */

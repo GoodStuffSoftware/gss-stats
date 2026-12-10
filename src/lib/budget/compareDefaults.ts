@@ -159,12 +159,29 @@ export function stateAuto(a: AssetRow, hh: Household | null): AutoValue | null {
   return { text: rateText(hh.stateRatePct), label: `state estimate from W-2 withholding (Box 17 / Box 16), ${hh.w2Year}; an average rate, not your bracket; an estimate, not tax advice` }
 }
 
-/** Expected yearly return: the long-run US stock average for an investment or retirement asset; 0 for cash or savings (until its rate is typed); blank for the rest. */
-export function returnAuto(a: AssetRow): AutoValue | null {
-  if (isHsa(a)) return { text: '0', label: 'HSA: 0% unless you type its interest or investment return' }
-  if (isCashLike(a)) return { text: '0', label: 'cash or savings: 0% unless you type its interest rate' }
-  if (a.assetType !== 'investment' && a.assetType !== 'retirement') return null
+const bpText = (bp: number) => rateText(bp / 100)
+
+/**
+ * The growth estimate for an investment or retirement asset with no saved rate. Today: the long-run US stock average for every fund.
+ * The seam for a per-fund source (for example Plaid Investments holdings, which needs Mike's approval, ADR 0012 decision 7): return
+ * its figure and a label naming it here, and fall back to the long-run average when it has none.
+ */
+export function fundGrowthAuto(_a: AssetRow): AutoValue {
   return { text: rateText(LONG_RUN_RETURN.pct), label: `long-run US stock average ${LONG_RUN_RETURN.span} (Damodaran, NYU Stern), compounded; not your account and not a forecast` }
+}
+
+/** Expected yearly return, first that applies: the rate saved for the asset; a cash-like asset's APY from the bank; an investment or
+ * retirement asset's growth estimate (fundGrowthAuto); 0 for cash, savings or an HSA. Property: null. A rate typed in the panel wins over all of it. */
+export function returnAuto(a: AssetRow): AutoValue | null {
+  if (a.assetType === 'property') return null
+  if (a.rateBp !== null) return { text: bpText(a.rateBp), label: `${bpText(a.rateBp)}% saved for this account on the Assets page` }
+  if (isCashLike(a) && a.apyBp !== null) return { text: bpText(a.apyBp), label: `${bpText(a.apyBp)}% APY from the bank` }
+  // A typed-in asset has no bank to take a rate from.
+  const none = a.ref?.kind === 'bank' ? 'no rate from the bank' : 'no rate saved'
+  if (isHsa(a)) return { text: '0', label: `HSA: 0%, ${none}; type one here` }
+  if (isCashLike(a)) return { text: '0', label: `cash or savings: 0%, ${none}; type one here` }
+  if (a.assetType !== 'investment' && a.assetType !== 'retirement') return null
+  return fundGrowthAuto(a)
 }
 
 /** Fixed text under the rates of a retirement asset that has no tax profile yet. */

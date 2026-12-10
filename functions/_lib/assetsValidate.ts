@@ -44,6 +44,21 @@ export function parseEnum<T extends string>(v: unknown, allowed: readonly T[], f
   return v as T
 }
 
+export const RATE_BP_MIN = -2000
+export const RATE_BP_MAX = 3000
+/** A saved yearly rate in basis points (whatIf.ts RETURN_MIN..RETURN_MAX as %), or null to clear it. */
+export function parseRateBp(v: unknown): number | null {
+  if (v === null) return null
+  if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < RATE_BP_MIN || v > RATE_BP_MAX) throw badRequest(`rateBp: expected a whole number from ${RATE_BP_MIN} to ${RATE_BP_MAX}, or null`)
+  return v
+}
+/** true = can withdraw, false = can't, null = automatic. */
+export function parseWithdrawable(v: unknown): 0 | 1 | null {
+  if (v === null) return null
+  if (typeof v !== 'boolean') throw badRequest('withdrawable: expected true, false or null')
+  return v ? 1 : 0
+}
+
 /** The person, or null for shared. It must exist in `people`. */
 export async function checkPerson(db: D1Database, v: unknown): Promise<string | null> {
   if (v === null) return null

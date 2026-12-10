@@ -22,6 +22,27 @@ const RETIREMENT_SUBTYPES = new Set([
 ])
 const SAVINGS_SUBTYPES = new Set(['savings', 'money market', 'cd', 'hsa'])
 
+/** Generic account-name words for money that pays out only for one purpose: a retiree health or health reimbursement account, a charitable, donor-advised or giving fund. */
+const HEALTH_WORDS = /\b(rha|hra|health reimbursement|retiree health)\b/i
+const GIVING_WORDS = /\b(giving fund|giving account|charitable|donor[- ]advised|daf)\b/i
+/** The automatic can't-withdraw reason from Plaid's subtype and the account's names, or null (can withdraw). */
+export function noWithdrawDefault(subtype: string | null, names: Array<string | null>): 'health' | 'giving' | null {
+  if ((subtype ?? '').toLowerCase() === 'health reimbursement arrangement') return 'health'
+  const text = names.filter((n): n is string => !!n).join(' ')
+  if (HEALTH_WORDS.test(text)) return 'health'
+  if (GIVING_WORDS.test(text)) return 'giving'
+  return null
+}
+export type NoWithdrawWhy = 'health' | 'giving' | 'set'
+/** Why an asset can't be withdrawn now, or null when it can. */
+export const noWithdrawWhy = (a: Pick<AssetRow, 'canWithdraw' | 'withdrawSet' | 'withdrawAutoWhy'>): NoWithdrawWhy | null =>
+  a.canWithdraw ? null : a.withdrawSet === false ? 'set' : a.withdrawAutoWhy
+export const NO_WITHDRAW_TEXT: Record<NoWithdrawWhy, string> = {
+  health: 'a health reimbursement account pays only for medical costs',
+  giving: 'a giving fund pays out only as grants to charities',
+  set: 'marked can’t withdraw on the Assets page',
+}
+
 /**
  * The default asset and tax type of a linked account, or null when it is not an asset (credit, loan, other, an investment
  * line of credit, or a Budget kind that is a debt). A Budget kind of checking or savings (the person's own choice) wins

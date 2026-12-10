@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { federalAuto, federalBasisCents, penaltyAuto } from './compareDefaults'
-import { assetClass, cellFor, netColumns, netGrid, netLabel, netRows, type DebtRow, type PairInput } from './pairNet'
+import { federalAuto, federalBasisCents, penaltyAuto, returnAuto } from './compareDefaults'
+import { assetClass, cellFor, netColumns, netGrid, netLabel, netRows, noWithdrawAssets, parseYears, type DebtRow, type PairInput } from './pairNet'
 import { householdFor } from './taxEstimate'
 import type { AssetRow, TaxProfile } from './types'
 
@@ -8,7 +8,7 @@ import type { AssetRow, TaxProfile } from './types'
 const NOW = new Date(2026, 11, 2)
 const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
   ref: { kind: 'bank', id: o.id }, label: o.id, mask: null, assetType: 'investment', taxType: 'taxable', propertyKind: null, personId: 'p1',
-  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, ...o,
+  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, ...o,
 })
 const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
@@ -157,5 +157,91 @@ describe('netGrid', () => {
     expect(onMin).toBe(net(mk(debt({ accountId: 'd1', balanceCents: 120_000, aprBp: 0 }), { d1: 5_000 })))
     expect(onMin).not.toBe(interestOnly)
     expect(net(mk(d, { d1: 10_000 }))).not.toBe(onMin)
+  })
+})
+
+describe('can\'t withdraw, saved rate and bank APY', () => {
+  const hh = householdFor('p1', [PROFILE])
+  const locked = (id: string, o: Partial<AssetRow> = {}) => asset({ id, label: 'Example RHA', balanceCents: 123_456, canWithdraw: false, withdrawAutoWhy: 'health', ...o })
+
+  it('T-P14 netColumns drops a can\'t-withdraw asset, even as the picked key', () => {
+    const list = [asset({ id: 'a', balanceCents: 100 }), locked('rha'), asset({ id: 'b', balanceCents: 200 })]
+    expect(netColumns(list).map((a) => a.ref.id)).toEqual(['a', 'b'])
+    expect(netColumns(list, 'bank:rha').map((a) => a.ref.id)).toEqual(['a', 'b'])
+    const g = netGrid({ assets: list, debts: [card()], profiles: [], now: NOW, years: 1, pickedKey: 'bank:rha', typed: RATES, payments: {} })
+    expect(g.columns.map((a) => a.ref.id)).toEqual(['a', 'b'])
+  })
+
+  it('T-P15 noWithdrawAssets lists the counted, positive-balance, non-property can\'t-withdraw assets only', () => {
+    const list = [
+      locked('rha'),
+      locked('uncounted', { counted: false }),
+      locked('zero', { balanceCents: 0 }),
+      locked('nobal', { balanceCents: null }),
+      locked('house', { assetType: 'property' }),
+      asset({ id: 'ok', balanceCents: 100 }),
+      locked('fund', { label: 'Maple Giving Fund', withdrawAutoWhy: 'giving' }),
+    ]
+    expect(noWithdrawAssets(list).map((a) => a.ref.id)).toEqual(['rha', 'fund'])
+  })
+
+  it('T-P16 parity: a saved rate of 5% gives the same cell as a typed 5%', () => {
+    for (const taxType of ['taxable', 'retirement'] as const) {
+      const base = asset({ id: 'x', assetType: taxType === 'retirement' ? 'retirement' : 'investment', taxType, balanceCents: 3_000_000 })
+      for (const d of [card({ balanceCents: 800_000, aprBp: 1900 }), card({ accountId: 'd2', balanceCents: 250_000, aprBp: 700 })]) {
+        const saved = cellFor(pair({ asset: { ...base, rateBp: 500 }, debt: d, hh, typed: {} }))
+        const typed = cellFor(pair({ asset: { ...base, rateBp: null }, debt: d, hh, typed: { returnPct: 5 } }))
+        expect(saved.kind).toBe('net')
+        expect(saved).toEqual(typed)
+      }
+    }
+  })
+
+  it('T-P17 parity: a bank APY of 4.25% on a cash column gives the same cell as a typed 4.25%', () => {
+    const sav = asset({ id: 'sav', label: 'Graham Savings', assetType: 'savings', balanceCents: 500_000 })
+    const d = debt({ accountId: 'd1', balanceCents: 120_000, aprBp: 0 })
+    const viaApy = cellFor(pair({ asset: { ...sav, apyBp: 425 }, debt: d, paymentCents: 10_000, typed: {} }))
+    const viaTyped = cellFor(pair({ asset: sav, debt: d, paymentCents: 10_000, typed: { returnPct: 4.25 } }))
+    expect(viaApy.kind).toBe('net')
+    expect(viaApy).toEqual(viaTyped)
+    const noRate = cellFor(pair({ asset: sav, debt: d, paymentCents: 10_000, typed: {} }))
+    expect(viaApy).not.toEqual(noRate)
+    // a typed value still wins over the bank's APY
+    expect(cellFor(pair({ asset: { ...sav, apyBp: 425 }, debt: d, paymentCents: 10_000, typed: { returnPct: 12 } })))
+      .toEqual(cellFor(pair({ asset: sav, debt: d, paymentCents: 10_000, typed: { returnPct: 12 } })))
+  })
+
+  it('T-P18 a retirement cell with no saved rate and no APY is unchanged: the long-run return, 10% penalty, same federal and state', () => {
+    const a = ira({ balanceCents: 4_000_000 })
+    const d = card({ balanceCents: 900_000, aprBp: 1500 })
+    const old = householdFor('p1', [{ ...PROFILE, birthYear: 1960 }])
+    expect(Number(penaltyAuto(a, old, NOW).text)).toBe(0) // born 1960: past 59 1/2 in 2026
+    const young = householdFor('p1', [{ ...PROFILE, birthYear: 1990 }])
+    expect(Number(penaltyAuto(a, young, NOW).text)).toBe(10)
+    const auto = cellFor(pair({ asset: a, debt: d, hh: young, typed: {} }))
+    const returnPct = Number(returnAuto(a)?.text)
+    const explicit = cellFor(pair({ asset: a, debt: d, hh: young, typed: { returnPct } }))
+    expect(auto.kind).toBe('net')
+    expect(auto).toEqual(explicit)
+    // an APY on a retirement asset is ignored
+    expect(cellFor(pair({ asset: { ...a, apyBp: 425 }, debt: d, hh: young, typed: {} }))).toEqual(auto)
+  })
+
+  it('T-P19 in the grid a non-picked column uses its own saved rate', () => {
+    const grid = (a: AssetRow, pickedKey: string | null, typed: PairInput['typed']) =>
+      netGrid({ assets: [a], debts: [card()], profiles: [PROFILE], now: NOW, years: 1, pickedKey, typed, payments: {} }).rows[0].cells[0]
+    const saved = grid(ira({ id: 'ira2', rateBp: 500 }), null, {})
+    expect(saved.kind).toBe('net')
+    expect(saved).toEqual(grid(ira({ id: 'ira2' }), 'bank:ira2', { returnPct: 5 }))
+  })
+})
+
+describe('parseYears', () => {
+  it('accepts whole numbers from 1 to 30 and explains the rest', () => {
+    expect(parseYears('5')).toEqual({ years: 5, error: null })
+    expect(parseYears(' 30 ').years).toBe(30)
+    expect(parseYears('1').years).toBe(1)
+    for (const t of ['0', '31', '2.5', 'abc', '-3']) expect(parseYears(t).error).toContain('1 to 30')
+    expect(parseYears('').error).toContain('Type the years')
   })
 })

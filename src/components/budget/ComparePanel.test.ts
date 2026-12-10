@@ -7,7 +7,7 @@ import ComparePanel from './ComparePanel.vue'
 type DebtRow = AssetsResponse['debts'][number]
 const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
   ref: { kind: 'bank', id: o.id }, label: o.id, mask: null, assetType: 'investment', taxType: 'taxable', propertyKind: null, personId: 'p1',
-  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, ...o,
+  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, ...o,
 })
 const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
@@ -384,6 +384,58 @@ describe('ComparePanel: tax estimate and long-run return', () => {
     expect(v(w, 'compare-return')).toBe('10.02')
   })
 
+  it('the return box starts at the saved rate with its label; a typed value still wins; a bank APY fills a savings pick', async () => {
+    const saved = asset({ id: 'fund', label: 'Example Fund', balanceCents: 300_000, rateBp: 500 })
+    const sav = asset({ id: 'sav', label: 'Graham Savings', assetType: 'savings', taxType: 'taxable', balanceCents: 400_000, apyBp: 425 })
+    const hsa = asset({ id: 'hsa', label: 'Sample HSA', assetType: 'savings', taxType: 'taxable', balanceCents: 100_000, apyBp: 425, rateBp: -250 })
+    const w = mountPanel({ assets: [...ASSETS, saved, sav, hsa], assetKey: 'bank:fund' })
+    expect(v(w, 'compare-return')).toBe('5')
+    expect(note(w, 'compare-return-source')).toBe('5% saved for this account on the Assets page')
+    await type(w, 'compare-return', '7')
+    expect(v(w, 'compare-return')).toBe('7')
+    expect(w.find('[data-testid=compare-return-source]').exists()).toBe(false)
+    await w.setProps({ assetKey: 'bank:sav' })
+    expect(v(w, 'compare-return')).toBe('4.25')
+    expect(note(w, 'compare-return-source')).toBe('4.25% APY from the bank')
+    await w.setProps({ assetKey: 'bank:hsa' })
+    expect(v(w, 'compare-return')).toBe('-2.5')
+    expect(note(w, 'compare-return-source')).toContain('saved for this account')
+    await w.setProps({ assetKey: 'bank:brk' })
+    expect(v(w, 'compare-return')).toBe('10.02') // no saved rate: the long-run figure as before
+    expect(note(w, 'compare-return-source')).toContain('long-run US stock average')
+  })
+
+  it('clears its pick when the picked asset stops being pickable (can\'t withdraw, zero balance, gone)', async () => {
+    const w = mountPanel()
+    expect(w.emitted('update:assetKey')).toBeUndefined()
+    const brk = ASSETS.find((a) => a.ref.id === 'brk')!
+    for (const next of [[{ ...brk, canWithdraw: false }], [{ ...brk, balanceCents: 0 }], []]) {
+      const x = mountPanel({ assets: next })
+      expect(x.emitted('update:assetKey')![0]).toEqual([null])
+      await x.setProps({ assets: ASSETS })
+    }
+    await w.setProps({ assets: [{ ...brk, canWithdraw: false }] })
+    expect(w.emitted('update:assetKey')![0]).toEqual([null])
+  })
+
+  it('shows "Pick an asset" in the select after its pick is cleared, even while the parent still holds the old key', async () => {
+    const brk = ASSETS.find((a) => a.ref.id === 'brk')!
+    const w = mountPanel({ assets: [{ ...brk, canWithdraw: false }], assetKey: 'bank:brk' })
+    expect(w.emitted('update:assetKey')![0]).toEqual([null])
+    const sel = w.get('[data-testid=compare-asset]').element as unknown as HTMLSelectElement
+    expect(sel.selectedOptions[0].textContent).toBe('Pick an asset')
+    await w.setProps({ assetKey: null })
+    expect(sel.selectedOptions[0].textContent).toBe('Pick an asset')
+  })
+
+  it('a savings pick with no APY and no saved rate starts at 0 and says where to save one', async () => {
+    const sav = asset({ id: 'sav', label: 'Graham Savings', assetType: 'savings', taxType: 'taxable', balanceCents: 400_000 })
+    const w = mountPanel({ assets: [sav], assetKey: 'bank:sav' })
+    expect(v(w, 'compare-return')).toBe('0')
+    expect(note(w, 'compare-return-source')).toContain('no rate from the bank')
+    expect(note(w, 'compare-return-source')).not.toMatch(GUARD)
+  })
+
   it('every label in the tax-filled panel stays clear of the advice words, and each tax label says it is not tax advice', async () => {
     const w = mountPanel({ assetKey: 'bank:ira', taxProfiles: [PROFILE] })
     await w.get('[data-testid=compare-tick-d1]').setValue(true)
@@ -536,14 +588,14 @@ describe('ComparePanel: net gain or loss and the pair table', () => {
 
   it('T-V5: a gain is green with + and "gain"; a loss is red with − and "loss"', async () => {
     const w = await ready()
-    const gain = cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.get('.cp-cell-val')
-    expect(gain.classes()).toContain('cp-gain')
+    const gain = cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.get('.nt-cell-val')
+    expect(gain.classes()).toContain('nt-gain')
     expect(gain.text()).toMatch(/^\+\$[\d,.]+ gain$/)
     const low = [debt({ accountId: 'd1', label: 'Card A', balanceCents: 100_000, aprBp: 600, aprSource: 'statement' })]
     const w2 = await ready({ debts: low })
     await type(w2, 'compare-penaltylater', '0')
-    const loss = cellsOf(w2, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.get('.cp-cell-val')
-    expect(loss.classes()).toContain('cp-loss')
+    const loss = cellsOf(w2, 0).find((c) => c.attributes('data-label') === 'Old IRA')!.get('.nt-cell-val')
+    expect(loss.classes()).toContain('nt-loss')
     expect(loss.text()).toMatch(/^−\$[\d,.]+ loss$/)
   })
 
@@ -562,6 +614,40 @@ describe('ComparePanel: net gain or loss and the pair table', () => {
     expect(w.get('[data-testid=compare-net-table]').text()).not.toContain('Lake cabin')
     expect(w.findAll('[data-testid=compare-asset] option').map((o) => o.text()).join('|')).not.toContain('Lake cabin')
     expect(w.get('[data-testid=compare-net-leftout]').text()).toBe('Cosigned debts and debts without a rate or balance are left out.')
+  })
+
+  it('an asset that can\'t be withdrawn is not in the picker or the table; one line names what is left out', async () => {
+    const rha = asset({ id: 'rha', label: 'Example RHA', assetType: 'savings', taxType: 'taxable', balanceCents: 123_456, canWithdraw: false, withdrawAutoWhy: 'health' })
+    const fund = asset({ id: 'fund', label: 'Maple Giving Fund', mask: '4321', assetType: 'savings', taxType: 'taxable', balanceCents: 50_000, canWithdraw: false, withdrawAutoWhy: 'giving' })
+    const off = asset({ id: 'off', label: 'Uncounted RHA', assetType: 'savings', balanceCents: 10_000, counted: false, canWithdraw: false, withdrawAutoWhy: 'health' })
+    const w = await ready({ assets: [...ASSETS, rha, fund, off] })
+    const opts = w.findAll('[data-testid=compare-asset] option').map((o) => o.text()).join('|')
+    expect(opts).not.toContain('Example RHA')
+    expect(opts).not.toContain('Maple Giving Fund')
+    const table = w.get('[data-testid=compare-net-table]').text()
+    expect(table).not.toContain('Example RHA')
+    expect(table).not.toContain('Maple Giving Fund')
+    expect(w.get('[data-testid=compare-net-nowithdraw]').text()).toBe('Left out, can’t be withdrawn: Example RHA, Maple Giving Fund ••4321.')
+    expect(w.get('[data-testid=compare-net-nowithdraw]').text()).not.toContain('Uncounted')
+    expect(w.get('[data-testid=compare-net-nowithdraw]').text()).not.toMatch(GUARD)
+  })
+
+  it('no left-out line when every asset can be withdrawn', async () => {
+    const w = await ready()
+    expect(w.find('[data-testid=compare-net-nowithdraw]').exists()).toBe(false)
+  })
+
+  it('a non-picked column uses its own saved rate: the Brokerage A cell changes with it', async () => {
+    const cell = async (rateBp: number | null) => {
+      const brk = asset({ id: 'brk', label: 'Brokerage A', balanceCents: 1_000_000, rateBp })
+      const w = await ready({ assets: [brk, ASSETS[1]] })
+      return cellsOf(w, 0).find((c) => c.attributes('data-label') === 'Brokerage A')!.text()
+    }
+    const none = await cell(null)
+    const five = await cell(500)
+    expect(none).toMatch(NET)
+    expect(five).toMatch(NET)
+    expect(five).not.toBe(none)
   })
 
   it('T-V8: a column header shows only the last four of an account number', async () => {

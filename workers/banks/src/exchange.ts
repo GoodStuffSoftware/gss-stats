@@ -51,12 +51,20 @@ function cents(v: unknown): number | null {
   return Math.abs(c) <= LIMIT ? c : null
 }
 
+/** Plaid's accounts[].apy (a percent, e.g. 4.25) as basis points; null when missing, not a number, or outside 0..100%. */
+export function apyBp(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null
+  const b = Math.round(v * 100)
+  return b >= 0 && b <= 10_000 ? b : null
+}
+
 export interface PlaidAccount {
   account_id?: unknown
   name?: unknown
   mask?: unknown
   type?: unknown
   subtype?: unknown
+  apy?: unknown
   balances?: { current?: unknown; available?: unknown; limit?: unknown }
 }
 
@@ -75,6 +83,7 @@ export function toAccount(a: PlaidAccount): NewAccount | null {
     balanceCents: cents(b.current),
     availableCents: cents(b.available),
     limitCents: cents(b.limit),
+    apyBp: apyBp(a.apy),
   }
 }
 

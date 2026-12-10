@@ -1,5 +1,6 @@
 // Liabilities and balances (plan 4.5). Once per ~20 h per Item that has an `on` account or holds a depository or investment account (balance history): /liabilities/get when one of those is
 // a credit or loan account, else the free /accounts/get (also the fallback when Plaid says liabilities are not on the Item).
+// Also kept: Plaid's accounts[].apy (either answer) as bank_accounts.apy_bp, stored as sent each refresh (null when the bank sends none).
 // Never /accounts/balance/get. Only typed fields are kept (cents, basis points, ISO dates, flags): the account number, property
 // address, servicer address, payment reference and every other free-text field in Plaid's answer are never read, stored or logged.
 // Balances: bank_accounts.balance_cents is Plaid's `current` x100 as sent (credit: positive = owed).
@@ -7,6 +8,7 @@
 // Logs: counts and codes only.
 import { WRITER } from './apply'
 import type { Env } from './env'
+import { apyBp } from './exchange'
 import { log } from './log'
 import { PlaidError, type PlaidClient } from './plaid'
 import { getItem, openAndRefreshToken, type Keys } from './store'
@@ -186,7 +188,7 @@ export function debtStatements(
   ]
 }
 
-interface PlaidAcct { account_id?: unknown; balances?: unknown }
+interface PlaidAcct { account_id?: unknown; balances?: unknown; apy?: unknown }
 type Answer = { accounts?: unknown; liabilities?: unknown }
 
 /**
@@ -246,8 +248,8 @@ export async function refreshItem(db: D1Database, env: Env, client: PlaidClient,
     if (current !== null) currentBy.set(s.id, current)
     stmts.push(
       db
-        .prepare('UPDATE bank_accounts SET balance_cents = ?2, available_cents = ?3, limit_cents = ?4, balance_as_of = ?5, updated_at = ?5 WHERE id = ?1')
-        .bind(s.id, current, cents(b.available, true), cents(b.limit), at),
+        .prepare('UPDATE bank_accounts SET balance_cents = ?2, available_cents = ?3, limit_cents = ?4, balance_as_of = ?5, updated_at = ?5, apy_bp = ?6 WHERE id = ?1')
+        .bind(s.id, current, cents(b.available, true), cents(b.limit), at, apyBp(a.apy)),
     )
     if (current !== null) stmts.push(db.prepare(BAL_DAY_UPSERT).bind(s.id, at.slice(0, 10), current, useLiabilities && !unavailable ? 'liabilities' : 'accounts', at))
     balances++

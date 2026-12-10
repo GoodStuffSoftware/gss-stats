@@ -70,7 +70,7 @@ const answer = () => ({
   accounts: [
     // already stored: Plaid now says different things about it; the stored row must not change
     { account_id: 'acc-chk', name: 'Renamed By Bank', mask: '9999', type: 'depository', subtype: 'checking', balances: bal(1, 1) },
-    { account_id: 'acc-new1', name: 'Pine Ridge Savings 12345678', mask: '0042', type: 'depository', subtype: 'savings', balances: bal(900.5, 900.5) },
+    { account_id: 'acc-new1', name: 'Pine Ridge Savings 12345678', mask: '0042', type: 'depository', subtype: 'savings', apy: 4.25, balances: bal(900.5, 900.5) },
     { account_id: 'acc-new2', name: 'Pine Ridge Card', mask: '123456', type: 'credit', subtype: 'credit card', balances: bal(120.25, 4879.75, 5000) },
     { account_id: 'acc-new1', name: 'Duplicate In The Same Answer', mask: '0042', type: 'depository', subtype: 'savings', balances: bal(1) },
   ],
@@ -102,6 +102,17 @@ describe('accounts refresh: the good path', () => {
       balance_cents: 90050, available_cents: 90050, limit_cents: null, created_at: '2026-11-27T12:00:00.000Z',
     })
     expect(rows[1]).toMatchObject({ plaid_account_id: 'acc-new2', sync: 'unmapped', mask: null, type: 'credit', balance_cents: 12025, available_cents: 487975, limit_cents: 500000 })
+  })
+
+  it('binds apy_bp on the insert: the savings rate in basis points, NULL when the bank sends none', async () => {
+    queue.push(() => json(answer()))
+    await refresh()
+    expect(q('SELECT plaid_account_id, apy_bp FROM bank_accounts WHERE plaid_account_id LIKE ? ORDER BY plaid_account_id', 'acc-new%')).toEqual([
+      { plaid_account_id: 'acc-new1', apy_bp: 425 },
+      { plaid_account_id: 'acc-new2', apy_bp: null },
+    ])
+    // a stored row keeps whatever it had: the insert is DO NOTHING
+    expect(one('SELECT apy_bp FROM bank_accounts WHERE id = ?', 'b000000000000c001')).toEqual({ apy_bp: null })
   })
 
   it('masks digit runs in the name (no look-alike of an account number is stored)', async () => {

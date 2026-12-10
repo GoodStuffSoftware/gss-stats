@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
-import { handleExchange } from '../src/exchange'
+import { apyBp, handleExchange, toAccount } from '../src/exchange'
 import { handleLinkToken } from '../src/linkToken'
 import { decryptToken } from '../../receipts/src/tokenCrypto'
 import type { Env } from '../src/env'
@@ -276,6 +276,36 @@ describe('POST /exchange', () => {
     expect(res.status).toBe(409)
     expect(((await res.json()) as { code: string }).code).toBe('slots_full')
     expect(calls).toEqual([])
+  })
+})
+
+describe('the bank APY (apy_bp)', () => {
+  it('apyBp turns a percent into basis points and keeps nothing odd', () => {
+    expect(apyBp(4.25)).toBe(425)
+    expect(apyBp(0)).toBe(0)
+    expect(apyBp(100)).toBe(10_000)
+    expect(apyBp(0.1 + 0.2)).toBe(30) // float noise rounds away
+    for (const v of [null, undefined, '4', '4.25', -1, 101, Number.NaN, Infinity, {}, [4]]) expect(apyBp(v), String(v)).toBeNull()
+  })
+
+  it('toAccount carries it, and null when the bank sends none', () => {
+    const base = { account_id: 'acc-sandbox-009', name: 'Pine Ridge Savings', mask: '0009', type: 'depository', subtype: 'savings', balances: { current: 10, available: 10, limit: null } }
+    expect(toAccount({ ...base, apy: 4.25 })).toMatchObject({ apyBp: 425 })
+    expect(toAccount({ ...base, apy: null })).toMatchObject({ apyBp: null })
+    expect(toAccount(base)).toMatchObject({ apyBp: null })
+  })
+
+  it('a new Item stores apy_bp from /accounts/get: the savings rate, 0 for checking, NULL for a card', async () => {
+    known[ACCTS] = () => json({
+      accounts: [
+        { account_id: 'acc-sandbox-001', name: 'Pine Ridge Checking', mask: '0001', type: 'depository', subtype: 'checking', apy: 0, balances: { current: 1234.56, available: 1200, limit: null } },
+        { account_id: 'acc-sandbox-003', name: 'Pine Ridge Savings', mask: '0003', type: 'depository', subtype: 'savings', apy: 4.25, balances: { current: 50, available: 50, limit: null } },
+        { account_id: 'acc-sandbox-002', name: 'Pine Ridge Card', mask: '0002', type: 'credit', subtype: 'credit card', apy: null, balances: { current: 80.1, available: null, limit: 5000 } },
+      ],
+    })
+    await exchange()
+    const by = Object.fromEntries(accts().map((a) => [a.plaid_account_id, a.apy_bp]))
+    expect(by).toEqual({ 'acc-sandbox-001': 0, 'acc-sandbox-002': null, 'acc-sandbox-003': 425 })
   })
 })
 

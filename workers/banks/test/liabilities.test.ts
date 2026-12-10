@@ -1,5 +1,8 @@
 // Liabilities and balances (plan 4.5). Plaid is a stub that throws on any URL it was not told to expect; D1 is the fake over the real
 // migrations. Every value is made up. The SENTINEL strings stand in for the fields that must never be stored.
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
 import { DEBT_MONTH_SQL, LIAB_ACCOUNTS_SQL, LIAB_CLAIM_SQL, LIAB_DUE_SQL, liabilitiesTick, mapLiability, refreshItem } from '../src/liabilities'
@@ -194,6 +197,72 @@ describe('balances', () => {
     await refresh(json(liabilitiesAnswer(900)), '2026-11-28T12:00:00Z')
     expect(q('SELECT bank_account_id FROM bank_liabilities')).toHaveLength(3)
     expect(liab(CARD)).toMatchObject({ fetched_at: '2026-11-28T12:00:00.000Z' })
+  })
+})
+
+describe('apy_bp', () => {
+  const apyOf = (id: string) => one<{ apy_bp: number | null }>('SELECT apy_bp FROM bank_accounts WHERE id = ?', id)!.apy_bp
+  const withApy = (map: Record<string, number | null | string>) => {
+    const a = liabilitiesAnswer()
+    for (const acct of a.accounts as Array<Record<string, unknown>>) if ((acct.account_id as string) in map) acct.apy = map[acct.account_id as string]
+    return a
+  }
+
+  it('a /liabilities/get answer: apy_bp is the percent x100, 0 stays 0, a null or missing apy is NULL', async () => {
+    await refresh(json(withApy({ 'acc-chk': 0, 'acc-unm': 4.25, 'acc-card': null })))
+    expect(apyOf(CHK)).toBe(0)
+    expect(apyOf(UNM)).toBe(425)
+    expect(apyOf(CARD)).toBeNull()
+    expect(apyOf(MTG)).toBeNull()
+  })
+
+  it('an /accounts/get answer (the fallback) carries it too', async () => {
+    queue.push(() => plaidError('ITEM_ERROR', 'PRODUCTS_NOT_SUPPORTED'))
+    const a = accountsOnly()
+    ;(a.accounts as Array<Record<string, unknown>>).find((x) => x.account_id === 'acc-unm')!.apy = 3.5
+    await refresh(json(a))
+    expect(apyOf(UNM)).toBe(350)
+  })
+
+  it('a depository-only Item answered by /accounts/get stores it', async () => {
+    db = await createBudgetDb({ seed: false })
+    await seed({ depositoryOnly: true })
+    allowed = new Set([ACCTS])
+    const a = accountsOnly()
+    ;(a.accounts as Array<Record<string, unknown>>).find((x) => x.account_id === 'acc-chk')!.apy = 1.1
+    await refresh(json(a))
+    expect(apyOf(CHK)).toBe(110)
+  })
+
+  it('is stored as the bank sends it each refresh: a later answer without one clears it; a bad value is NULL', async () => {
+    await refresh(json(withApy({ 'acc-unm': 4.25 })))
+    expect(apyOf(UNM)).toBe(425)
+    await refresh(json(withApy({ 'acc-unm': 'x' })), '2026-11-28T12:00:00Z')
+    expect(apyOf(UNM)).toBeNull()
+    await refresh(json(withApy({ 'acc-unm': 101 })), '2026-11-29T12:00:00Z')
+    expect(apyOf(UNM)).toBeNull()
+  })
+
+  it('a re-sync never overwrites a person\'s can\'t-withdraw or rate choice', async () => {
+    run(`INSERT INTO bank_account_assets (bank_account_id, asset_type, counted, withdrawable, rate_bp, updated_at, updated_by)
+         VALUES (?, 'savings', 0, 0, 500, '2026-11-20T00:00:00.000Z', 'owner@example.com')`, UNM)
+    run(`INSERT INTO manual_assets (id, label, asset_type, property_kind, tax_type, withdrawable, rate_bp, created_at, created_by, updated_at, updated_by)
+         VALUES ('m0123456789abcdef', 'Sample Fund', 'savings', NULL, 'taxable', 1, -250, '2026-11-20T00:00:00.000Z', 'x', '2026-11-20T00:00:00.000Z', 'x')`)
+    const before = [q('SELECT * FROM bank_account_assets'), q('SELECT * FROM manual_assets')]
+    await refresh(json(withApy({ 'acc-unm': 4.25, 'acc-chk': 1 })))
+    await refresh(json(withApy({ 'acc-unm': 2 })), '2026-11-28T12:00:00Z')
+    expect(apyOf(UNM)).toBe(200)
+    expect([q('SELECT * FROM bank_account_assets'), q('SELECT * FROM manual_assets')]).toEqual(before)
+  })
+
+  it('no Worker source names bank_account_assets or manual_assets, so no sync path can write them', () => {
+    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
+    const files = readdirSync(dir).filter((f) => f.endsWith('.ts'))
+    expect(files.length).toBeGreaterThan(10)
+    for (const f of files) {
+      const text = readFileSync(join(dir, f), 'utf8')
+      expect(text, f).not.toMatch(/bank_account_assets|manual_assets/)
+    }
   })
 })
 

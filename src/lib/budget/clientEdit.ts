@@ -90,6 +90,8 @@ export interface ManualAssetCreate {
   propertyKind?: 'home' | 'vehicle' | 'other'
   taxType?: TaxType
   personId?: string | null
+  withdrawable?: boolean | null
+  rateBp?: number | null
   valueCents: number
   asOf: string
 }
@@ -99,6 +101,8 @@ export interface ManualAssetPatch {
   taxType?: TaxType | null
   personId?: string | null
   archived?: boolean
+  withdrawable?: boolean | null
+  rateBp?: number | null
 }
 export interface ManualAssetValue { asOf: string; valueCents: number }
 export interface LinkedAssetPatch {
@@ -106,6 +110,8 @@ export interface LinkedAssetPatch {
   taxType?: TaxType | null
   personId?: string | null
   counted?: boolean | null
+  withdrawable?: boolean | null
+  rateBp?: number | null
 }
 
 /** GET /assets/manual?archived=1: the archived manual assets (the summary hides them), for a person or 'all'. */
