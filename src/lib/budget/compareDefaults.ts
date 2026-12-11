@@ -102,13 +102,16 @@ export function laterBaseFor(a: AssetRow): 'all' | 'growth' {
 
 /** The note under a prefilled payment, by where the server took it from (budgetDb.ts mapMinPayment). */
 export const PAY_LABEL: Record<MinPaymentSource, string> = {
-  payments: 'from your last 3 months of payments',
+  statement: 'minimum due on your last statement',
+  statement_loan: 'scheduled payment on your last statement',
   bank_min: 'minimum payment from the bank',
   bank_monthly: 'monthly payment from the bank',
-  statement: 'minimum due on your last statement',
   terms: 'from loan terms',
+  payments: 'from your last 3 months of payments',
   bank_last: 'your last payment, from the bank',
 }
+/** The note under a prefilled payment: where it came from, plus "less escrow" when the escrow was taken off. */
+export const payNote = (source: MinPaymentSource, lessEscrow = false): string => (lessEscrow ? `${PAY_LABEL[source]}, less escrow` : PAY_LABEL[source])
 
 /** The note under an amount to withdraw the panel worked out itself. */
 export const withdrawAutoLabel = (): string => 'covers the ticked debts after tax and penalty, up to the balance'

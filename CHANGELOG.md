@@ -6,6 +6,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.104.0] — 2026-12-10
+
+### Changed
+- **The what-if uses your statements first** — a debt's payment now starts from its newest statement (less the escrow on a mortgage), then the bank and loan terms, then your recent payments, and each note says where it came from.
+
 ## [0.103.0] — 2026-12-10
 
 ### Added

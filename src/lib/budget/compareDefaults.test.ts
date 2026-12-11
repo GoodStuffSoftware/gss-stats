@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_W_CENTS, federalAuto, federalBasisCents, fundGrowthAuto, laterBaseFor, PAY_LABEL, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from './compareDefaults'
+import { DEFAULT_W_CENTS, federalAuto, federalBasisCents, fundGrowthAuto, laterBaseFor, PAY_LABEL, payNote, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from './compareDefaults'
 import { LONG_RUN_RETURN } from './marketAverages'
 import { householdFor } from './taxEstimate'
 import { defaultWithdrawCents } from './whatIf'
@@ -163,11 +163,20 @@ describe('laterBaseFor', () => {
   })
 })
 
+describe('payNote', () => {
+  it('names the statement figure by kind and adds less escrow', () => {
+    expect(payNote('statement')).toBe('minimum due on your last statement')
+    expect(payNote('statement_loan')).toBe('scheduled payment on your last statement')
+    expect(payNote('statement_loan', true)).toBe('scheduled payment on your last statement, less escrow')
+    expect(payNote('terms', false)).toBe('from loan terms')
+  })
+})
+
 describe('labels', () => {
   it('uses none of the advice words', () => {
     const types: AssetType[] = ['cash', 'savings', 'investment', 'retirement', 'property']
     const taxes: Array<TaxType | null> = ['taxable', 'retirement', null]
-    const all = [...Object.values(PAY_LABEL), withdrawAutoLabel()]
+    const all = [...Object.values(PAY_LABEL), ...(Object.keys(PAY_LABEL) as Array<keyof typeof PAY_LABEL>).map((k) => payNote(k, true)), withdrawAutoLabel()]
     for (const t of types) for (const x of taxes) {
       const a = asset(t, x)
       const o = { federalPct: 20, statePct: 5, hh: HH }

@@ -8,8 +8,8 @@
 //
 // Props: `assets` (the response's asset rows), `debts` (the debt rows in the table's current order: they are paid in that
 // order), `assetKey` (the picked asset, "kind:id", or null), `dark`. Emits `update:assetKey` when the panel's own picker changes.
-// Ticking a debt prefills its payment from the summary (the server's pick, named in `minPaymentSource`: recent payments, the bank,
-// the last statement, loan terms); the amount to withdraw, the penalty and the tax rates start filled from the asset and the ticked
+// Ticking a debt prefills its payment from the summary (the server's pick, named in `minPaymentSource`: the last statement, the bank,
+// loan terms, recent payments); the amount to withdraw, the penalty and the tax rates start filled from the asset and the ticked
 // debts (compareDefaults.ts); with a tax profile (typed W-2 boxes, `taxProfiles`) a retirement withdrawal also gets a federal and
 // state estimate and the penalty from the birth year, and the expected return starts from the asset's saved rate, else a savings account's APY from the bank, else the long-run market average (investment, retirement), else 0.
 // The tax rate later follows the federal and state boxes (a retirement asset) and the penalty later follows the age rule at the end
@@ -18,7 +18,7 @@
 import { computed, ref, watch } from 'vue'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { PALETTE } from '../../lib/charts'
-import { federalAuto, federalBasisCents, isHsa, laterBaseFor, PAY_LABEL, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
+import { federalAuto, federalBasisCents, isHsa, laterBaseFor, payNote, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
 import { cellFor, netLabel, parseYears, type Cell, type PairTyped } from '../../lib/budget/pairNet'
 import { householdFor } from '../../lib/budget/taxEstimate'
 import { formatApr } from '../../lib/budget/pieModel'
@@ -70,7 +70,7 @@ const yearsText = ref('5')
 const ticked = ref<string[]>([])
 const payText = ref<Record<string, string>>({})
 /** Each prefilled payment's text and the source it came from when it was filled, kept so the note shows only while the box still holds it and names that source (a reload can change the debt's current source). */
-const payPrefill = ref<Record<string, { text: string; source: MinPaymentSource | null }>>({})
+const payPrefill = ref<Record<string, { text: string; source: MinPaymentSource | null; lessEscrow: boolean }>>({})
 
 const isRetirement = (a: AssetRow | null) => a !== null && a.taxType === 'retirement'
 
@@ -124,12 +124,12 @@ function toggle(d: DebtRow) {
   if (min != null && min > 0 && (payText.value[d.accountId] ?? '').trim() === '') {
     const text = (min / 100).toFixed(2)
     payText.value[d.accountId] = text
-    payPrefill.value[d.accountId] = { text, source: d.minPaymentSource ?? null }
+    payPrefill.value[d.accountId] = { text, source: d.minPaymentSource ?? null, lessEscrow: d.minPaymentLessEscrow === true }
   }
 }
 const prefillNote = (d: DebtRow) => {
   const p = payPrefill.value[d.accountId]
-  return p !== undefined && (payText.value[d.accountId] ?? '').trim() === p.text && p.source ? PAY_LABEL[p.source] : null
+  return p !== undefined && (payText.value[d.accountId] ?? '').trim() === p.text && p.source ? payNote(p.source, p.lessEscrow) : null
 }
 
 /** Typed percent -> number; '' -> null (waiting); junk -> NaN. */

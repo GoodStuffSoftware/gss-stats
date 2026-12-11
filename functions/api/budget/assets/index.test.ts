@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { AssetsResponse } from '../../../../src/lib/budget/types'
 import { FIRST_DAY_SQL, LINKED_SQL, MANUAL_LATEST_SQL } from '../../../_lib/assetsDb'
-import { lastFullMonths } from '../../../_lib/budgetDb'
+import { DEBT_PAY_JOINS, lastFullMonths } from '../../../_lib/budgetDb'
 import { callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb } from '../../../_lib/testing/budgetDb'
 import { seedBankAccount, seedBankItem } from '../../../_lib/testing/banksFake'
 import { onRequest } from './index'
@@ -283,7 +283,7 @@ describe('query plans', () => {
 })
 
 describe('minimum payment', () => {
-  it('payments, bank min, bank monthly, chosen statement min, monthly terms, bank last payment; else null', async () => {
+  it('statement payment, bank min, bank monthly, monthly terms, payments median, bank last payment; else null', async () => {
     const { months, to } = lastFullMonths(new Date())
     const [m1, m2, m3] = months as [string, string, string]
     debt('d-paid'); debt('d-gap'); debt('d-min'); debt('d-next'); debt('d-stmt'); debt('d-stmt-old'); debt('d-terms', { kind: 'loan' }); debt('d-weekly', { kind: 'loan' })
@@ -306,7 +306,7 @@ describe('minimum payment', () => {
     link(3, 'd-gap', 'min_due_cents', 3500)
     link(4, 'd-last', 'last_payment_cents', 4200)
     db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents, min_due_cents) VALUES ('d-stmt', '2026-11-01', '${day(2)}', 100000, 6500)`)
-    // a typed balance newer than the statement wins the balance, so the statement's minimum is not used
+    // a typed balance newer than the statement wins the balance, but the statement's payment is still the first source
     db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents, min_due_cents) VALUES ('d-stmt-old', '2026-10-01', '${day(40)}', 100000, 6500)`)
     db.exec(`INSERT INTO debt_balances VALUES ('d-stmt-old', '${day(1)}', 90000, NULL, '${at}', 'x@example.com')`)
     db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('d-terms', 25000, 'monthly', '${at}', 'x@example.com')`)
@@ -320,8 +320,76 @@ describe('minimum payment', () => {
     const by = Object.fromEntries((await load()).debts.map((d) => [d.accountId, [d.minPaymentCents, d.minPaymentSource]]))
     expect(by).toEqual({
       'd-paid': [12_000, 'payments'], 'd-gap': [3500, 'bank_min'], 'd-min': [3500, 'bank_min'], 'd-next': [16_000, 'bank_monthly'],
-      'd-stmt': [6500, 'statement'], 'd-stmt-old': [null, null], 'd-terms': [25_000, 'terms'], 'd-weekly': [null, null],
+      'd-stmt': [6500, 'statement'], 'd-stmt-old': [6500, 'statement'], 'd-terms': [25_000, 'terms'], 'd-weekly': [null, null],
       'd-last': [4200, 'bank_last'], 'd-none': [null, null], 'd-ext': [21_000, 'payments'],
+    })
+  })
+
+  describe('statement first', () => {
+    const at = '2026-12-01T00:00:00.000Z'
+    const stmt = (id: string, end: string, minDue: number | null, escrow: number | null = null) =>
+      db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents, min_due_cents, escrow_cents) VALUES ('${id}', '2026-01-01', '${end}', 100000, ${minDue ?? 'NULL'}, ${escrow ?? 'NULL'})`)
+    const liab = (n: number, accountId: string, cols: string, vals: string) => {
+      const acct = `b${n.toString(16).padStart(16, '0')}`
+      seedBankAccount(db, { id: acct, itemId: 'i000000000000a001', accountId, type: 'credit', subtype: null, sync: 'on', syncFrom: '2026-12-01' })
+      db.exec(`INSERT INTO bank_liabilities (bank_account_id, kind, fetched_at, ${cols}) VALUES ('${acct}', 'credit', '${at}', ${vals})`)
+    }
+    beforeEach(() => db.exec(`INSERT INTO imports (id, source_label, created_at, created_by, rows_in) VALUES ('imp-synth-1', 'test', '${at}', 'x@example.com', 0)`))
+    const paidThree = (id: string, kind: string, cents: [number, number, number]) => {
+      const { months } = lastFullMonths(new Date())
+      months.forEach((m, i) => insertTxn(db, { account_id: id, kind, posted_date: `${m}-10`, amount_cents: cents[i] }))
+    }
+    const pay = async () => Object.fromEntries((await load()).debts.map((d) => [d.accountId, [d.minPaymentCents, d.minPaymentSource, d.minPaymentLessEscrow ?? false]]))
+
+    it('the statement beats the payments median; an older statement with no payment is skipped for the newest with one', async () => {
+      debt('s-beat', { kind: 'loan' }); debt('s-skip', { kind: 'loan' })
+      paidThree('s-beat', 'loan_payment', [30_000, 30_000, 30_000])
+      stmt('s-beat', day(5), 21_000)
+      stmt('s-skip', day(40), 12_000); stmt('s-skip', day(10), null)
+      const by = await pay()
+      expect(by['s-beat']).toEqual([21_000, 'statement_loan', false])
+      expect(by['s-skip']).toEqual([12_000, 'statement_loan', false])
+    })
+
+    it('a card with a bank min due for a newer statement uses the bank; an older or undated one keeps the statement', async () => {
+      debt('c-new'); debt('c-old'); debt('c-undated'); debt('l-bank', { kind: 'loan' })
+      for (const id of ['c-new', 'c-old', 'c-undated', 'l-bank']) stmt(id, day(30), 5000)
+      liab(1, 'c-new', 'min_due_cents, last_statement_date', `3500, '${day(2)}'`)
+      liab(2, 'c-old', 'min_due_cents, last_statement_date', `3500, '${day(60)}'`)
+      liab(3, 'c-undated', 'min_due_cents', '3500')
+      liab(4, 'l-bank', 'min_due_cents, last_statement_date', `3500, '${day(2)}'`)
+      const by = await pay()
+      expect(by['c-new']).toEqual([3500, 'bank_min', false])
+      expect(by['c-old']).toEqual([5000, 'statement', false])
+      expect(by['c-undated']).toEqual([5000, 'statement', false])
+      expect(by['l-bank']).toEqual([5000, 'statement_loan', false]) // not revolving: the statement stays first
+    })
+
+    it('escrow comes off the statement and the payments median, not the terms payment, and not when it is not less than the payment', async () => {
+      debt('m-stmt', { kind: 'loan' }); debt('m-med', { kind: 'loan' }); debt('m-terms', { kind: 'loan' }); debt('m-big', { kind: 'loan' }); debt('m-eq', { kind: 'loan' })
+      stmt('m-stmt', day(5), 200_000, 50_000)
+      stmt('m-med', day(5), null, 40_000); paidThree('m-med', 'loan_payment', [190_000, 200_000, 210_000])
+      stmt('m-terms', day(5), null, 30_000)
+      db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('m-terms', 150000, 'monthly', '${at}', 'x@example.com')`)
+      stmt('m-big', day(5), 80_000, 90_000)
+      stmt('m-eq', day(5), 80_000, 80_000)
+      const by = await pay()
+      expect(by['m-stmt']).toEqual([150_000, 'statement_loan', true])
+      expect(by['m-med']).toEqual([160_000, 'payments', true])
+      expect(by['m-terms']).toEqual([150_000, 'terms', false])
+      expect(by['m-big']).toEqual([80_000, 'statement_loan', false])
+      expect(by['m-eq']).toEqual([80_000, 'statement_loan', false])
+    })
+
+    it('no statement payment, no bank figure, no terms and no payments is null', async () => {
+      debt('n-none', { kind: 'loan' }); stmt('n-none', day(5), null)
+      expect((await pay())['n-none']).toEqual([null, null, false])
+    })
+
+    it('reads the statement payment with primary-key probes only', () => {
+      const p = db.explain(`SELECT sp.min_due_cents, sn.escrow_cents FROM accounts a ${DEBT_PAY_JOINS} WHERE a.is_debt = 1`, []).join("\n")
+      expect(p).not.toMatch(/SCAN (sp|sn|x|y)\b/)
+      expect(p).toMatch(/SEARCH sp USING (PRIMARY KEY|INDEX sqlite_autoindex_statements_1) \(account_id=\? AND period_end=\?\)/)
     })
   })
 })

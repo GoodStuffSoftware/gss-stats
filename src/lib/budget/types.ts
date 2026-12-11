@@ -216,16 +216,17 @@ export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label:
   /** The bank's APY (linked deposit accounts), basis points; null = the bank sent none (always null for a typed asset). */
   apyBp: number | null }
 /** Where a debt's what-if payment came from, in the order the server tries them (budgetDb.ts mapMinPayment). */
-export type MinPaymentSource = 'payments' | 'bank_min' | 'bank_monthly' | 'statement' | 'terms' | 'bank_last'
+export type MinPaymentSource = 'statement' | 'statement_loan' | 'bank_min' | 'bank_monthly' | 'terms' | 'payments' | 'bank_last'
 export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number
   byType: Array<{ type: AssetType; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
   assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null
     /**
-     * The monthly payment the what-if starts from, when known. First source with a value above 0: the median of the last 3 full
-     * months' payments (all 3 above 0), the bank's min due, the bank's next monthly payment, the chosen statement's min due, a
-     * monthly loan-terms payment, the bank's last payment.
+     * The monthly payment the what-if starts from, when known. First source with a value above 0: the newest statement's payment
+     * (a card's bank min due when that is for a newer statement), the bank's min due, the bank's next monthly payment, a monthly
+     * loan-terms payment, the median of the last 3 full months' payments (all 3 above 0), the bank's last payment. The newest
+     * statement's escrow is taken off every source but the terms payment (`minPaymentLessEscrow`).
      */
-    minPaymentCents?: number | null; minPaymentSource?: MinPaymentSource | null }>; firstDay: string | null
+    minPaymentCents?: number | null; minPaymentSource?: MinPaymentSource | null; minPaymentLessEscrow?: boolean }>; firstDay: string | null
   /** Debts that look like one real account counted twice: keep = the statement side, copy = the bank-fed side (debtType.ts findDebtDuplicates). canMerge: the asking user owns the copy's bank link, the merge route's rule. */
   possibleDuplicates: Array<{ keepId: string; copyId: string; canMerge: boolean }> }
 export interface AssetTrendResponse { from: string; to: string; firstDay: string | null
