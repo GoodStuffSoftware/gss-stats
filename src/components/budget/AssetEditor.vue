@@ -1,15 +1,22 @@
 <script setup lang="ts">
-// The editor for assets typed in by hand (assets plan leg 11), in the shared ModalPanel (a bottom sheet under 600 px).
-// Add mode (`asset` null): label, type, kind (property only), tax type (money types only), person, first value and its date.
+// The editor for assets (assets plan leg 11), in the shared ModalPanel (a bottom sheet under 600 px).
+// Add mode (`asset` null): label, type, kind (property only), tax type (money types only), person, can withdraw and a saved yearly
+// rate (money types only), first value and its date.
 // Edit mode: rename, kind or tax type, person, archive / unarchive, delete with a confirm step, and the dated value history
 // (add or replace a value, delete one; the last value cannot be deleted, so that error shows as fixed text). The asset type
 // itself never changes after it is created (the server refuses it), so it is shown as text. Every save emits `saved` so
 // the page refetches its summary. Limits mirror functions/_lib/assetsValidate.ts and the table CHECKs.
+// A linked (bank) asset opens a short form: only the can-withdraw choice and the saved rate (its name, type, tax group and counted
+// are on Banks, which the form links to). A saved rate or can't-withdraw choice is never overwritten by a re-sync.
 //
-// Props: open, asset (the row being edited, or null to add), archived (the asset is archived), people, today (tests only), returnTo.
+// Props: open, asset (the row being edited, or null to add), archived (the asset is archived), people, today (tests only), returnTo,
+// banksHref (the Banks page link shown in a linked asset's form).
 // Emits: close, saved, archive-change ({ asset, archived }) so the page can keep its archived list.
 import { computed, ref, watch } from 'vue'
-import { BudgetApiError, createManualAsset, deleteManualAsset, deleteManualAssetValue, fetchManualAssetValues, patchManualAsset, putManualAssetValue, type ManualAssetValue } from '../../lib/budget/clientEdit'
+import { BudgetApiError, createManualAsset, deleteManualAsset, deleteManualAssetValue, fetchManualAssetValues, patchLinkedAsset, patchManualAsset, putManualAssetValue, type ManualAssetValue } from '../../lib/budget/clientEdit'
+import { NO_WITHDRAW_TEXT, noWithdrawDefault } from '../../lib/budget/assets'
+import { returnAuto } from '../../lib/budget/compareDefaults'
+import { RETURN_MAX, RETURN_MIN } from '../../lib/budget/whatIf'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { formatDate, localToday } from '../../lib/smartDate'
 import type { AssetRow, AssetType, Person, TaxType } from '../../lib/budget/types'
@@ -23,7 +30,8 @@ const props = withDefaults(defineProps<{
   people?: Person[]
   today?: string
   returnTo?: HTMLElement | null
-}>(), { archived: false, people: () => [], today: undefined, returnTo: null })
+  banksHref?: string
+}>(), { archived: false, people: () => [], today: undefined, returnTo: null, banksHref: '' })
 const emit = defineEmits<{ close: []; saved: []; 'archive-change': [r: { asset: AssetRow; archived: boolean }] }>()
 
 type Kind = 'home' | 'vehicle' | 'other'
@@ -56,6 +64,26 @@ const values = ref<ManualAssetValue[]>([])
 const valuesState = ref<'idle' | 'loading' | 'failed'>('idle')
 const confirmDelete = ref(false)
 const isProperty = computed(() => assetType.value === 'property')
+const linked = computed(() => props.asset?.ref.kind === 'bank')
+const withdrawChoice = ref<'' | 'yes' | 'no'>('')
+const rateText = ref('')
+/** What the field falls back to when empty: the asset's own estimate (its saved rate left out), or the type's for a new asset. */
+const autoReturn = computed(() => {
+  const a = props.asset
+  if (a) return returnAuto({ ...a, rateBp: null })
+  if (isProperty.value) return null
+  return returnAuto({ assetType: assetType.value, taxType: tax.value, rateBp: null, apyBp: null } as AssetRow)
+})
+/** The hint's fallback text; the label may already carry the number, so it is not said twice. */
+const autoReturnText = computed(() => {
+  const r = autoReturn.value
+  if (!r) return 'no rate'
+  return r.label.includes(`${r.text}%`) ? r.label : `${r.text}%: ${r.label}`
+})
+const autoWithdrawText = computed(() => {
+  const why = props.asset ? props.asset.withdrawAutoWhy : noWithdrawDefault(null, [label.value])
+  return why ? `can’t withdraw: ${NO_WITHDRAW_TEXT[why]}` : 'can withdraw'
+})
 let seq = 0
 
 watch(assetType, (t) => {
@@ -70,6 +98,8 @@ function reset() {
   tax.value = a?.taxType ?? 'taxable'
   taxTouched.value = false
   person.value = a?.personId ?? ''
+  withdrawChoice.value = a?.withdrawSet == null ? '' : a.withdrawSet ? 'yes' : 'no'
+  rateText.value = a?.rateBp == null ? '' : String(a.rateBp / 100)
   valueText.value = ''
   asOf.value = todayStr.value
   detailError.value = valueError.value = valueNote.value = ''
@@ -79,7 +109,7 @@ function reset() {
 }
 
 async function loadValues() {
-  if (adding.value) return
+  if (adding.value || linked.value) return
   const mine = ++seq
   valuesState.value = 'loading'
   try {
@@ -120,11 +150,41 @@ function checkValue(): { cents: number } | { error: string } {
   return { cents }
 }
 
+/** The yearly rate box: empty = none saved (null); else a percent from RETURN_MIN to RETURN_MAX with at most 2 decimals, as basis points. */
+function checkRate(): { bp: number | null } | { error: string } {
+  const t = rateText.value.trim()
+  if (t === '') return { bp: null }
+  const n = Number(t.replace(/%$/, ''))
+  if (!Number.isFinite(n) || n < RETURN_MIN || n > RETURN_MAX || Math.abs(n * 100 - Math.round(n * 100)) >= 1e-9) return { error: `Type a yearly rate from ${RETURN_MIN} to ${RETURN_MAX}, like 4.25.` }
+  return { bp: Math.round(n * 100) }
+}
+const withdrawValue = (): boolean | null => (withdrawChoice.value === '' ? null : withdrawChoice.value === 'yes')
+
+async function saveLinked() {
+  if (saving.value) return
+  detailError.value = ''
+  const r = checkRate()
+  if ('error' in r) { detailError.value = r.error; return }
+  saving.value = true
+  try {
+    await patchLinkedAsset(id.value, { withdrawable: withdrawValue(), rateBp: r.bp })
+    emit('saved')
+    emit('close')
+  } catch (e) {
+    detailError.value = errText(e)
+  } finally {
+    saving.value = false
+  }
+}
+
 async function saveDetails() {
   if (saving.value) return
   detailError.value = valueError.value = ''
   const bad = checkLabel()
   if (bad) { detailError.value = bad; return }
+  const rate = isProperty.value ? { bp: null } : checkRate()
+  if ('error' in rate) { detailError.value = rate.error; return }
+  const rates = isProperty.value ? {} : { withdrawable: withdrawValue(), rateBp: rate.bp }
   saving.value = true
   try {
     if (adding.value) {
@@ -133,11 +193,13 @@ async function saveDetails() {
       await createManualAsset({
         label: label.value.trim(), assetType: assetType.value, personId: person.value || null, valueCents: v.cents, asOf: asOf.value,
         ...(isProperty.value ? { propertyKind: kind.value } : { taxType: tax.value }),
+        ...rates,
       })
     } else {
       await patchManualAsset(id.value, {
         label: label.value.trim(), personId: person.value || null,
         ...(isProperty.value ? { propertyKind: kind.value } : { taxType: tax.value }),
+        ...rates,
       })
     }
     emit('saved')
@@ -227,7 +289,28 @@ async function doDelete() {
     @close="emit('close')"
   >
     <div class="ae" data-testid="asset-editor">
-      <form class="ae-form" novalidate data-testid="ae-form" @submit.prevent="saveDetails">
+      <form v-if="linked" class="ae-form" novalidate data-testid="ae-linked-form" @submit.prevent="saveLinked">
+        <label class="ae-field">
+          <span>Can withdraw</span>
+          <select v-model="withdrawChoice" data-testid="ae-withdraw">
+            <option value="">Automatic ({{ autoWithdrawText }})</option>
+            <option value="yes">Can withdraw</option>
+            <option value="no">Can’t withdraw</option>
+          </select>
+        </label>
+        <label class="ae-field">
+          <span>Yearly return or interest (%)</span>
+          <input v-model="rateText" type="text" inputmode="decimal" autocomplete="off" placeholder="4.25" data-testid="ae-rate" />
+        </label>
+        <p class="ae-hint" data-testid="ae-rate-hint">Empty uses {{ autoReturnText }}. The what-if uses this rate for this account.</p>
+        <div class="ae-row">
+          <button type="submit" class="btn btn-primary ae-btn" :disabled="saving" data-testid="ae-save">{{ saving ? 'Saving…' : 'Save changes' }}</button>
+          <button type="button" class="btn ae-btn" data-testid="ae-cancel" @click="emit('close')">Cancel</button>
+        </div>
+        <p v-if="detailError" class="ae-error" role="alert" data-testid="ae-error">{{ detailError }}</p>
+        <a v-if="banksHref" class="ae-link" :href="banksHref" data-testid="ae-banks-link">Change the type, tax group or counted on Banks</a>
+      </form>
+      <form v-else class="ae-form" novalidate data-testid="ae-form" @submit.prevent="saveDetails">
         <label class="ae-field">
           <span>Name</span>
           <input v-model="label" type="text" maxlength="40" autocomplete="off" data-testid="ae-label" />
@@ -259,6 +342,21 @@ async function doDelete() {
             <option v-for="p in people" :key="p.id" :value="p.id">{{ p.label }}</option>
           </select>
         </label>
+        <template v-if="!isProperty">
+        <label class="ae-field">
+          <span>Can withdraw</span>
+          <select v-model="withdrawChoice" data-testid="ae-withdraw">
+            <option value="">Automatic ({{ autoWithdrawText }})</option>
+            <option value="yes">Can withdraw</option>
+            <option value="no">Can’t withdraw</option>
+          </select>
+        </label>
+        <label class="ae-field">
+          <span>Yearly return or interest (%)</span>
+          <input v-model="rateText" type="text" inputmode="decimal" autocomplete="off" placeholder="4.25" data-testid="ae-rate" />
+        </label>
+        <p class="ae-hint" data-testid="ae-rate-hint">Empty uses {{ autoReturnText }}. The what-if uses this rate for this account.</p>
+        </template>
         <template v-if="adding">
           <div class="ae-field">
             <span>As of</span>
@@ -276,7 +374,7 @@ async function doDelete() {
         <p v-if="detailError" class="ae-error" role="alert" data-testid="ae-error">{{ detailError }}</p>
       </form>
 
-      <template v-if="!adding">
+      <template v-if="!adding && !linked">
         <section class="ae-sec" aria-label="Values" data-testid="ae-values">
           <h3 class="ae-h3">Value history</h3>
           <p v-if="valuesState === 'loading'" class="ae-fixed" aria-busy="true">Loading values…</p>
@@ -407,6 +505,10 @@ async function doDelete() {
   margin: 0;
   font-size: 12px;
   color: rgb(var(--ink-2));
+}
+.ae-link {
+  font-size: 13px;
+  color: rgb(var(--amber));
 }
 .ae-fixed {
   margin: 0;

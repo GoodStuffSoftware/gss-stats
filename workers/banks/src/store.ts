@@ -122,6 +122,7 @@ export interface NewAccount {
   balanceCents: number | null
   availableCents: number | null
   limitCents: number | null
+  apyBp: number | null
 }
 
 export interface NewItem {
@@ -156,10 +157,10 @@ export function newItemStatements(db: D1Database, item: NewItem, accounts: NewAc
       db
         .prepare(
           `INSERT INTO bank_accounts (id, item_id, plaid_account_id, name, mask, type, subtype, sync,
-             balance_cents, available_cents, limit_cents, balance_as_of, created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'unmapped', ?8, ?9, ?10, ?11, ?11, ?11)`,
+             balance_cents, available_cents, limit_cents, balance_as_of, created_at, updated_at, apy_bp)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'unmapped', ?8, ?9, ?10, ?11, ?11, ?11, ?12)`,
         )
-        .bind(newId('b'), item.id, a.plaidAccountId, a.name, a.mask, a.type, a.subtype, a.balanceCents, a.availableCents, a.limitCents, asOf),
+        .bind(newId('b'), item.id, a.plaidAccountId, a.name, a.mask, a.type, a.subtype, a.balanceCents, a.availableCents, a.limitCents, asOf, a.apyBp),
     )
   }
   return stmts

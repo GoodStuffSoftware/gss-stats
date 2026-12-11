@@ -5,7 +5,7 @@
 - **Amends:** [ADR 0007](0007-budget-section.md) (one more Budget page, Assets, and four more tables in the budget
   database); [ADR 0009](0009-bank-links-plaid.md) (a daily balance per linked account is now kept; see its amendment
   of the same date). One row added to [ADR 0005](0005-retire-bespoke-widgets.md)'s Exceptions, as ADR 0007 did.
-- **Amended by:** [ADR 0014](0014-whatif-net-per-pair.md) (decisions 4 and 5: the what-if's net gain or loss).
+- **Amended by:** [ADR 0014](0014-whatif-net-per-pair.md) (decisions 4 and 5: the what-if's net gain or loss; decision 3: saved rates and can't-withdraw, migration 0014).
 
 ## Context
 
@@ -37,6 +37,8 @@ it and what the page may say have to be written down before the code lands.
      and its dated values, each with who entered it and when. The same day entered again replaces that day.
    - Retention: balances and typed values are kept until the account or the entry is deleted. Unlinking a bank keeps
      its history (like its transactions) but hides it from totals, since the link is no longer live.
+   - Amended 2026-12-10: migration `0014_asset_rates.sql` adds the bank's APY to `bank_accounts` and a saved rate and can't-withdraw
+     choice to `bank_account_assets` and `manual_assets` ([ADR 0014](0014-whatif-net-per-pair.md) decision 8).
 4. **Facts only; no advice.** The Assets page states numbers and arithmetic and never a verdict. Fixed footnote: "Facts
    only. This page does not give financial advice." In practice that means no "should", no recommendation, no ranking of
    debts or assets, no pairing of a specific account with a specific debt, no colour that marks one outcome as good, and

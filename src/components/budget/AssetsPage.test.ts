@@ -14,7 +14,7 @@ vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}), is
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
   ref: { kind: 'bank', id: o.id }, label: o.id, mask: null, assetType: 'cash', taxType: 'taxable', propertyKind: null, personId: 'p1',
-  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, ...o,
+  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, ...o,
 })
 const debt = (o: Partial<AssetsResponse['debts'][number]> & { accountId: string }): AssetsResponse['debts'][number] => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
@@ -148,6 +148,27 @@ describe('AssetsPage', () => {
     const brk = rows.find((r) => r.text().includes('Brokerage A'))!.get('[data-testid=asset-compare]')
     expect((brk.element as HTMLButtonElement).disabled).toBe(false)
     expect(brk.attributes('title')).toBeUndefined()
+  })
+
+  it('a can\'t-withdraw row: Compare is disabled with the reason as its title, and its Source says so', async () => {
+    const data: AssetsResponse = { ...DATA, assets: [
+      ...DATA.assets,
+      asset({ id: 'rha', label: 'Example RHA', assetType: 'savings', balanceCents: 123_456, canWithdraw: false, withdrawAutoWhy: 'health' }),
+      asset({ id: 'fund', label: 'Maple Giving Fund', assetType: 'savings', balanceCents: 50_000, canWithdraw: false, withdrawAutoWhy: 'giving' }),
+      asset({ id: 'mine', label: 'Graham Checking', balanceCents: 70_000, canWithdraw: false, withdrawSet: false }),
+    ] }
+    const w = await mountPage(data)
+    const row = (label: string) => w.findAll('[data-testid=asset-row]').find((r) => r.text().includes(label))!
+    const rha = row('Example RHA').get('[data-testid=asset-compare]')
+    expect((rha.element as HTMLButtonElement).disabled).toBe(true)
+    expect(rha.attributes('title')).toBe('Can’t be withdrawn: a health reimbursement account pays only for medical costs')
+    expect(row('Example RHA').text()).toContain('from bank (can’t withdraw)')
+    expect(row('Maple Giving Fund').get('[data-testid=asset-compare]').attributes('title')).toBe('Can’t be withdrawn: a giving fund pays out only as grants to charities')
+    expect(row('Graham Checking').get('[data-testid=asset-compare]').attributes('title')).toBe('Can’t be withdrawn: marked can’t withdraw on the Assets page')
+    // a plain row and a property row are unchanged
+    expect(row('Brokerage A').text()).not.toContain('can’t withdraw')
+    expect(row('Lake cabin').text()).not.toContain('can’t withdraw')
+    expect(row('Lake cabin').get('[data-testid=asset-compare]').attributes('title')).toBe('Property can’t be withdrawn')
   })
 
   it('shows "Rate not known", keeps cosigned debts apart, and sorts by Balance then Rate', async () => {
@@ -333,25 +354,26 @@ describe('AssetsPage', () => {
       expect(w.find('[data-testid=asset-banks-link]').exists()).toBe(false)
     })
 
-    it('edit control only on typed-in rows; an owned linked investment row gets a Change on Banks link, no editor', async () => {
+    it('Edit shows on typed-in rows and on an owned bank row, not on a bank row that belongs to someone else; the old Banks link is gone', async () => {
       const OWN_INV: AssetsResponse = { ...DATA, assets: DATA.assets.map((a) => (a.ref.id === 'chk' ? { ...a, assetType: 'investment' as const, canEdit: true } : a)) }
       const w = await mountPage(OWN_INV, null, { canEdit: true })
-      expect(w.findAll('[data-testid=asset-edit]')).toHaveLength(1)
-      const cabin = w.get('[data-key="manual:m0001"]')
-      expect(cabin.find('[data-testid=asset-edit]').exists()).toBe(true)
-      const owned = w.get('[data-key="bank:chk"]')
-      expect(owned.find('[data-testid=asset-edit]').exists()).toBe(false)
-      expect(owned.get('[data-testid=asset-banks-link]').text()).toBe('Change on Banks')
-      expect(owned.get('[data-testid=asset-banks-link]').attributes('href')).toContain('b_page=banks')
-      expect(w.get('[data-key="bank:brk"]').find('[data-testid=asset-banks-link]').exists()).toBe(false)
+      expect(w.findAll('[data-testid=asset-edit]')).toHaveLength(2)
+      expect(w.get('[data-key="manual:m0001"]').find('[data-testid=asset-edit]').exists()).toBe(true)
+      expect(w.get('[data-key="bank:chk"]').get('[data-testid=asset-edit]').attributes('aria-label')).toBe('Edit Everyday checking')
+      expect(w.get('[data-key="bank:brk"]').find('[data-testid=asset-edit]').exists()).toBe(false)
+      expect(w.find('[data-testid=asset-banks-link]').exists()).toBe(false)
     })
 
-    it('the Banks link is for the owner on investment and retirement rows only', async () => {
-      const data: AssetsResponse = { ...DATA, assets: [asset({ id: 'k1', assetType: 'retirement', taxType: 'retirement', balanceCents: 5, canEdit: true }), asset({ id: 'sav', assetType: 'savings', balanceCents: 5, canEdit: true }), asset({ id: 'inv', assetType: 'investment', balanceCents: 5, canEdit: false })] }
+    it('every kind of owned bank row gets Edit (cash, savings, investment, retirement), a not-owned one never does', async () => {
+      const data: AssetsResponse = { ...DATA, assets: [
+        asset({ id: 'k1', assetType: 'retirement', taxType: 'retirement', balanceCents: 5, canEdit: true }),
+        asset({ id: 'sav', assetType: 'savings', balanceCents: 5, canEdit: true }),
+        asset({ id: 'inv', assetType: 'investment', balanceCents: 5, canEdit: false }),
+      ] }
       const w = await mountPage(data, null, { canEdit: true })
-      expect(w.get('[data-key="bank:k1"]').find('[data-testid=asset-banks-link]').exists()).toBe(true)
-      expect(w.get('[data-key="bank:sav"]').find('[data-testid=asset-banks-link]').exists()).toBe(false)
-      expect(w.get('[data-key="bank:inv"]').find('[data-testid=asset-banks-link]').exists()).toBe(false)
+      expect(w.get('[data-key="bank:k1"]').find('[data-testid=asset-edit]').exists()).toBe(true)
+      expect(w.get('[data-key="bank:sav"]').find('[data-testid=asset-edit]').exists()).toBe(true)
+      expect(w.get('[data-key="bank:inv"]').find('[data-testid=asset-edit]').exists()).toBe(false)
     })
 
     it('a debt with a rate and no balance says "Balance not known" and is counted as left out', async () => {
@@ -556,5 +578,116 @@ describe('AssetsPage', () => {
     for (const word of ['should', 'recommend', 'pay off', 'consider', 'better', 'makes sense', 'worth it']) {
       expect(src.toLowerCase(), word).not.toContain(word)
     }
+  })
+})
+
+describe('AssetsPage net table without a pick', () => {
+  const cellText = (w: VueWrapper) => w.findAll('[data-testid=assets-net-cell]').map((c) => c.text())
+
+  it('shows the table with no asset picked, one row per rated debt and a column per withdrawable asset', async () => {
+    const w = await mountPage()
+    expect(w.find('[data-testid=assets-net]').exists()).toBe(true)
+    const heads = w.findAll('[data-testid=assets-net-table] thead th').map((t) => t.text())
+    expect(heads).toEqual(['Debt', 'Everyday checking ••1111', 'Brokerage A'])
+    expect(w.findAll('[data-testid=assets-net-row]')).toHaveLength(1)
+    expect(w.get('[data-testid=assets-net-row]').text()).toContain('Card A ••0001')
+    expect(w.get('[data-testid=assets-net-table-block]').text()).toContain('at the end of 5 years')
+    expect(w.get('[data-testid=assets-net-leftout]').text()).toContain('left out')
+    expect(w.get('[data-testid=assets-net-table-block]').text()).toContain('not tax advice')
+    expect(w.find('[data-testid=compare-net-table]').exists()).toBe(false)
+  })
+
+  it('makes no extra request for it', async () => {
+    await mountPage()
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/budget/assets'))).toHaveLength(1)
+  })
+
+  it('hides while the Compare panel is open on an asset and returns when the panel closes', async () => {
+    const w = await mountPage()
+    const brk = w.findAll('[data-testid=asset-row]').find((r) => r.text().includes('Brokerage A'))!
+    await brk.get('[data-testid=asset-compare]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid=assets-net]').exists()).toBe(false)
+    expect(w.find('[data-testid=assets-net-table]').exists()).toBe(false)
+    expect(w.findAll('[data-testid=compare-net-table], [data-testid=assets-net-table]').length).toBeLessThanOrEqual(1)
+    await w.get('[data-testid=compare-asset]').setValue('')
+    await flushPromises()
+    expect(w.find('[data-testid=assets-net]').exists()).toBe(true)
+    expect(w.find('[data-testid=compare-net-table]').exists()).toBe(false)
+  })
+
+  describe('when the picked asset stops being pickable', () => {
+    const cases: Array<[string, (a: AssetRow) => AssetRow]> = [
+      ['marked can\'t withdraw', (a) => ({ ...a, canWithdraw: false, withdrawSet: false })],
+      ['balance drops to 0', (a) => ({ ...a, balanceCents: 0 })],
+    ]
+    async function pickThenReload(change: (rows: AssetRow[]) => AssetRow[]) {
+      const w = await mountPage()
+      const brk = w.findAll('[data-testid=asset-row]').find((r) => r.text().includes('Brokerage A'))!
+      await brk.get('[data-testid=asset-compare]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid=assets-net]').exists()).toBe(false)
+      const next = { ...DATA, assets: change(DATA.assets) }
+      vi.stubGlobal('fetch', vi.fn(async () => json(next)))
+      await w.setProps({ person: 'p1' })
+      await flushPromises()
+      return w
+    }
+    const tables = (w: VueWrapper) => w.findAll('[data-testid=compare-net-table], [data-testid=assets-net-table]')
+    for (const [name, fn] of cases) {
+      it(`shows exactly one net table once the pick is ${name}`, async () => {
+        const w = await pickThenReload((rows) => rows.map((a) => (a.ref.id === 'brk' ? fn(a) : a)))
+        expect(tables(w)).toHaveLength(1)
+        expect(w.find('[data-testid=assets-net-table]').exists()).toBe(true)
+        expect((w.get('[data-testid=compare-asset]').element as unknown as HTMLSelectElement).value).toBe('')
+      })
+    }
+    it('shows exactly one net table once the pick is archived (gone from the list)', async () => {
+      const w = await pickThenReload((rows) => rows.filter((a) => a.ref.id !== 'brk'))
+      expect(tables(w)).toHaveLength(1)
+      expect(w.find('[data-testid=assets-net-table]').exists()).toBe(true)
+    })
+  })
+
+  it('every disabled Compare button carries its reason as hidden text the button points to', async () => {
+    const data: AssetsResponse = { ...DATA, assets: [...DATA.assets, asset({ id: 'rha', label: 'Example RHA', assetType: 'savings', balanceCents: 123_456, canWithdraw: false, withdrawAutoWhy: 'health' }), asset({ id: 'zero', label: 'Empty Savings', balanceCents: 0 })] }
+    const w = await mountPage(data)
+    for (const r of w.findAll('[data-testid=asset-row]')) {
+      const btn = r.get('[data-testid=asset-compare]')
+      const why = r.find('[data-testid=asset-compare-why]')
+      if ((btn.element as HTMLButtonElement).disabled) {
+        expect(why.exists()).toBe(true)
+        expect(btn.attributes('aria-describedby')).toBe(why.attributes('id'))
+        expect(why.text()).toBe(btn.attributes('title') ?? 'No balance to compare')
+      } else {
+        expect(why.exists()).toBe(false)
+        expect(btn.attributes('aria-describedby')).toBeUndefined()
+      }
+    }
+    expect(w.findAll('[data-testid=asset-compare-why]').map((x) => x.text())).toContain('No balance to compare')
+  })
+
+  it('a years change recomputes the cells and the heading', async () => {
+    const w = await mountPage()
+    const before = cellText(w)
+    await w.get('[data-testid=assets-net-years]').setValue('1')
+    expect(w.get('[data-testid=assets-net-table-block]').text()).toContain('at the end of 1 year')
+    expect(cellText(w)).not.toEqual(before)
+    await w.get('[data-testid=assets-net-years]').setValue('31')
+    expect(w.get('[data-testid=assets-net-error]').text()).toContain('1 to 30')
+    expect(w.find('[data-testid=assets-net-table]').exists()).toBe(false)
+    await w.get('[data-testid=assets-net-years]').setValue('')
+    expect(w.get('[data-testid=assets-net-error]').text()).toContain('Type the years')
+  })
+
+  it('shows no table with no debts', async () => {
+    const w = await mountPage({ ...DATA, debts: [] })
+    expect(w.find('[data-testid=assets-net]').exists()).toBe(false)
+  })
+
+  it('shows one plain line when there are debts but no asset to compare', async () => {
+    const w = await mountPage({ ...DATA, assets: DATA.assets.map((a) => ({ ...a, canWithdraw: false })) })
+    expect(w.find('[data-testid=assets-net-table]').exists()).toBe(false)
+    expect(w.get('[data-testid=assets-net-no-assets]').text()).toContain('No asset can be compared')
   })
 })

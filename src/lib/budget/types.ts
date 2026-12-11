@@ -204,7 +204,17 @@ export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label:
   asOf: string | null
   /** Linked: balance older than 3 days, or the Item needs reconnecting. */
   stale: boolean
-  counted: boolean; canEdit: boolean; overridden: boolean }
+  counted: boolean; canEdit: boolean; overridden: boolean
+  /** Effective: the person's choice when set, else the automatic one (assets.ts noWithdrawDefault). False = not a what-if column. */
+  canWithdraw: boolean
+  /** The person's choice: true, false, or null = automatic. */
+  withdrawSet: boolean | null
+  /** Why the automatic choice is "can't withdraw", or null when it is "can withdraw". */
+  withdrawAutoWhy: 'health' | 'giving' | null
+  /** Saved yearly return or interest, basis points; null = none saved. */
+  rateBp: number | null
+  /** The bank's APY (linked deposit accounts), basis points; null = the bank sent none (always null for a typed asset). */
+  apyBp: number | null }
 /** Where a debt's what-if payment came from, in the order the server tries them (budgetDb.ts mapMinPayment). */
 export type MinPaymentSource = 'payments' | 'bank_min' | 'bank_monthly' | 'statement' | 'terms' | 'bank_last'
 export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number

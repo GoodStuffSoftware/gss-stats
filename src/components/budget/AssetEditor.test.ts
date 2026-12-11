@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AssetRow } from '../../lib/budget/types'
+import { RETURN_MAX, RETURN_MIN } from '../../lib/budget/whatIf'
 import AssetEditor from './AssetEditor.vue'
 
 vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}), isNetworkError: () => false, isAuthError: () => false }))
@@ -11,6 +12,11 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const CABIN: AssetRow = {
   ref: { kind: 'manual', id: 'm0123456789abcdef' }, label: 'Lake cabin', mask: null, assetType: 'property', taxType: null, propertyKind: 'home',
   personId: null, balanceCents: 500_000, asOf: '2026-11-01', stale: false, counted: true, canEdit: true, overridden: false,
+  canWithdraw: false, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null,
+}
+const SAVINGS: AssetRow = {
+  ...CABIN, ref: { kind: 'bank', id: 'b0123456789abcdef' }, label: 'Graham Savings', assetType: 'savings', taxType: 'taxable', propertyKind: null,
+  mask: '1234', balanceCents: 123_456, apyBp: 425,
 }
 const FUND: AssetRow = { ...CABIN, ref: { kind: 'manual', id: 'm00000000000000aa' }, label: 'Spare fund', assetType: 'savings', taxType: 'taxable', propertyKind: null }
 const VALUES = [{ asOf: '2026-11-01', valueCents: 500_000, enteredAt: 'x', enteredBy: 'a' }, { asOf: '2026-10-01', valueCents: 480_000, enteredAt: 'x', enteredBy: 'a' }]
@@ -58,7 +64,7 @@ describe('AssetEditor: add', () => {
     await setVal('ae-value', '1,250.50')
     await click('ae-save')
     expect(calls[0]).toMatchObject({ url: '/api/budget/assets/manual', method: 'POST' })
-    expect(calls[0].body).toEqual({ label: 'Test pot', assetType: type, personId: 'p1', valueCents: 125_050, asOf: '2026-12-02', taxType: 'retirement' })
+    expect(calls[0].body).toEqual({ label: 'Test pot', assetType: type, personId: 'p1', valueCents: 125_050, asOf: '2026-12-02', taxType: 'retirement', withdrawable: null, rateBp: null })
     expect(w.emitted('saved')).toHaveLength(1)
     expect(w.emitted('close')).toHaveLength(1)
   })
@@ -152,7 +158,7 @@ describe('AssetEditor: edit', () => {
     expect(q('ae-kind')).toBeNull()
     await setVal('ae-tax', 'retirement')
     await click('ae-save')
-    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ label: 'Spare fund', personId: null, taxType: 'retirement' })
+    expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({ label: 'Spare fund', personId: null, taxType: 'retirement', withdrawable: null, rateBp: null })
   })
 
   it('archives and reports it for the page toggle', async () => {
@@ -229,6 +235,141 @@ describe('AssetEditor: value history', () => {
     await click('ae-val-del-2026-11-01')
     expect(q('ae-value-error')!.textContent).toBe('This is the only value on record, so it cannot be removed. Archive the asset instead.')
     expect(w.emitted('saved')).toBeUndefined()
+  })
+})
+
+describe('AssetEditor: rate and can\u2019t withdraw', () => {
+  const field = (id: string) => q(id) as unknown as HTMLInputElement | HTMLSelectElement
+  const patchBody = () => calls.find((c) => c.method === 'PATCH')
+
+  it('a linked asset shows only the two fields, the hint and the Banks link', async () => {
+    await mountEditor(SAVINGS, { banksHref: '/budget/banks' })
+    expect(q('ae-linked-form')).not.toBeNull()
+    expect(q('ae-form')).toBeNull()
+    expect(q('ae-label')).toBeNull()
+    expect(q('ae-values')).toBeNull()
+    expect(q('ae-withdraw')).not.toBeNull()
+    expect(q('ae-rate-hint')!.textContent).toContain('4.25%')
+    expect(q('ae-rate-hint')!.textContent).toBe('Empty uses 4.25% APY from the bank. The what-if uses this rate for this account.')
+    expect(q('ae-banks-link')!.getAttribute('href')).toBe('/budget/banks')
+    expect(calls).toHaveLength(0)
+  })
+
+  it('a linked save sends withdrawable and rateBp to the linked route', async () => {
+    const w = await mountEditor(SAVINGS)
+    await setVal('ae-withdraw', 'no')
+    await setVal('ae-rate', '4.5')
+    await click('ae-save')
+    const patch = patchBody()!
+    expect(patch.url).toBe('/api/budget/assets/linked/b0123456789abcdef')
+    expect(patch.body).toEqual({ withdrawable: false, rateBp: 450 })
+    expect(w.emitted('saved')).toHaveLength(1)
+    expect(w.emitted('close')).toHaveLength(1)
+  })
+
+  it('empty choices send null for each, and a trailing percent sign is accepted', async () => {
+    await mountEditor(SAVINGS)
+    await click('ae-save')
+    expect(patchBody()!.body).toEqual({ withdrawable: null, rateBp: null })
+    calls.length = 0
+    await setVal('ae-withdraw', 'yes')
+    await setVal('ae-rate', '3%')
+    await click('ae-save')
+    expect(patchBody()!.body).toEqual({ withdrawable: true, rateBp: 300 })
+  })
+
+  it('starts from the saved choices', async () => {
+    await mountEditor({ ...SAVINGS, withdrawSet: false, rateBp: 250 })
+    expect(field('ae-withdraw').value).toBe('no')
+    expect(field('ae-rate').value).toBe('2.5')
+  })
+
+  it.each([['abc'], ['31'], ['-21'], ['1.234'], ['4,5']])('rate %s is refused with no request', async (text) => {
+    const w = await mountEditor(SAVINGS)
+    await setVal('ae-rate', text)
+    await click('ae-save')
+    expect(q('ae-error')!.textContent).toBe(`Type a yearly rate from ${RETURN_MIN} to ${RETURN_MAX}, like 4.25.`)
+    expect(calls).toHaveLength(0)
+    expect(w.emitted('close')).toBeUndefined()
+  })
+
+  it('accepts the rate limits and a negative rate', async () => {
+    await mountEditor(SAVINGS)
+    await setVal('ae-rate', '-20')
+    await click('ae-save')
+    expect(patchBody()!.body).toMatchObject({ rateBp: -2000 })
+    calls.length = 0
+    await setVal('ae-rate', '30')
+    await click('ae-save')
+    expect(patchBody()!.body).toMatchObject({ rateBp: 3000 })
+  })
+
+  it('a linked 403 shows the access text and stays open', async () => {
+    handler = (c) => (c.method === 'PATCH' ? json({ error: 'forbidden', message: 'x' }, 403) : json({ ok: true }))
+    const w = await mountEditor(SAVINGS)
+    await setVal('ae-rate', '4')
+    await click('ae-save')
+    expect(q('ae-error')!.textContent).toBe('You do not have access to change this.')
+    expect(w.emitted('close')).toBeUndefined()
+  })
+
+  it('adding a money asset sends both fields', async () => {
+    await mountEditor(null)
+    await setVal('ae-type', 'savings')
+    await setVal('ae-label', 'Maple Giving Fund')
+    await setVal('ae-value', '1,234.56')
+    await setVal('ae-withdraw', 'no')
+    await setVal('ae-rate', '2.75')
+    await click('ae-save')
+    expect(calls[0].body).toMatchObject({ assetType: 'savings', withdrawable: false, rateBp: 275 })
+  })
+
+  it('adding shows an automatic text for a giving name', async () => {
+    await mountEditor(null)
+    await setVal('ae-type', 'savings')
+    await setVal('ae-label', 'Maple Giving Fund')
+    expect((field('ae-withdraw') as HTMLSelectElement).options[0].textContent).toContain('can\u2019t withdraw')
+  })
+
+  it('editing a manual money asset sends both fields', async () => {
+    await mountEditor({ ...FUND, withdrawSet: true, rateBp: 100 })
+    expect(field('ae-withdraw').value).toBe('yes')
+    expect(field('ae-rate').value).toBe('1')
+    await setVal('ae-rate', '')
+    await click('ae-save')
+    expect(patchBody()!.body).toMatchObject({ withdrawable: true, rateBp: null })
+  })
+
+  it('a manual rate error shows in the form and sends nothing', async () => {
+    await mountEditor(null)
+    await setVal('ae-type', 'savings')
+    await setVal('ae-label', 'Pot')
+    await setVal('ae-value', '5')
+    await setVal('ae-rate', '99')
+    await click('ae-save')
+    expect(q('ae-error')!.textContent).toContain('Type a yearly rate')
+    expect(calls).toHaveLength(0)
+  })
+
+  it('property hides both fields and sends neither, adding or editing', async () => {
+    await mountEditor(CABIN)
+    expect(q('ae-withdraw')).toBeNull()
+    expect(q('ae-rate')).toBeNull()
+    expect(q('ae-rate-hint')).toBeNull()
+    await click('ae-save')
+    expect(patchBody()!.body).toEqual({ label: 'Lake cabin', personId: null, propertyKind: 'home' })
+    mounted.splice(0).forEach((w) => w.unmount())
+    document.body.innerHTML = ''
+    calls.length = 0
+    await mountEditor(null)
+    await setVal('ae-type', 'property')
+    expect(q('ae-withdraw')).toBeNull()
+    expect(q('ae-rate')).toBeNull()
+    await setVal('ae-label', 'Beach house')
+    await setVal('ae-value', '30000')
+    await click('ae-save')
+    expect(calls[0].body).not.toHaveProperty('withdrawable')
+    expect(calls[0].body).not.toHaveProperty('rateBp')
   })
 })
 

@@ -167,6 +167,62 @@ describe('debt type and possible duplicates', () => {
   })
 })
 
+describe('saved rate, bank APY and can\'t withdraw', () => {
+  const asset = (r: AssetsResponse, id: string) => r.assets.find((a) => a.ref.id === id)!
+  const markLinked = (id: string, cols: string, vals: string) =>
+    db.exec(`INSERT INTO bank_account_assets (bank_account_id, ${cols}, updated_at, updated_by) VALUES ('${id}', ${vals}, '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+
+  it('maps apy_bp, rate_bp and withdrawable; a plain account can withdraw with no rate', async () => {
+    bank('b000000000000c001', { name: 'Graham Checking' })
+    bank('b000000000000c002', { subtype: 'savings', name: 'Example Savings', mask: '1111' })
+    db.exec(`UPDATE bank_accounts SET apy_bp = 425 WHERE id = 'b000000000000c002'`)
+    markLinked('b000000000000c002', 'rate_bp', '500')
+    const r = await load()
+    expect(asset(r, 'b000000000000c001')).toMatchObject({ canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null })
+    expect(asset(r, 'b000000000000c002')).toMatchObject({ canWithdraw: true, withdrawSet: null, rateBp: 500, apyBp: 425 })
+  })
+
+  it('an HRA subtype, an "Example RHA" and a "Maple Giving Fund" come back can\'t withdraw with their reason', async () => {
+    bank('b000000000000c001', { subtype: 'health reimbursement arrangement', name: 'Employer Account', mask: '1111' })
+    bank('b000000000000c002', { subtype: 'savings', name: 'Example RHA', mask: '2222' })
+    bank('b000000000000c003', { subtype: 'savings', name: 'Maple Giving Fund', mask: '3333' })
+    manual(M1, { type: 'savings', label: 'Oak DAF', cents: 50_000 })
+    const r = await load()
+    expect(asset(r, 'b000000000000c001')).toMatchObject({ canWithdraw: false, withdrawAutoWhy: 'health', withdrawSet: null })
+    expect(asset(r, 'b000000000000c002')).toMatchObject({ canWithdraw: false, withdrawAutoWhy: 'health' })
+    expect(asset(r, 'b000000000000c003')).toMatchObject({ canWithdraw: false, withdrawAutoWhy: 'giving' })
+    expect(asset(r, M1)).toMatchObject({ canWithdraw: false, withdrawAutoWhy: 'giving' })
+  })
+
+  it('a stored 1 beats the automatic mark; a stored 0 marks a plain checking account', async () => {
+    bank('b000000000000c001', { subtype: 'savings', name: 'Example RHA', mask: '1111' })
+    bank('b000000000000c002', { name: 'Graham Checking', mask: '2222' })
+    markLinked('b000000000000c001', 'withdrawable', '1')
+    markLinked('b000000000000c002', 'withdrawable', '0')
+    const r = await load()
+    expect(asset(r, 'b000000000000c001')).toMatchObject({ canWithdraw: true, withdrawSet: true, withdrawAutoWhy: 'health' })
+    expect(asset(r, 'b000000000000c002')).toMatchObject({ canWithdraw: false, withdrawSet: false, withdrawAutoWhy: null })
+  })
+
+  it('a manual asset reads its saved rate and choice', async () => {
+    manual(M1, { type: 'investment', label: 'Example Fund', cents: 1_000_000 })
+    db.exec(`UPDATE manual_assets SET rate_bp = -250, withdrawable = 0 WHERE id = '${M1}'`)
+    expect(asset(await load(), M1)).toMatchObject({ rateBp: -250, canWithdraw: false, withdrawSet: false })
+  })
+
+  it('the mark changes no count or total', async () => {
+    bank('b000000000000c001', { cents: 100_000 })
+    bank('b000000000000c002', { subtype: 'savings', name: 'Example RHA', cents: 250_000, mask: '1111' })
+    const r = await load()
+    expect(r).toMatchObject({ assetsCents: 350_000, netWorthCents: 350_000 })
+    expect(asset(r, 'b000000000000c002')).toMatchObject({ counted: true, canWithdraw: false, balanceCents: 250_000 })
+    markLinked('b000000000000c001', 'withdrawable', '0')
+    const r2 = await load()
+    expect(r2.assetsCents).toBe(350_000)
+    expect(r2.assets.map((a) => a.counted)).toEqual([true, true])
+  })
+})
+
 describe('stale and canEdit', () => {
   it('stale: a balance older than 3 days, or an Item that needs reconnecting; fresh is not', async () => {
     bank('b000000000000c001', { asOf: iso(1) })

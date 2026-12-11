@@ -58,6 +58,65 @@ describe('PATCH /assets/linked/:id', () => {
     expect(row(BRK)).toMatchObject({ asset_type: null, tax_type: null, person_id: null, counted: 1 })
   })
 
+  it('withdrawable then rateBp keep each other and the classification', async () => {
+    await patch(BRK, { assetType: 'retirement', taxType: 'retirement', personId: 'sam', counted: false })
+    expect((await patch(BRK, { withdrawable: false })).status).toBe(200)
+    expect(row(BRK)).toMatchObject({ withdrawable: 0, rate_bp: null, asset_type: 'retirement', tax_type: 'retirement', person_id: 'sam', counted: 0 })
+    expect((await patch(BRK, { rateBp: 425 })).status).toBe(200)
+    expect(row(BRK)).toMatchObject({ withdrawable: 0, rate_bp: 425, asset_type: 'retirement', tax_type: 'retirement', person_id: 'sam', counted: 0 })
+    expect((await patch(BRK, { withdrawable: true, rateBp: -250 })).status).toBe(200)
+    expect(row(BRK)).toMatchObject({ withdrawable: 1, rate_bp: -250 })
+  })
+
+  it('counted false keeps a saved rate and a can\'t-withdraw mark; null resets each', async () => {
+    await patch(BRK, { withdrawable: false, rateBp: 500 })
+    await patch(BRK, { counted: false })
+    expect(row(BRK)).toMatchObject({ counted: 0, withdrawable: 0, rate_bp: 500 })
+    await patch(BRK, { withdrawable: null })
+    expect(row(BRK)).toMatchObject({ withdrawable: null, rate_bp: 500 })
+    await patch(BRK, { rateBp: null })
+    expect(row(BRK)).toMatchObject({ withdrawable: null, rate_bp: null, counted: 0 })
+  })
+
+  it('a patch that races another keeps the column it did not send (the rate saved in between survives)', async () => {
+    await patch(BRK, { counted: false })
+    const d1 = db.d1
+    const racing = {
+      ...d1,
+      prepare: (sql: string) => {
+        // The other request's write lands after this one has read the row and before it writes.
+        if (sql.includes('INSERT INTO bank_account_assets')) db.exec(`UPDATE bank_account_assets SET rate_bp = 777, withdrawable = 0 WHERE bank_account_id = '${BRK}'`)
+        return d1.prepare(sql)
+      },
+    } as unknown as D1Database
+    const res = await callRoute(onRequest as never, db, `/api/budget/assets/linked/${BRK}`, { method: 'PATCH', params: { id: BRK }, body: { counted: true }, env: { BUDGET_DB: racing } })
+    expect(res.status).toBe(200)
+    expect(row(BRK)).toMatchObject({ counted: 1, rate_bp: 777, withdrawable: 0 })
+  })
+
+  it('a bad withdrawable or rateBp is a 400 and stores nothing; the edges are accepted', async () => {
+    const bodies: unknown[] = [{ rateBp: 'x' }, { rateBp: 3001 }, { rateBp: -2001 }, { rateBp: 1.5 }, { rateBp: '425' }, { withdrawable: 'true' }, { withdrawable: 0 }, { withdrawable: 'x' }]
+    for (const b of bodies) expect((await patch(BRK, b)).status, JSON.stringify(b)).toBe(400)
+    expect(row(BRK)).toBeUndefined()
+    expect((await patch(BRK, { rateBp: -2000 })).status).toBe(200)
+    expect((await patch(BRK, { rateBp: 3000 })).status).toBe(200)
+    expect(row(BRK)!.rate_bp).toBe(3000)
+  })
+
+  it('the other owner cannot set withdrawable or rateBp: 403 not_owner and nothing is written', async () => {
+    const res = await patch(THEIRS, { withdrawable: false, rateBp: 500 })
+    expect(res.status).toBe(403)
+    expect((await json(res)).error).toBe('not_owner')
+    expect(row(THEIRS)).toBeUndefined()
+  })
+
+  it('a caller the Budget allowlist did not stamp gets 403 on a rateBp PATCH and nothing is written', async () => {
+    const res = await patch(BRK, { rateBp: 425 }, { email: null })
+    expect(res.status).toBe(403)
+    expect(row(BRK)).toBeUndefined()
+    expect((await patch(BRK, { withdrawable: false }, { email: null })).status).toBe(403)
+  })
+
   it('the other person is 403 not_owner and nothing is written', async () => {
     const res = await patch(THEIRS, { counted: false })
     expect(res.status).toBe(403)

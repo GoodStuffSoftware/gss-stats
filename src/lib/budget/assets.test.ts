@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { assetDefaults, computeTotals, downsampleWeekly, filterByPerson, resolvePerson, shapeTrend } from './assets'
+import { assetDefaults, computeTotals, downsampleWeekly, filterByPerson, NO_WITHDRAW_TEXT, noWithdrawDefault, noWithdrawWhy, resolvePerson, shapeTrend } from './assets'
 import type { AssetRow } from './types'
 
 const row = (o: Partial<AssetRow>): AssetRow => ({
   ref: { kind: 'bank', id: 'b0' }, label: 'Example Brokerage', mask: '0000', assetType: 'cash', taxType: 'taxable',
   propertyKind: null, personId: null, balanceCents: 0, asOf: '2026-01-10', stale: false, counted: true, canEdit: true,
-  overridden: false, ...o,
+  overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, ...o,
 })
 
 describe('assetDefaults', () => {
@@ -155,5 +155,40 @@ describe('downsampleWeekly', () => {
     expect(downsampleWeekly(pts)).toEqual([0, 7, 14, 15])
     expect(downsampleWeekly([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14])).toEqual([0, 7, 14])
     expect(downsampleWeekly([])).toEqual([])
+  })
+})
+
+describe('noWithdrawDefault', () => {
+  it('the health reimbursement subtype and health words are health', () => {
+    expect(noWithdrawDefault('health reimbursement arrangement', ['Example Plan'])).toBe('health')
+    expect(noWithdrawDefault('HEALTH REIMBURSEMENT ARRANGEMENT', [null])).toBe('health')
+    for (const n of ['Example RHA', 'Retiree Health Account', 'HRA Fund']) expect(noWithdrawDefault(null, [n]), n).toBe('health')
+  })
+  it('giving words are giving', () => {
+    for (const n of ['Maple Giving Fund', 'Charitable Gift Account', 'Donor-Advised Fund', 'Oak DAF', 'Donor advised fund']) expect(noWithdrawDefault(null, [n]), n).toBe('giving')
+  })
+  it('ordinary accounts can be withdrawn', () => {
+    for (const n of ['Graham Checking', 'Thrift Savings', 'Share Savings', 'Brokerage', 'Hradec Savings']) expect(noWithdrawDefault('savings', [n]), n).toBeNull()
+    expect(noWithdrawDefault(null, [])).toBeNull()
+    expect(noWithdrawDefault(null, [null, null])).toBeNull()
+  })
+  it('the Budget label alone can trigger it', () => {
+    expect(noWithdrawDefault(null, ['Plain Name', 'Maple Giving Fund'])).toBe('giving')
+    expect(noWithdrawDefault('checking', ['Plain Name', 'Example RHA'])).toBe('health')
+  })
+})
+
+describe('noWithdrawWhy', () => {
+  it('can withdraw gives null', () => {
+    expect(noWithdrawWhy({ canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null })).toBeNull()
+    expect(noWithdrawWhy({ canWithdraw: true, withdrawSet: true, withdrawAutoWhy: 'health' })).toBeNull()
+  })
+  it('a person marking it can not withdraw wins over the automatic reason', () => {
+    expect(noWithdrawWhy({ canWithdraw: false, withdrawSet: false, withdrawAutoWhy: 'health' })).toBe('set')
+    expect(noWithdrawWhy({ canWithdraw: false, withdrawSet: false, withdrawAutoWhy: null })).toBe('set')
+  })
+  it('the automatic reason shows when nothing is set', () => {
+    expect(noWithdrawWhy({ canWithdraw: false, withdrawSet: null, withdrawAutoWhy: 'giving' })).toBe('giving')
+    expect(NO_WITHDRAW_TEXT.health).toContain('health reimbursement')
   })
 })

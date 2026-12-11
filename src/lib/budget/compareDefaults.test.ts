@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_W_CENTS, federalAuto, federalBasisCents, laterBaseFor, PAY_LABEL, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from './compareDefaults'
+import { DEFAULT_W_CENTS, federalAuto, federalBasisCents, fundGrowthAuto, laterBaseFor, PAY_LABEL, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, taxLaterAuto, taxNowAuto, withdrawAutoLabel } from './compareDefaults'
+import { LONG_RUN_RETURN } from './marketAverages'
 import { householdFor } from './taxEstimate'
 import { defaultWithdrawCents } from './whatIf'
 import type { AssetRow, AssetType, TaxProfile, TaxType } from './types'
 
 const asset = (assetType: AssetType, taxType: TaxType | null): AssetRow => ({
   ref: { kind: 'manual', id: 'm1' }, label: 'Sample', mask: null, assetType, taxType, propertyKind: null, personId: null,
-  balanceCents: 100_000, asOf: '2026-11-01', stale: false, counted: true, canEdit: true, overridden: false,
+  balanceCents: 100_000, asOf: '2026-11-01', stale: false, counted: true, canEdit: true, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null,
 })
 const GUARD = /should|recommend|pay off|paid off|consider|better|makes sense|worth it|winner/i
 
@@ -63,12 +64,13 @@ describe('federalAuto, stateAuto, returnAuto, federalBasisCents', () => {
     expect(hsa.text).toBe('0')
     expect(hsa.label).toMatch(/^HSA/)
     expect(hsa.label).not.toContain('cash or savings')
+    expect(hsa.label).toContain('type one here')
   })
   it('returnAuto: the long-run figure for an investment or retirement asset, 0 for cash or savings, blank for property', () => {
     expect(returnAuto(asset('investment', 'taxable'))?.text).toBe('10.02')
     expect(returnAuto(asset('retirement', 'retirement'))?.label).toContain('not a forecast')
     expect(returnAuto(asset('property', 'taxable'))).toBeNull()
-    for (const t of ['cash', 'savings'] as AssetType[]) expect(returnAuto(asset(t, 'taxable'))).toEqual({ text: '0', label: 'cash or savings: 0% unless you type its interest rate' })
+    for (const t of ['cash', 'savings'] as AssetType[]) expect(returnAuto(asset(t, 'taxable'))).toEqual({ text: '0', label: 'cash or savings: 0%, no rate saved; type one here' })
   })
   it('federalBasisCents: a typed amount counts as typed (empty as 0); untouched it solves for the ticked debts or uses the default', () => {
     const a = { ...asset('retirement', 'retirement'), balanceCents: 500_000 }
@@ -172,5 +174,50 @@ describe('labels', () => {
       for (const v of [penaltyAuto(a), penaltyAuto(a, HH, NOW), taxNowAuto(a), taxLaterAuto(a, o), taxLaterAuto(a, { federalPct: null, statePct: null, hh: null }), penaltyLaterAuto(a, HH, NOW, 1), penaltyLaterAuto(a, HH, NOW, 5), penaltyLaterAuto(a, null, NOW, 5), federalAuto(a, HH, 10_000, NOW), stateAuto(a, HH), returnAuto(a)]) if (v) all.push(v.label)
     }
     for (const label of all) expect(label).not.toMatch(GUARD)
+  })
+})
+
+describe('returnAuto order and fundGrowthAuto', () => {
+  const a = (assetType: AssetType, taxType: TaxType | null, o: Partial<AssetRow> = {}): AssetRow => ({ ...asset(assetType, taxType), ...o })
+  const LONG = fundGrowthAuto(asset('investment', 'taxable'))
+  it('a saved rate wins over the APY', () => {
+    const r = returnAuto(a('cash', 'taxable', { rateBp: 500, apyBp: 425 }))!
+    expect(r.text).toBe('5')
+    expect(r.label).toBe('5% saved for this account on the Assets page')
+  })
+  it('the APY is used for savings, cash and an HSA when nothing is saved', () => {
+    const s = returnAuto(a('savings', 'taxable', { apyBp: 425 }))!
+    expect(s.text).toBe('4.25')
+    expect(s.label).toBe('4.25% APY from the bank')
+    expect(returnAuto(a('savings', 'retirement', { apyBp: 310 }))!.text).toBe('3.1')
+    expect(returnAuto(a('cash', 'taxable', { apyBp: 0 }))!.text).toBe('0')
+  })
+  it('the "no rate" wording: from the bank for a linked asset, "no rate saved" for a typed-in one', () => {
+    const linked = a('cash', 'taxable', { ref: { kind: 'bank', id: 'b1' } })
+    expect(returnAuto(linked)!.label).toContain('no rate from the bank')
+    expect(returnAuto(a('cash', 'taxable'))!.label).toContain('no rate saved')
+    expect(returnAuto(a('cash', 'taxable'))!.label).not.toContain('from the bank')
+  })
+  it('no rate and no APY: 0 for cash, savings and an HSA, with a note that names where to save one', () => {
+    for (const x of [a('cash', 'taxable'), a('savings', 'taxable'), a('savings', 'retirement')]) {
+      const r = returnAuto(x)!
+      expect(r.text).toBe('0')
+      expect(r.label).toContain('type one here')
+      expect(r.label).not.toMatch(GUARD)
+    }
+  })
+  it('an investment or retirement asset starts from the growth estimate; a saved rate replaces it', () => {
+    expect(returnAuto(a('investment', 'taxable'))).toEqual(LONG)
+    expect(returnAuto(a('retirement', 'retirement'))).toEqual(LONG)
+    expect(returnAuto(a('retirement', 'retirement', { rateBp: -250 }))!.text).toBe('-2.5')
+  })
+  it('the APY on an investment-type asset is ignored; a property has none', () => {
+    expect(returnAuto(a('investment', 'taxable', { apyBp: 425 }))).toEqual(LONG)
+    expect(returnAuto(a('property', null))).toBeNull()
+    expect(returnAuto(a('property', null, { rateBp: 500 }))).toBeNull()
+  })
+  it('fundGrowthAuto is the long-run average', () => {
+    expect(LONG.text).toBe(String(LONG_RUN_RETURN.pct))
+    expect(LONG.label).toContain('long-run US stock average')
   })
 })

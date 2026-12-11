@@ -1,7 +1,7 @@
 # ADR 0014: The what-if's net gain or loss per asset and debt
 
-- Status: Accepted, 2026-12-05
-- Amends: ADR 0012 decision 4 (no colour that marks one path) and decision 5 (what the what-if shows); ADR 0005 Exceptions (the Compare panel row)
+- Status: Accepted, 2026-12-05; amended 2026-12-10 (decisions 5, 6, 7, 8)
+- Amends: ADR 0012 decision 3 (migration 0014), decision 4 (no colour that marks one path) and decision 5 (what the what-if shows); ADR 0005 Exceptions (the Compare panel row)
 
 ## Context
 
@@ -40,11 +40,16 @@ but no single figure for the difference, and the later tax rate was a blank box.
    word (gain, loss, even), so colour is never the only signal. The two path lines stay neutral; nothing is called a winner or
    highlighted. Two theme tokens, `--gain` and `--loss`, carry readable contrast on every surface in light and dark.
 5. **The pair table (amends ADR 0012 decision 5).** Rows are the debts counted in totals (cosigned and rate-less debts left out); columns
-   are the counted assets that can be withdrawn (property left out). The picked asset's column uses the panel's typed values; every other
+   are the counted assets that can be withdrawn (property left out, and assets marked can't withdraw left out; the table names the ones it leaves out). The picked asset's column uses the panel's typed values; every other
    column uses its own estimates. The net under each "Debts to cover" row comes from the same function as the table cell, so the two match.
 6. **It is an existing pattern, not a new widget (ADR 0005, ADR 0007).** The table reuses the panel's `cp-table` styles and stacks to
    labelled cards on phones; it lives inside the Compare panel, which is already the listed exception, and adds no new chart or card type.
-7. **Nothing saved.** No D1 or KV change: typed later rates live in the panel's state, like every other what-if value.
+   Amended: the same table (one component, `NetTable.vue`) also shows on the Assets page while no asset is picked, with every column on its own estimates and its own years box (5, 1 to 30, client-only). Only one net table is on screen: the panel's while an asset is picked, the page's otherwise.
+7. **Nothing saved.** No D1 or KV change: typed later rates live in the panel's state, like every other what-if value. Amended by decision 8: a rate and a can't-withdraw choice are saved per asset.
+8. **Saved per-asset values.** Each asset keeps an optional yearly rate and a can't-withdraw choice (migration `0014_asset_rates.sql`). The
+   return starts from, in order: a rate typed in the panel, the saved rate, a cash-like asset's APY from the bank, the growth estimate (one
+   function, `fundGrowthAuto`, where a per-fund source can plug in later), else 0. Can't withdraw is automatic for a health reimbursement or
+   giving account (subtype or generic name words) and a person's choice wins; a re-sync never changes it.
 
 ## Consequences
 

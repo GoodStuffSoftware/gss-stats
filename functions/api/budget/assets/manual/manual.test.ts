@@ -99,6 +99,76 @@ describe('POST /assets/manual', () => {
   })
 })
 
+describe('withdrawable and rateBp on manual assets', () => {
+  it('POST stores both on a money asset; left out they are NULL', async () => {
+    const id = await make({ ...CASH, withdrawable: false, rateBp: 425 })
+    expect(row(id)).toMatchObject({ withdrawable: 0, rate_bp: 425 })
+    const plain = await make(CASH)
+    expect(row(plain)).toMatchObject({ withdrawable: null, rate_bp: null })
+    const yes = await make({ ...CASH, withdrawable: true, rateBp: -250 })
+    expect(row(yes)).toMatchObject({ withdrawable: 1, rate_bp: -250 })
+  })
+
+  it('POST on a property: a non-null value is a 400 and stores nothing; null is fine', async () => {
+    expect((await post({ ...HOUSE, withdrawable: false })).status).toBe(400)
+    expect((await post({ ...HOUSE, rateBp: 300 })).status).toBe(400)
+    expect(db.all('SELECT id FROM manual_assets')).toHaveLength(0)
+    expect((await post({ ...HOUSE, withdrawable: null, rateBp: null })).status).toBe(201)
+  })
+
+  it('POST and PATCH reject bad values with a 400', async () => {
+    for (const b of [{ rateBp: 3001 }, { rateBp: -2001 }, { rateBp: 1.5 }, { rateBp: 'x' }, { withdrawable: 'true' }, { withdrawable: 1 }]) {
+      expect((await post({ ...CASH, ...b })).status, JSON.stringify(b)).toBe(400)
+    }
+    expect(db.all('SELECT id FROM manual_assets')).toHaveLength(0)
+    const id = await make(CASH)
+    for (const b of [{ rateBp: 3001 }, { rateBp: 1.5 }, { rateBp: '5' }, { withdrawable: 'no' }, { withdrawable: 0 }]) {
+      expect((await patch(id, b)).status, JSON.stringify(b)).toBe(400)
+    }
+    expect(row(id)).toMatchObject({ withdrawable: null, rate_bp: null })
+  })
+
+  it('PATCH sets, changes and clears each, keeping the other fields', async () => {
+    const id = await make(CASH)
+    expect((await patch(id, { withdrawable: false })).status).toBe(200)
+    expect((await patch(id, { rateBp: 500 })).status).toBe(200)
+    expect(row(id)).toMatchObject({ withdrawable: 0, rate_bp: 500, label: 'Sample Fund', tax_type: 'taxable' })
+    expect((await patch(id, { label: 'Renamed Fund' })).status).toBe(200)
+    expect(row(id)).toMatchObject({ withdrawable: 0, rate_bp: 500, label: 'Renamed Fund' })
+    expect((await patch(id, { withdrawable: null, rateBp: null })).status).toBe(200)
+    expect(row(id)).toMatchObject({ withdrawable: null, rate_bp: null })
+  })
+
+  it('PATCH on a property: non-null is a 400; null is fine', async () => {
+    const id = await make(HOUSE)
+    expect((await patch(id, { withdrawable: true })).status).toBe(400)
+    expect((await patch(id, { rateBp: 100 })).status).toBe(400)
+    expect(row(id)).toMatchObject({ withdrawable: null, rate_bp: null })
+    expect((await patch(id, { withdrawable: null, rateBp: null })).status).toBe(200)
+  })
+
+  it('a caller the Budget allowlist did not stamp gets 403 on POST and PATCH with the new fields; nothing is written', async () => {
+    const id = await make(CASH)
+    const noId = { email: null }
+    expect((await callRoute(create, db, '/api/budget/assets/manual', { method: 'POST', body: { ...CASH, rateBp: 400 }, ...noId })).status).toBe(403)
+    expect((await callRoute(one, db, `/api/budget/assets/manual/${id}`, { method: 'PATCH', params: { id }, body: { rateBp: 400, withdrawable: false }, ...noId })).status).toBe(403)
+    expect(row(id)).toMatchObject({ withdrawable: null, rate_bp: null })
+    expect(db.all('SELECT id FROM manual_assets')).toHaveLength(1)
+  })
+
+  it('the archived list carries the saved rate and the can\'t-withdraw choice', async () => {
+    const id = await make({ ...CASH, label: 'Maple Giving Fund', rateBp: 350 })
+    await patch(id, { archived: true })
+    const res = await callRoute(create, db, '/api/budget/assets/manual', { query: { archived: 1 } })
+    const { assets } = await json<{ assets: Array<Record<string, unknown>> }>(res)
+    expect(assets).toHaveLength(1)
+    expect(assets[0]).toMatchObject({ rateBp: 350, apyBp: null, canWithdraw: false, withdrawSet: null, withdrawAutoWhy: 'giving' })
+    await patch(id, { withdrawable: true })
+    const again = await json<{ assets: Array<Record<string, unknown>> }>(await callRoute(create, db, '/api/budget/assets/manual', { query: { archived: 1 } }))
+    expect(again.assets[0]).toMatchObject({ canWithdraw: true, withdrawSet: true })
+  })
+})
+
 describe('PATCH and DELETE /assets/manual/:id', () => {
   it('patches fields and stamps updated_at/by; created stamps stay', async () => {
     const id = await make(HOUSE)

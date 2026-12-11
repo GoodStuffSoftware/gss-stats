@@ -6,11 +6,22 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.102.0] — 2026-12-09
+## [0.103.0] — 2026-12-10
 
 ### Added
 - **Sign-in trial page** — an opt-in page at /signin-ab with the new sign-in panel (Continue with Google, passkeys, idle lock); the existing login is unchanged.
 - **Idle lock follows you, not the page** — on the new sign-in panel, background refreshes (including live data updates) no longer keep an unattended dashboard unlocked, and an open dashboard moves to the unlock screen by itself; your own clicks and keys do, and a locked session sends you to the unlock screen.
+
+## [0.102.0] — 2026-12-10
+
+### Added
+- **Accounts you can't withdraw from** — a health reimbursement account or a giving fund is marked can't withdraw on its own, you can switch the mark on any asset, and the what-if leaves those accounts out and says which.
+- **A saved rate per account** — each asset can keep its own yearly return or interest rate, which the what-if uses for that account everywhere; savings accounts start from the APY the bank sends.
+- **The net table shows before you pick an asset** — the Assets page now shows the net gain or loss for each asset and debt on its own estimates (accounts you can't withdraw from and property are left out), with its own years box, and the Compare panel's table takes over once you pick an asset.
+
+### Changed
+- **Edit opens a short form on bank assets** — the asset row's "Change on Banks" link is gone; Edit now shows the can't-withdraw choice and the rate, with a link to the Banks page for the rest.
+- **Compare is clearly off for some rows** — the Compare button is muted for property, accounts you can't withdraw from and assets with no balance, and a hidden line states why.
 
 ## [0.101.0] — 2026-12-05
 

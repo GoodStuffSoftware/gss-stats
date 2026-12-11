@@ -8,7 +8,7 @@ import { federalAuto, federalBasisCents, laterBaseFor, penaltyAuto, penaltyLater
 import { householdFor, type Household, type TaxProfile } from './taxEstimate'
 import { formatAmount } from './tableModel'
 import type { AssetRow, AssetsResponse } from './types'
-import { defaultWithdrawCents, netParts, type NetParts } from './whatIf'
+import { defaultWithdrawCents, MAX_YEARS, netParts, type NetParts } from './whatIf'
 
 export type DebtRow = AssetsResponse['debts'][number]
 export type AssetClass = 'cash' | 'taxable' | 'retirement' | 'property'
@@ -21,9 +21,13 @@ export function assetClass(a: AssetRow): AssetClass {
   return 'taxable'
 }
 
-/** The assets that get a column: counted in totals, not property, with a balance; in the given order. */
+/** The assets that get a column: counted in totals (or the picked one), can be withdrawn, not property, with a balance; in the given order. */
 export const netColumns = (assets: AssetRow[], alsoKey: string | null = null): AssetRow[] =>
-  assets.filter((a) => (a.counted || `${a.ref.kind}:${a.ref.id}` === alsoKey) && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
+  assets.filter((a) => (a.counted || `${a.ref.kind}:${a.ref.id}` === alsoKey) && a.canWithdraw && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
+
+/** The assets the table leaves out because they can't be withdrawn: counted, not property, with a balance. */
+export const noWithdrawAssets = (assets: AssetRow[]): AssetRow[] =>
+  assets.filter((a) => a.counted && !a.canWithdraw && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
 
 /** The debts that get a row: not cosigned, with a balance and a rate; in the given order. */
 export const netRows = (debts: DebtRow[]): DebtRow[] => debts.filter((d) => !d.cosigned && d.balanceCents !== null && d.balanceCents > 0 && d.aprBp !== null)
@@ -127,4 +131,13 @@ export function netLabel(cents: number): { text: string; tone: 'gain' | 'loss' |
   if (cents > 0) return { text: `+${formatAmount(cents)} gain`, tone: 'gain' }
   if (cents < 0) return { text: `−${formatAmount(-cents)} loss`, tone: 'loss' }
   return { text: `${formatAmount(0)} even`, tone: 'even' }
+}
+
+/** The years box: a whole number from 1 to 30. `error` is the message to show when it is empty or unusable (the Compare panel and the page's own table both use it). */
+export function parseYears(text: string): { years: number | null; error: string | null } {
+  const s = text.trim().replace(/%$/, '').trim()
+  if (s === '') return { years: null, error: `Type the years, from 1 to ${MAX_YEARS}.` }
+  const n = /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : Number.NaN
+  if (!Number.isInteger(n) || n < 1 || n > MAX_YEARS) return { years: null, error: `Years must be a whole number from 1 to ${MAX_YEARS}.` }
+  return { years: n, error: null }
 }

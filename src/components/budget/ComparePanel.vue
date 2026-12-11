@@ -11,7 +11,7 @@
 // Ticking a debt prefills its payment from the summary (the server's pick, named in `minPaymentSource`: recent payments, the bank,
 // the last statement, loan terms); the amount to withdraw, the penalty and the tax rates start filled from the asset and the ticked
 // debts (compareDefaults.ts); with a tax profile (typed W-2 boxes, `taxProfiles`) a retirement withdrawal also gets a federal and
-// state estimate and the penalty from the birth year, and an investment or retirement asset gets the long-run market return.
+// state estimate and the penalty from the birth year, and the expected return starts from the asset's saved rate, else a savings account's APY from the bank, else the long-run market average (investment, retirement), else 0.
 // The tax rate later follows the federal and state boxes (a retirement asset) and the penalty later follows the age rule at the end
 // of the years; both can be typed over. A property can't be withdrawn, so it is not offered. `now` is for tests. Each fill has a note saying where it came from. Every field stays editable, a typed value stays
 // until another asset is picked, and an empty payment = "the balance stays the same".
@@ -19,7 +19,7 @@ import { computed, ref, watch } from 'vue'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { PALETTE } from '../../lib/charts'
 import { federalAuto, federalBasisCents, isHsa, laterBaseFor, PAY_LABEL, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
-import { cellFor, netGrid, netLabel, type Cell, type PairTyped } from '../../lib/budget/pairNet'
+import { cellFor, netLabel, parseYears, type Cell, type PairTyped } from '../../lib/budget/pairNet'
 import { householdFor } from '../../lib/budget/taxEstimate'
 import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
@@ -27,6 +27,7 @@ import type { BalanceSeries } from '../../lib/budget/balanceChart'
 import { defaultWithdrawCents, MAX_YEARS, RETURN_MAX, RETURN_MIN, runWhatIf, validateInput, type CompareInput } from '../../lib/budget/whatIf'
 import type { AssetRow, AssetsResponse, MinPaymentSource, TaxProfile } from '../../lib/budget/types'
 import BalanceChart from './BalanceChart.vue'
+import NetTable from './NetTable.vue'
 
 type DebtRow = AssetsResponse['debts'][number]
 
@@ -48,9 +49,11 @@ const ASSUMPTIONS = [
 ]
 
 const keyOf = (a: AssetRow) => `${a.ref.kind}:${a.ref.id}`
-// A property can't be withdrawn, so it is not offered.
-const pickable = computed(() => props.assets.filter((a) => a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0))
+// A property or an asset that can't be withdrawn is not offered.
+const pickable = computed(() => props.assets.filter((a) => a.assetType !== 'property' && a.canWithdraw && a.balanceCents !== null && a.balanceCents > 0))
 const asset = computed(() => pickable.value.find((a) => keyOf(a) === props.assetKey) ?? null)
+// A pick that stops being pickable (marked can't-withdraw, archived, balance 0) is cleared, so the page's own net table comes back.
+watch(() => [props.assetKey, asset.value] as const, ([key, a]) => { if (key !== null && a === null) emit('update:assetKey', null) }, { immediate: true })
 const assetName = (a: AssetRow) => (a.mask ? `${a.label} ••${a.mask}` : a.label)
 const debtName = (d: DebtRow) => (d.last4 ? `${d.label} ••${d.last4}` : d.label)
 const canTick = (d: DebtRow) => d.aprBp !== null && d.balanceCents !== null && d.balanceCents > 0
@@ -212,8 +215,7 @@ const missing = (names: Array<[string, unknown]>) => names.filter(([, v]) => v =
 const waitText = (names: string[]) => (names.length ? `Type your ${names.join(' and ')} to see this` : '')
 
 const inputError = computed<string | null>(() => {
-  if (isBad(years.value) || (years.value !== null && !Number.isInteger(years.value))) return `Years must be a whole number from 1 to ${MAX_YEARS}.`
-  if (years.value === null) return `Type the years, from 1 to ${MAX_YEARS}.`
+  if (years.value === null || isBad(years.value) || !Number.isInteger(years.value)) return parseYears(yearsText.value).error
   if (withdrawBad.value) return 'The amount to withdraw is not a dollar amount.'
   if ([federal.value, state.value, penalty.value, returnPct.value, taxLater.value, penaltyLater.value].some(isBad)) return 'A rate is not a number.'
   if (tickedDebts.value.some(paymentBad)) return 'A payment is not a dollar amount.'
@@ -304,7 +306,7 @@ const pairTyped = computed<PairTyped>(() => ({
   federalPct: typedNum(federal.value), statePct: typedNum(state.value), penaltyPct: typedNum(penalty.value), returnPct: typedNum(returnPct.value),
   taxLaterPct: typedNum(taxLater.value), penaltyLaterPct: typedNum(penaltyLater.value),
 }))
-const yearsOk = computed(() => years.value !== null && Number.isInteger(years.value) && years.value >= 1 && years.value <= MAX_YEARS)
+const yearsOk = computed(() => parseYears(yearsText.value).years !== null)
 /** The typed payment of each ticked debt (null = typed empty = interest only); a debt not here uses its payment on file. */
 const pairPayments = computed(() => {
   const o: Record<string, number | null> = {}
@@ -324,13 +326,6 @@ const rowCells = computed(() => {
   for (const d of props.debts) { const c = rowCell(d); if (c) m.set(d.accountId, c) }
   return m
 })
-const grid = computed(() => {
-  const a = asset.value
-  if (!a || !netUsable.value) return null
-  const g = netGrid({ assets: props.assets, debts: props.debts, profiles: props.taxProfiles, now: nowDate.value, years: years.value as number, pickedKey: keyOf(a), typed: pairTyped.value, payments: pairPayments.value })
-  return g.columns.length && g.rows.length ? g : null
-})
-const leftOut = computed(() => props.debts.some((d) => d.cosigned || d.aprBp === null || d.balanceCents === null || d.balanceCents <= 0))
 type CellView = { kind: 'net'; text: string; cls: string; sub: string | null } | { kind: 'wait'; names: string } | { kind: 'none'; why: string }
 /** What a cell shows: the net with its sign and word (and "covers X of Y" when the asset covers only part), or what it waits for, or why there is none. */
 function view(c: Cell): CellView {
@@ -340,7 +335,6 @@ function view(c: Cell): CellView {
   return { kind: 'net', text: l.text, cls: toneClass(l.tone), sub: c.parts.coveredCents < c.parts.debtCents ? `covers ${money(c.parts.coveredCents)} of ${money(c.parts.debtCents)}` : null }
 }
 const rowViews = computed(() => new Map([...rowCells.value].map(([id, c]) => [id, view(c)])))
-const gridViews = computed(() => (grid.value ? grid.value.rows.map((r) => ({ debt: r.debt, cells: r.cells.map(view) })) : []))
 /** A part's contribution to the net, signed by its own value (a negative return flips growth given up and the later gains tax). */
 const signed = (cents: number) => (cents === 0 ? money(0) : `${cents < 0 ? '−' : '+'}${money(Math.abs(cents))}`)
 const netTotal = computed(() => (result.value ? netLabel(result.value.net.netCents) : null))
@@ -376,7 +370,7 @@ defineExpose({ root })
     <h3 class="cp-h3">What-if: use an asset toward a debt</h3>
     <label class="cp-field cp-pick">
       <span>Asset</span>
-      <select :value="assetKey ?? ''" data-testid="compare-asset" @change="emit('update:assetKey', ($event.target as HTMLSelectElement).value || null)">
+      <select :value="asset ? assetKey : ''" data-testid="compare-asset" @change="emit('update:assetKey', ($event.target as HTMLSelectElement).value || null)">
         <option value="">Pick an asset</option>
         <option v-for="a in pickable" :key="keyOf(a)" :value="keyOf(a)">{{ assetName(a) }} ({{ money(a.balanceCents ?? 0) }})</option>
       </select>
@@ -523,31 +517,7 @@ defineExpose({ root })
           </template>
         </section>
 
-        <section v-if="grid" class="cp-block" data-testid="compare-net-table-block">
-          <h4 class="cp-h4">Net gain or loss by asset and debt, at the end of {{ yearsWord }}</h4>
-          <p class="cp-sub">Each cell covers that one debt now from that one asset, against leaving the asset and paying the debt on its schedule. A gain has + and is green; a loss has − and is red.</p>
-          <p class="cp-sub">The {{ assetName(asset) }} column uses the rates above; every other column uses its own estimates. Payments: the one typed above for a ticked debt, else the one on file; none on file means interest only.</p>
-          <div class="cp-scroll" data-testid="compare-net-scroll">
-          <table class="cp-table cp-net" data-testid="compare-net-table">
-            <thead>
-              <tr><th scope="col">Debt</th><th v-for="a in grid.columns" :key="keyOf(a)" scope="col" class="cp-num">{{ assetName(a) }}</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in gridViews" :key="r.debt.accountId" data-testid="compare-net-row">
-                <th scope="row">{{ debtName(r.debt) }} <span class="cp-debt-meta"><span class="cp-nw">{{ money(r.debt.balanceCents ?? 0) }}</span> <span class="cp-nw">at {{ formatApr(r.debt.aprBp ?? 0) }}</span></span></th>
-                <td v-for="(c, i) in r.cells" :key="keyOf(grid.columns[i])" class="cp-num" :data-label="assetName(grid.columns[i])" data-testid="compare-net-cell">
-                  <span class="cp-cell">
-                    <template v-if="c.kind === 'net'"><span class="cp-cell-val" :class="c.cls">{{ c.text }}</span><span v-if="c.sub" class="cp-cell-sub">{{ c.sub }}</span></template>
-                    <template v-else-if="c.kind === 'wait'"><span class="cp-cell-sub">needs a {{ c.names }}</span></template>
-                    <template v-else><span class="cp-cell-sub">{{ c.why }}</span></template>
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          </div>
-          <p v-if="leftOut" class="cp-sub" data-testid="compare-net-leftout">Cosigned debts and debts without a rate or balance are left out.</p>
-        </section>
+        <NetTable v-if="netUsable" :assets="assets" :debts="debts" :years="years as number" :tax-profiles="taxProfiles" :now="nowDate" :picked-key="keyOf(asset)" :typed="pairTyped" :payments="pairPayments" class="cp-block" />
 
         <p class="cp-sub" data-testid="compare-note">{{ NOTE }}</p>
       </div>
@@ -728,70 +698,6 @@ defineExpose({ root })
   padding-top: 4px;
   border-top: 1px solid rgb(var(--line));
   font-weight: 600;
-}
-.cp-scroll {
-  max-width: 100%;
-  overflow-x: auto;
-}
-.cp-net th[scope='row'] {
-  overflow-wrap: anywhere;
-}
-.cp-net .cp-nw {
-  white-space: nowrap;
-}
-@media (min-width: 640px) {
-  .cp-net th[scope='row'] {
-    min-width: 11rem;
-    overflow-wrap: normal;
-  }
-}
-.cp-net td .cp-cell {
-  display: inline-block;
-}
-.cp-net td .cp-cell-val {
-  white-space: nowrap;
-}
-.cp-net td .cp-cell-sub {
-  display: block;
-  font-size: 12px;
-  color: rgb(var(--ink-3));
-}
-@media (max-width: 639px) {
-  .cp-net thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-  }
-  .cp-net,
-  .cp-net tbody,
-  .cp-net tr,
-  .cp-net th,
-  .cp-net td {
-    display: block;
-  }
-  .cp-net tr {
-    border: 1px solid rgb(var(--line));
-    border-radius: 8px;
-    margin-bottom: 8px;
-    padding: 4px 0;
-  }
-  .cp-net td {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    border-bottom: 0;
-  }
-  .cp-net td::before {
-    content: attr(data-label);
-    color: rgb(var(--ink-2));
-    text-align: start;
-    overflow-wrap: break-word;
-  }
-  .cp-net td .cp-cell {
-    text-align: end;
-  }
 }
 @media (min-width: 1024px) {
   .cp-form {

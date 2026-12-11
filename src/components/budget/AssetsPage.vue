@@ -13,6 +13,7 @@ import { paletteSlot } from '../../lib/budget/colors'
 import { DEBT_TYPES, DEBT_TYPE_LABEL, type DebtType } from '../../lib/budget/debtType'
 import { debtInterestSummary, monthlyInterestCents, yearlyInterestCents } from '../../lib/budget/loanMath'
 import { formatApr, interestAriaLabel, interestBarConfig } from '../../lib/budget/pieModel'
+import { NO_WITHDRAW_TEXT, noWithdrawWhy } from '../../lib/budget/assets'
 import { searchWithSection } from '../../lib/budget/sectionLink'
 import { formatAmount, formatDate } from '../../lib/budget/tableModel'
 import type { AssetRow, AssetsResponse, AssetType, Person, TaxProfile } from '../../lib/budget/types'
@@ -20,6 +21,7 @@ import BaseChart from '../charts/BaseChart.vue'
 import DrillPie, { type PieSlice } from '../charts/DrillPie.vue'
 import AssetEditor from './AssetEditor.vue'
 import AssetTrendCard from './AssetTrendCard.vue'
+import AssetsNetTable from './AssetsNetTable.vue'
 import ComparePanel from './ComparePanel.vue'
 import TaxProfileEditor from './TaxProfileEditor.vue'
 import Crumbs from '../nav/Crumbs.vue'
@@ -211,7 +213,7 @@ const ASSET_COLUMNS: Col<AssetRow>[] = [
   { key: 'tax', label: 'Tax group', chip: true, testid: 'chip-tax', cell: (a) => TAX_CHIP[taxGroupOf(a)] },
   { key: 'person', label: 'Person', cell: (a) => personName(a.personId) },
   { key: 'asOf', label: 'As of', cell: (a) => asOfText(a.asOf) },
-  { key: 'source', label: 'Source', cell: (a) => (a.ref.kind === 'bank' ? 'from bank' : 'entered') + (a.counted ? '' : ' (not counted)') },
+  { key: 'source', label: 'Source', cell: (a) => (a.ref.kind === 'bank' ? 'from bank' : 'entered') + (a.counted ? '' : ' (not counted)') + (a.canWithdraw || a.assetType === 'property' ? '' : ' (can’t withdraw)') },
   { key: 'compare', label: 'Compare', cell: () => '' },
 ]
 const DEBT_COLUMNS: Col<DebtRow>[] = [
@@ -227,9 +229,6 @@ const DEBT_COLUMNS: Col<DebtRow>[] = [
 // The table is as wide as its widest group: the asset rows add an Edit column when editing is allowed (9), the debt rows have 8.
 const COLS = computed(() => Math.max(DEBT_COLUMNS.length, ASSET_COLUMNS.length + (props.canEdit ? 1 : 0)))
 const DEBT_COLS = DEBT_COLUMNS.length
-// Banks shows its Assets controls only for the Item's owner, on investment accounts and on deposit accounts that do not sync to Spending.
-// The row does not say whether it syncs, so only investment and retirement rows (always unsynced) get the link.
-const showBanksLink = (a: AssetRow) => a.canEdit && (a.assetType === 'investment' || a.assetType === 'retirement')
 // No rate (or a rate with no balance): "Rate not known" / "Balance not known" once (in the monthly cell), the yearly cell left empty, and no "About" around either.
 // On a phone the Rate cell sits on the same row and already says it, so the monthly cell stays empty there (each fact once).
 const interestText = (c: number | null, first: boolean, d: DebtRow) =>
@@ -320,6 +319,14 @@ function openCompare(a: AssetRow) {
   compareKey.value = keyOf(a)
   void nextTick(() => compareEl.value?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }))
 }
+/** Why Compare is off for this row, or null when it works; read by phones and screen readers through the row's hidden text. */
+function compareWhy(a: AssetRow): string | null {
+  if (a.assetType === 'property') return 'Property can’t be withdrawn'
+  if (!a.canWithdraw) return `Can’t be withdrawn: ${NO_WITHDRAW_TEXT[noWithdrawWhy(a)!]}`
+  if (!(a.balanceCents && a.balanceCents > 0)) return 'No balance to compare'
+  return null
+}
+const whyId = (a: AssetRow) => `ap-why-${keyOf(a).replace(/[^A-Za-z0-9_-]/g, '_')}`
 const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' : formatAmount(Math.max(0, d.balanceCents)))
 </script>
 
@@ -388,21 +395,23 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
               <tr v-for="a in sortedAssets" :key="keyOf(a)" class="ap-row" :class="`ap-r-${a.ref.kind}`" data-testid="asset-row" :data-key="keyOf(a)">
                 <td v-for="c in ASSET_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid">
                   <template v-if="c.chip"><span class="ap-chip">{{ c.cell(a) }}</span></template>
-                  <button
-                    v-else-if="c.key === 'compare'"
-                    type="button"
-                    class="btn ap-compare-btn"
-                    :disabled="a.assetType === 'property' || !(a.balanceCents && a.balanceCents > 0)"
-                    :title="a.assetType === 'property' ? 'Property can’t be withdrawn' : undefined"
-                    :aria-label="`Compare ${a.label}`"
-                    data-testid="asset-compare"
-                    @click="openCompare(a)"
-                  >Compare</button>
+                  <template v-else-if="c.key === 'compare'">
+                    <button
+                      type="button"
+                      class="btn ap-compare-btn"
+                      :disabled="compareWhy(a) !== null"
+                      :title="compareWhy(a) ?? undefined"
+                      :aria-label="`Compare ${a.label}`"
+                      :aria-describedby="compareWhy(a) !== null ? whyId(a) : undefined"
+                      data-testid="asset-compare"
+                      @click="openCompare(a)"
+                    >Compare</button>
+                    <span v-if="compareWhy(a) !== null" :id="whyId(a)" class="ap-sr" data-testid="asset-compare-why">{{ compareWhy(a) }}</span>
+                  </template>
                   <template v-else>{{ c.cell(a) }}</template>
                 </td>
                 <td v-if="canEdit" class="ap-c-edit">
-                  <button v-if="a.ref.kind === 'manual'" type="button" class="btn" data-testid="asset-edit" :aria-label="`Edit ${a.label}`" @click="openEditor(a, false, $event)">Edit</button>
-                  <a v-else-if="showBanksLink(a)" class="ap-link" :href="banksHref()" data-testid="asset-banks-link">Change on Banks</a>
+                  <button v-if="a.ref.kind === 'manual' || a.canEdit" type="button" class="btn" data-testid="asset-edit" :aria-label="`Edit ${a.label}`" @click="openEditor(a, false, $event)">Edit</button>
                 </td>
               </tr>
               <tr class="ap-sum" data-testid="assets-subtotal">
@@ -504,6 +513,8 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       <div ref="compareEl" class="ap-compare" data-testid="compare-slot">
         <slot name="compare"><ComparePanel v-model:asset-key="compareKey" :assets="data.assets" :debts="ownDebts" :tax-profiles="taxProfiles" :dark="dark" /></slot>
       </div>
+      <!-- One net table at a time: the panel's own while an asset is picked in it, this one otherwise. -->
+      <AssetsNetTable v-if="!compareKey" :assets="data.assets" :debts="ownDebts" :tax-profiles="taxProfiles" />
 
       <AssetTrendCard :person="person ?? 'all'" :dark="dark" />
 
@@ -532,6 +543,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
       :archived="editingArchived"
       :people="people"
       :return-to="editorReturn"
+      :banks-href="banksHref()"
       @close="editorOpen = false"
       @saved="load"
       @archive-change="onArchiveChange"
@@ -717,6 +729,21 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
 }
 .ap-compare-btn {
   min-height: 36px;
+}
+.ap-compare-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ap-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 .ap-stack td.ap-c-compare {
   margin-inline-start: auto;
