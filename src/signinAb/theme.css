@@ -1,0 +1,18 @@
+/* The panel reads --signin-*; each maps to a stats token. The tokens are RGB triplets that change under .dark, so light and dark follow.
+   A stylesheet file, not an inline style: the page's CSP is style-src 'self'. */
+:root {
+  --signin-bg: rgb(var(--canvas));
+  --signin-surface: rgb(var(--surface));
+  --signin-fg: rgb(var(--ink));
+  --signin-fg-muted: rgb(var(--ink-2));
+  --signin-border: rgb(var(--line-2));
+  --signin-primary: rgb(var(--amber));
+  --signin-on-primary: rgb(var(--canvas));
+  --signin-ring: rgb(var(--amber));
+  --signin-danger: rgb(var(--loss));
+  --signin-success: rgb(var(--gain));
+  --signin-radius: 9px;
+  --signin-font: Inter, system-ui, sans-serif;
+}
+.signin-ab { width: 100%; padding: 1.5rem; display: grid; gap: 1.5rem; }
+.signin-ab h1 { font-size: 1.5rem; }

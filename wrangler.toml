@@ -38,6 +38,14 @@ database_name = "gss-budget"
 database_id = "1194bb36-100d-480e-baed-61d545e7873c"
 migrations_dir = "migrations/gss-budget"
 
+# Sign-in A/B store (docs: T8 plan, Decision 3): challenges, sessions, users, passkeys, rate windows, audit.
+# Atomic single-use take and compare-and-set need D1, not KV. migrations_dir is scoped to this database only.
+[[d1_databases]]
+binding = "gss_signin"
+database_name = "gss-stats-signin"
+database_id = "06a13449-4f38-41c7-93c1-ecbb5f904fc6"
+migrations_dir = "migrations/gss-stats-signin"
+
 # The gss-stats-sync Worker (workers/sync/), reachable ONLY through this Service Binding: it has
 # no workers.dev URL and no route. /api/ads/refresh asks it to run the shared Ads sync when the
 # data is stale (docs/adr/0001-ads-read-store.md, "The sync Worker").
@@ -83,6 +91,8 @@ service = "gss-budget-banks"
 RECEIPTS_SHARE = "fields"
 RECEIPTS_IMAGE_SHARE = "both"
 RECEIPTS_ORIGINAL_SHARE = "owner"
+# Idle lock for the sign-in A/B panel, in minutes.
+SIGNIN_AB_IDLE_LOCK_MINUTES = "15"
 
 # Secrets (NOT here): RECEIPTS_GMAIL_CLIENT_ID (the Gmail OAuth client id, a Pages secret:
 # `npx wrangler pages secret put RECEIPTS_GMAIL_CLIENT_ID`), BUDGET_ALLOWED_EMAILS (comma-separated; who may open /api/budget/*, set
@@ -126,6 +136,13 @@ database_name = "gss-budget"
 database_id = "1194bb36-100d-480e-baed-61d545e7873c"
 migrations_dir = "migrations/gss-budget"
 
+# The preview sign-in store: its own database, never shared with production.
+[[env.preview.d1_databases]]
+binding = "gss_signin"
+database_name = "gss-stats-signin-preview"
+database_id = "446faed2-291e-4ca1-8c0f-9671da36740e"
+migrations_dir = "migrations/gss-stats-signin"
+
 # The real sync Worker: an ads refresh on preview runs a real Google Ads sync.
 [[env.preview.services]]
 binding = "ADS_SYNC"
@@ -152,3 +169,4 @@ PREVIEW_HOST = "dev.gss-stats.pages.dev"
 RECEIPTS_SHARE = "fields"
 RECEIPTS_IMAGE_SHARE = "both"
 RECEIPTS_ORIGINAL_SHARE = "owner"
+SIGNIN_AB_IDLE_LOCK_MINUTES = "15"

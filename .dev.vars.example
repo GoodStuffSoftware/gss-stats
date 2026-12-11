@@ -42,3 +42,16 @@ RECEIPTS_ORIGINAL_SHARE=owner
 # Budget bank links (README "Budget"): the Pages side needs no bank secret or var, only the BANKS service
 # binding in wrangler.toml. Plaid and bank-token secrets are NEVER in .dev.vars: they live in the Secrets Store
 # of the gss-budget-banks Worker (README "Bank links in the Plaid sandbox" for the local, sandbox-only setup).
+
+# Sign-in A/B (README "Auth" -> "Sign-in A/B"). Only used when the KV flag signin:ab is on; locally the
+# flag is set with `wrangler kv key put signin:ab on --binding STATS_CONFIG --local`.
+# The bridge reads the legacy auth settings too, so even with AUTH_DEV_BYPASS=1 these must be set (dummies are fine):
+# GOOGLE_CLIENT_ID=dummy-client-id
+# GOOGLE_CLIENT_SECRET=dummy-client-secret
+# SESSION_SECRET=dummy-session-secret-at-least-32-characters
+# HMAC key for the A/B's session and bridge tokens: 32+ random characters. Placeholder only, never a real value.
+SIGNIN_AB_SECRET=your-random-32-plus-character-test-secret
+# The local origin the A/B handler builds from. Must be http://localhost:<port> (not 127.0.0.1).
+SIGNIN_AB_ORIGIN=http://localhost:8788
+# Idle lock in minutes (default 15, set in wrangler.toml). Override here to test the lock quickly.
+# SIGNIN_AB_IDLE_LOCK_MINUTES=1

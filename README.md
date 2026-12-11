@@ -12,6 +12,7 @@ The API token stays server-side (in a Pages Function); it never reaches the brow
 ## Quick start
 
 ```powershell
+# needs NODE_AUTH_TOKEN, a GitHub token that can read packages (see the note below)
 npm install
 # one-time: create .dev.vars, then put your Cloudflare analytics token in it. The
 # example turns on the local-only sign-in bypass (see Auth → Local development).
@@ -26,6 +27,8 @@ npm run typecheck   # tsc --noEmit over src/**/*.ts + functions/**/*.ts (not .vu
 ```
 
 `.dev.vars` is gitignored. See [`.dev.vars.example`](.dev.vars.example).
+
+`npm install` needs a GitHub token that can read packages to install the sign-in components, which come from a private registry. Without one the install still succeeds and skips them (they are optional dependencies), but tests, typecheck, `npm run build` and the sign-in trial page then fail. See [Sign-in A/B](#sign-in-ab-signin-ab), step 1 of Local setup.
 
 ## Stack
 
@@ -2563,6 +2566,92 @@ The same Gmail-or-Workspace rule as `ALLOWED_EMAILS` applies. If the Google OAut
 in **Testing**, add the viewer under Google Auth Platform → Audience → Test users too, or Google
 won't let them sign in.
 
+### Sign-in A/B (`/signin-ab`)
+
+An opt-in second sign-in path, run as an A/B beside the legacy login. It serves the shared
+`<signin-panel>` component with two ways in: **Continue with Google** (a bridge that reuses an
+existing stats Google session, so there is no second Google prompt) and **passkeys**. The legacy
+Google login described above stays the default and is unchanged: `/`, every page and the 401 JSON
+`signIn` hint still go to `/auth/google/login`, and nothing links to `/signin-ab`. Only someone who
+opens `/signin-ab` directly sees the new panel. Its routes live under `/auth/v2/*` (`/auth/me` and
+`/auth/logout` belong to the legacy login). Design and the opt-in decision are in the
+[ADR 0002](docs/adr/0002-google-auth.md) amendment of 2026-12-06 (platform ADR 0008 covers the panel).
+
+**The flag.** The KV key `signin:ab` in `STATS_CONFIG` turns it on, and only when its value is
+exactly `on`. Absent, or any other value, means off: `/signin-ab` and `/auth/v2/*` then fall through
+to the legacy gate as if the feature did not exist, and a new-panel cookie is ignored.
+
+```sh
+# turn on (takes effect within about 60 s, the KV edge cache; no deploy)
+npx wrangler kv key put signin:ab on --binding STATS_CONFIG --remote
+# rollback: switch back to legacy only (about 60 s, no deploy)
+npx wrangler kv key delete signin:ab --binding STATS_CONFIG --remote
+```
+
+The full rollback is reverting the merge that added it. The D1 tables below are harmless if left.
+
+**Storage.** One D1 database, `gss-stats-signin` (binding `gss_signin`; preview has its own,
+`gss-stats-signin-preview`). Its schema is in `migrations/gss-stats-signin/`. Apply it before the
+first use of the flag:
+
+```sh
+npx wrangler d1 migrations apply gss-stats-signin --remote
+```
+
+**Audit.** Every sign-in event writes a row to the `audit` table (`at` is epoch milliseconds).
+Example, the last 20 events (no real addresses are shown here; `example.com` is a placeholder):
+
+```sh
+npx wrangler d1 execute gss-stats-signin --remote --command \
+  "SELECT datetime(a.at/1000,'unixepoch') AS at_utc, a.name, a.outcome, a.method, a.reason, u.email
+   FROM audit a LEFT JOIN users u ON u.id = a.actor_id
+   ORDER BY a.at DESC LIMIT 20"
+# one person:  ... WHERE u.email = 'someone@example.com' ORDER BY a.at DESC
+```
+
+**Idle lock.** After `SIGNIN_AB_IDLE_LOCK_MINUTES` without activity (a plain var in
+`wrangler.toml`, default `15`) a new-panel session is locked: the page hides its content and the
+server refuses the session until the user unlocks it. The server-side check is the authority.
+
+**Accepted risks.** Both match the legacy login's trust in a verified email and are deliberate.
+A second Google account with the same email address links to the existing user (and so sees its
+passkeys), as a legacy session for that address always had the same access. A sign-in the bridge refuses
+(no role on the allowlists) is audited with the attempted `google:<sub>` in the internal D1 audit table
+only; no email is written.
+
+**Local setup.**
+
+1. Install with a GitHub token. The panel packages (`@platform/signin-core`, `-server` and `-element`)
+   are private, published as `@goodstuffsoftware/signin-*` to GitHub Packages, and the committed `.npmrc` only
+   points the `@goodstuffsoftware` scope at that registry. It holds no token. Tell npm once to read the token
+   from the environment (this stores a variable name, not a secret):
+
+   ```sh
+   npm config set "//npm.pkg.github.com/:_authToken" '${NODE_AUTH_TOKEN}'
+   ```
+
+   Then install with the token in `NODE_AUTH_TOKEN`: `NODE_AUTH_TOKEN="$(gh auth token)" npm install`,
+   or `bws run -- npm install` when the secrets manager holds the token under the name
+   `NODE_AUTH_TOKEN`. The token needs the `read:packages` scope; for the `gh` login, add it once with
+   `gh auth refresh -s read:packages`. CI uses the workflow `GITHUB_TOKEN`: the packages are
+   linked to this repository, so its workflows can read them.
+   The three packages are `optionalDependencies`, so an install with no registry access succeeds and skips them.
+   That keeps the ads cloud routine's `npm ci` working: its environment has no route to GitHub Packages and
+   no token, and the routine never imports them. Anything that builds or deploys the app needs them, so CI
+   and deploy fail loudly when they are missing. The skip is silent: if `node_modules/@platform` is empty
+   after an install, the `npm config set` line above or the token is missing.
+2. In `.dev.vars` add `SIGNIN_AB_SECRET` (any 32+ character test value) and
+   `SIGNIN_AB_ORIGIN=http://localhost:<port>` (names in [`.dev.vars.example`](.dev.vars.example)).
+   `AUTH_DEV_BYPASS=1` counts as a legacy session for the bridge, on loopback only. The legacy auth
+   settings are still required even with the bypass: add dummy `GOOGLE_CLIENT_ID`,
+   `GOOGLE_CLIENT_SECRET` and `SESSION_SECRET` (32+ characters) too, or `/signin-ab` answers 503.
+   A valid new-panel session wins over the bypass, so you can test the gate locally.
+3. Apply the schema to the local D1: `npx wrangler d1 migrations apply gss-stats-signin --local`.
+4. Turn the flag on locally: `npx wrangler kv key put signin:ab on --binding STATS_CONFIG --local`.
+5. Run `npx wrangler pages dev` and open **`http://localhost:<port>/signin-ab`**. Use `localhost`,
+   not `127.0.0.1`: passkeys bind to the `localhost` relying-party ID, and a `127.0.0.1` page
+   redirects there. (A worktree agent passes its own `--port`; keep `--ip 127.0.0.1`.)
+
 ### Settings (Pages project secrets, Production)
 
 | Name | Required | Value |
@@ -3028,6 +3117,7 @@ the Cloudflare account id come from one of these at run time, never from a commi
 | Where it runs | Source | Set with |
 |---|---|---|
 | Pages Functions (production) | Pages project secrets: `CF_ANALYTICS_TOKEN`, `CF_ACCOUNT_ID`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `ALLOWED_EMAILS` | `npx wrangler pages secret put <NAME> --project-name gss-stats`, value on stdin |
+| Pages Functions (sign-in A/B) | Pages project secret `SIGNIN_AB_SECRET` (production and preview): the key for the A/B handler's HMAC (the attempt and pending cookies, passkey tokens and the bridge token; sessions are random D1 rows, not signed) ([Sign-in A/B](#sign-in-ab-signin-ab)). A copy lives in the owner's secrets manager. Never committed, never printed | `npx wrangler pages secret put SIGNIN_AB_SECRET --project-name gss-stats`, value on stdin |
 | Pages Functions (viewer list) | KV `STATS_CONFIG` keys `auth:viewer:<email>` ([View-only access](#view-only-access)) | `npx wrangler kv key put … --binding STATS_CONFIG --remote` |
 | `gss-stats-sync` Worker | Cloudflare Secrets Store (the four Google Ads credentials) | `npm run ads:worker-secrets` (from Bitwarden) |
 | GitHub Actions | Repo secrets: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_WORKERS_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `GSS_GEO_D1_ID` | `gh secret set <NAME>`, value on stdin |

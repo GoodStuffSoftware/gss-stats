@@ -263,3 +263,17 @@ The gate has one exemption: GET and HEAD of exactly `/privacy` (case-sensitive; 
 Function or D1, and is checked in `functions/_lib/auth.ts` after the https redirect and CSRF check. It reads
 no session and sets no cookie. Why: publishing the Gmail receipts app through Google OAuth verification
 requires a publicly reachable privacy policy. Everything else still needs a signed-in account.
+
+## Amendment 2026-12-06: a second, opt-in sign-in path (A/B)
+
+Stats now runs a second sign-in path as an A/B, behind the KV flag `signin:ab` in `STATS_CONFIG` (on only
+when the value is exactly `on`). It serves the shared sign-in panel at `/signin-ab` with `/auth/v2/*`,
+offering a Google bridge and passkeys, and keeps its sessions and credentials in its own D1 database. The
+legacy Google flow in this ADR is unchanged and remains the default: with the flag off the new routes fall
+through to the existing gate, and nothing links to the new page. The allowlist stays the single authority
+for who may sign in. Rollback is deleting the flag (about 60 s). Design of the panel: platform ADR 0008.
+README "Auth" → "Sign-in A/B" has the operator steps.
+
+Accepted risks of the A/B, both consistent with the legacy trust in a verified email: a second Google account
+with the same email address links to the existing user, and a refused bridge sign-in is audited with the
+attempted `google:<sub>` in the internal audit table (no email is written).

@@ -30,7 +30,7 @@ The layout to look at is the saved layout: export it once (`wrangler kv key get 
 ## 3. Per worktree: build, then seed local D1 and KV
 
     cp <main checkout>/.dev.vars .dev.vars && printf '\nAUTH_DEV_BYPASS=1\n' >> .dev.vars
-    npm ci && npm run build
+    npm ci && npm run build   # the build needs the sign-in packages, so set NODE_AUTH_TOKEN (README, Sign-in A/B, Local setup)
     npx wrangler d1 execute gss-geo       --local --file "<S>/d1/gss-geo.sql" -y
     npx wrangler d1 execute gss-stats-ads --local --file "<S>/d1/gss-stats-ads.sql" -y
     npx wrangler kv key put dashboard:default --path "<S>/layout-prod.json" --binding STATS_CONFIG --local

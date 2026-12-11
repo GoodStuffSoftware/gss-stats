@@ -6,6 +6,12 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.103.0] — 2026-12-10
+
+### Added
+- **Sign-in trial page** — an opt-in page at /signin-ab with the new sign-in panel (Continue with Google, passkeys, idle lock); the existing login is unchanged.
+- **Idle lock follows you, not the page** — on the new sign-in panel, background refreshes (including live data updates) no longer keep an unattended dashboard unlocked, and an open dashboard moves to the unlock screen by itself; your own clicks and keys do, and a locked session sends you to the unlock screen.
+
 ## [0.102.0] — 2026-12-10
 
 ### Added
