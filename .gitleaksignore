@@ -5,7 +5,7 @@
 46d05ec7e88945f0ea736f426185ca1f82cbef52:functions/api/overview.kpi.test.ts:generic-api-key:45
 1cb90c6758a05d8387bc7620c66e9236b9548ebd:scripts/ads-reads/worker-secrets.ts:generic-api-key:28
 
-# Synthetic fixture addresses (a@x.io style) in the first version of the sign-in users test, commit cf892480.
+# Synthetic fixture addresses in the first version of the sign-in users test, commit cf892480.
 # The file now uses example.com. Not real addresses; history was not rewritten because the branch was already pushed.
 cf89248023cc28d8abf0d658b5985d0ffa9faf9c:functions/_lib/signinAb/stores/users.test.ts:personal-email:27
 cf89248023cc28d8abf0d658b5985d0ffa9faf9c:functions/_lib/signinAb/stores/users.test.ts:personal-email:33
@@ -16,3 +16,4 @@ cf89248023cc28d8abf0d658b5985d0ffa9faf9c:functions/_lib/signinAb/stores/users.te
 cf89248023cc28d8abf0d658b5985d0ffa9faf9c:functions/_lib/signinAb/stores/users.test.ts:personal-email:42
 cf89248023cc28d8abf0d658b5985d0ffa9faf9c:functions/_lib/signinAb/stores/users.test.ts:personal-email:44
 cf89248023cc28d8abf0d658b5985d0ffa9faf9c:functions/_lib/signinAb/stores/users.test.ts:personal-email:82
+d0cfaf81ba0e2cecfca3fbf1576d9ea2e6cd3e4c:.gitleaksignore:personal-email:8
