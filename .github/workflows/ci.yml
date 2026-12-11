@@ -19,7 +19,7 @@ jobs:
           node-version: 24 # current LTS
           cache: npm
           registry-url: https://npm.pkg.github.com
-          scope: '@msantoro12'
+          scope: '@goodstuffsoftware'
       - run: npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

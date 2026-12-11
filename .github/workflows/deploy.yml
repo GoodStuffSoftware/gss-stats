@@ -59,7 +59,7 @@ jobs:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
           registry-url: https://npm.pkg.github.com
-          scope: '@msantoro12'
+          scope: '@goodstuffsoftware'
       - run: npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -128,7 +128,7 @@ jobs:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
           registry-url: https://npm.pkg.github.com
-          scope: '@msantoro12'
+          scope: '@goodstuffsoftware'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
         env:
@@ -201,7 +201,7 @@ jobs:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
           registry-url: https://npm.pkg.github.com
-          scope: '@msantoro12'
+          scope: '@goodstuffsoftware'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
         env:
@@ -273,7 +273,7 @@ jobs:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
           registry-url: https://npm.pkg.github.com
-          scope: '@msantoro12'
+          scope: '@goodstuffsoftware'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
         env:
@@ -342,7 +342,7 @@ jobs:
           node-version: 24 # current LTS; wrangler 4.x requires Node >= 22
           cache: npm
           registry-url: https://npm.pkg.github.com
-          scope: '@msantoro12'
+          scope: '@goodstuffsoftware'
       - if: steps.changes.outputs.deploy == 'true'
         run: npm ci
         env:

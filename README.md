@@ -2622,8 +2622,8 @@ only; no email is written.
 **Local setup.**
 
 1. Install with a GitHub token. The panel packages (`@platform/signin-core`, `-server` and `-element`)
-   are private, published as `@msantoro12/signin-*` to GitHub Packages, and the committed `.npmrc` only
-   points the `@msantoro12` scope at that registry. It holds no token. Tell npm once to read the token
+   are private, published as `@goodstuffsoftware/signin-*` to GitHub Packages, and the committed `.npmrc` only
+   points the `@goodstuffsoftware` scope at that registry. It holds no token. Tell npm once to read the token
    from the environment (this stores a variable name, not a secret):
 
    ```sh
@@ -2633,8 +2633,8 @@ only; no email is written.
    Then install with the token in `NODE_AUTH_TOKEN`: `NODE_AUTH_TOKEN="$(gh auth token)" npm install`,
    or `bws run -- npm install` when the secrets manager holds the token under the name
    `NODE_AUTH_TOKEN`. The token needs the `read:packages` scope; for the `gh` login, add it once with
-   `gh auth refresh -s read:packages`. CI uses the workflow `GITHUB_TOKEN`, and the packages must grant this
-   repository Actions read access.
+   `gh auth refresh -s read:packages`. CI uses the workflow `GITHUB_TOKEN`: the packages are linked to this repository, so its workflows can
+   read them.
    The three packages are `optionalDependencies`, so an install with no registry access succeeds and skips them.
    That keeps the ads cloud routine's `npm ci` working: its environment has no route to GitHub Packages and
    no token, and the routine never imports them. Anything that builds or deploys the app needs them, so CI
