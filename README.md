@@ -2633,8 +2633,8 @@ only; no email is written.
    Then install with the token in `NODE_AUTH_TOKEN`: `NODE_AUTH_TOKEN="$(gh auth token)" npm install`,
    or `bws run -- npm install` when the secrets manager holds the token under the name
    `NODE_AUTH_TOKEN`. The token needs the `read:packages` scope; for the `gh` login, add it once with
-   `gh auth refresh -s read:packages`. CI uses the workflow `GITHUB_TOKEN`: the packages are linked to this repository, so its workflows can
-   read them.
+   `gh auth refresh -s read:packages`. CI uses the workflow `GITHUB_TOKEN`: the packages are
+   linked to this repository, so its workflows can read them.
    The three packages are `optionalDependencies`, so an install with no registry access succeeds and skips them.
    That keeps the ads cloud routine's `npm ci` working: its environment has no route to GitHub Packages and
    no token, and the routine never imports them. Anything that builds or deploys the app needs them, so CI
