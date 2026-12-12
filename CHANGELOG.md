@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Investment-only bank links no longer show a false error** — a link with only investment accounts now counts an empty answer as a good sync and checks once a day.
+
 ## [0.104.0] — 2026-12-10
 
 ### Changed

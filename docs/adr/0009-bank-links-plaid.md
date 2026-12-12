@@ -59,7 +59,8 @@ return its slot, so a careless link is a permanent cost.
 6. **Sync is a cron, one whole update at a time, and every write is keyed.** A webhook or "Sync now" only sets
    `sync_requested_at`; the Worker's `*/10 * * * *` cron picks at most three due Items, claims each with a
    15-minute guard, fetches the whole `/transactions/sync` update in memory (restarting on a mid-pagination
-   mutation, stopping at 60 pages), then applies it in D1 batches whose last statement moves the cursor. A run that
+   mutation, stopping at 60 pages; an empty answer for an Item whose accounts are all investment counts as a good sync, because
+   `/transactions/sync` does not cover investment accounts and a retry every tick would never change it), then applies it in D1 batches whose last statement moves the cursor. A run that
    dies part way and repeats from the old cursor ends in the same state. A daily check asks Plaid about Items that
    need a reconnect, and liabilities and balances refresh about every 20 hours (never the paid balance call).
    **Chunks and the cursor base.** A long first sync is applied in chunks of 6 pages, each ending with its own cursor write, so a

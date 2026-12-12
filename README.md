@@ -3020,7 +3020,8 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     ever creates a production Item: development uses Plaid's sandbox only (Local development, below).
   - **Sync.** The Worker's cron (every 10 minutes) syncs Items flagged by a webhook or Sync now, and any not synced for
     20 hours; a daily check asks Plaid whether a needs-reconnect Item has recovered, and card and loan details refresh
-    about every 20 hours. Rows the bank still shows as pending carry a Pending tag and are updated in place when they
+    about every 20 hours. A link with only investment accounts has no transactions at Plaid, so an empty answer counts as a good
+    sync and it is checked once a day. Rows the bank still shows as pending carry a Pending tag and are updated in place when they
     post, keeping the person's category and note. When Sync is switched on, only bank rows from the day after the
     account's newest row arrive, and the statement load skips rows from that day on for that account (an account
     linked with no rows has no day yet: it is set to the earliest date the bank returned when its first sync
