@@ -2237,7 +2237,7 @@ regardless).
 
 **On merge to `main`** — GitHub Actions ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml))
 runs the tests (`npm test`), then builds and publishes to Cloudflare Pages automatically, on
-GitHub's runners (nothing local); a red test stops the deploy. Pull requests run the same
+GitHub's runners (nothing local); a red test stops the deploy. Pull requests and pushes to `release/**` branches run the same
 tests and build ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)).
 One-time setup: add a repo secret **`CLOUDFLARE_API_TOKEN`** (Settings → Secrets and variables
 → Actions) — a Cloudflare token with **Cloudflare Pages: Edit** — and a repo secret
