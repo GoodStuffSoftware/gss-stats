@@ -21,7 +21,7 @@ describe('returnEvidence', () => {
     expect(returnEvidence(asset())!.rate).toEqual([
       'Rate used now: 10.02% a year.',
       'Where it comes from: the average yearly growth of US stocks from 1928 to 2025, dividends included.',
-      'Why this rate: it covers good and bad decades, not just recent years. For the years ahead it is an estimate.',
+      'Why this rate: it covers good and bad decades, not just recent years. It is a past average, not a forecast.',
     ])
   })
 
@@ -64,9 +64,14 @@ describe('returnEvidence', () => {
     ])
   })
 
-  it('non-adjacent groups with one method share one line, after the last of them', () => {
+  it('non-adjacent groups with one method each get a note after their own run', () => {
     const e = returnEvidence(asset({ returns: [R(), R({ method: 'money_weighted', source: 'B' }), R({ source: 'C' })] }))!
-    expect(e.groups.map((g) => g.note)).toEqual([null, 'The timing of money you put in or took out affects these figures.', 'Money you put in or took out is not counted as a gain or a loss.'])
+    expect(e.groups.map((g) => g.note)).toEqual(['Money you put in or took out is not counted as a gain or a loss.', 'The timing of money you put in or took out affects these figures.', 'Money you put in or took out is not counted as a gain or a loss.'])
+  })
+
+  it('neighbouring groups with one method share one note, after the last of the run', () => {
+    const e = returnEvidence(asset({ returns: [R(), R({ source: 'B' }), R({ method: 'money_weighted', source: 'C' })] }))!
+    expect(e.groups.map((g) => g.note)).toEqual([null, 'Money you put in or took out is not counted as a gain or a loss.', 'The timing of money you put in or took out affects these figures.'])
   })
 
   it('no banned word in any output', () => {

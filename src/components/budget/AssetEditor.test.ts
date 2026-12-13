@@ -396,7 +396,7 @@ describe('AssetEditor: saved past returns', () => {
     expect(qAll('ae-evidence-rate').map((e) => e.textContent)).toEqual([
       'Rate used now: 10.02% a year.',
       'Where it comes from: the average yearly growth of US stocks from 1928 to 2025, dividends included.',
-      'Why this rate: it covers good and bad decades, not just recent years. For the years ahead it is an estimate.',
+      'Why this rate: it covers good and bad decades, not just recent years. It is a past average, not a forecast.',
     ])
     expect(q('ae-evidence-heading')!.textContent).toBe('What this account returned in the past (not used in the math):')
     expect(qAll('ae-evidence-row').map((e) => e.textContent)).toEqual(['1 year12.34% a year', 'Jan 1 – Dec 31, 202411.50% in total'])

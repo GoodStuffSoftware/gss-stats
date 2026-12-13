@@ -32,7 +32,7 @@ function rateLines(a: AssetRow, typed?: number | null): string[] {
   if (a.assetType !== 'investment' && a.assetType !== 'retirement') return [used(auto.text)]
   const [from, to] = LONG_RUN_RETURN.span.split('-')
   return [used(auto.text), `Where it comes from: the average yearly growth of US stocks from ${from} to ${to}, dividends included.`,
-    'Why this rate: it covers good and bad decades, not just recent years. For the years ahead it is an estimate.']
+    'Why this rate: it covers good and bad decades, not just recent years. It is a past average, not a forecast.']
 }
 
 const sourceLine = (r: AssetReturn): string =>
@@ -53,7 +53,7 @@ export function returnEvidence(a: AssetRow, typed?: number | null): ReturnEviden
       period: r.period === 'range' ? formatRange(r.from!, r.to!) : PERIOD[r.period],
       figure: `${(r.bp / 100).toFixed(2)}% ${r.basis === 'per_year' ? 'a year' : 'in total'}`,
     })),
-    // once, after the last group that shares the method
-    note: all.slice(i + 1).some((g) => g[0].method === rows[0].method) ? null : METHOD[rows[0].method],
+    // once, at the end of each run of neighbouring groups that share a method (compared with the next group only)
+    note: all[i + 1]?.[0].method === rows[0].method ? null : METHOD[rows[0].method],
   })) }
 }

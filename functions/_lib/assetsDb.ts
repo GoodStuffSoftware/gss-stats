@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 //
 // The Assets summary read (GET /api/budget/assets): linked bank accounts that are assets, typed-in (manual) assets, and the
-// debts, in ONE db.batch. The model (defaults, person rule, totals) is src/lib/budget/assets.ts; the shapes are in types.ts.
+// debts, in one db.batch plus one separate read (the saved returns). The model (defaults, person rule, totals) is src/lib/budget/assets.ts; the shapes are in types.ts.
 
 import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, noWithdrawDefault, resolvePerson, shapeTrend, type TrendSeries } from '../../src/lib/budget/assets'
 import type { AccountKind, AssetReturn, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
@@ -127,7 +127,7 @@ async function loadReturns(db: D1Database): Promise<Map<string, AssetReturn[]>> 
   return by
 }
 
-/** The summary for `person` ('all' or a person id): assets (linked + manual), debts, totals and net worth. One batch. */
+/** The summary for `person` ('all' or a person id): assets (linked + manual), debts, totals and net worth. One batch plus one separate read. */
 export async function loadAssets(db: D1Database, email: string, person: string, now: Date = new Date()): Promise<AssetsResponse> {
   await assertPerson(db, person)
   const { months, from, to } = lastFullMonths(now)

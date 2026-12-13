@@ -390,22 +390,26 @@ describe('minimum payment', () => {
       terms('t-bi', 12_000, 'biweekly') // 12000 x 26 / 12 = 26,000
       terms('t-semi', 12_000, 'semimonthly') // x 2 = 24,000
       terms('t-round', 10_001, 'biweekly') // 10001 x 26 / 12 = 21668.83... -> 21,669
-      terms('t-down', 10_000, 'biweekly') // 21666.67 -> 21,667
+      terms('t-up', 10_000, 'biweekly') // 21666.67 -> 21,667
+      terms('t-down', 10_003, 'biweekly') // 10003 x 26 / 12 = 21673.17 -> 21,673
       const by = await pay()
       expect(by['t-bi']).toEqual([26_000, 'terms_biweekly', false])
       expect(by['t-semi']).toEqual([24_000, 'terms_semimonthly', false])
       expect(by['t-round']).toEqual([21_669, 'terms_biweekly', false])
-      expect(by['t-down']).toEqual([21_667, 'terms_biweekly', false])
+      expect(by['t-up']).toEqual([21_667, 'terms_biweekly', false])
+      expect(by['t-down']).toEqual([21_673, 'terms_biweekly', false])
     })
 
     it('a statement payment still wins over a converted terms payment, and escrow does not come off a terms payment', async () => {
-      debt('w-stmt', { kind: 'loan' }); debt('w-esc', { kind: 'loan' })
-      for (const id of ['w-stmt', 'w-esc']) db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('${id}', 12000, 'biweekly', '${at}', 'x@example.com')`)
+      debt('w-stmt', { kind: 'loan' }); debt('w-esc', { kind: 'loan' }); debt('w-esc-semi', { kind: 'loan' })
+      db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('w-stmt', 12000, 'biweekly', '${at}', 'x@example.com'), ('w-esc', 12000, 'biweekly', '${at}', 'x@example.com'), ('w-esc-semi', 12000, 'semimonthly', '${at}', 'x@example.com')`)
       stmt('w-stmt', day(5), 70_000)
-      stmt('w-esc', day(5), null, 30_000)
+      stmt('w-esc', day(5), null, 5_000)
+      stmt('w-esc-semi', day(5), null, 5_000)
       const by = await pay()
       expect(by['w-stmt']).toEqual([70_000, 'statement_loan', false])
       expect(by['w-esc']).toEqual([26_000, 'terms_biweekly', false])
+      expect(by['w-esc-semi']).toEqual([24_000, 'terms_semimonthly', false])
     })
 
     it('no statement payment, no bank figure, no terms and no payments is null', async () => {

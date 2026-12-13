@@ -3,6 +3,8 @@
 -- compareDefaults.ts returnAuto never reads them). Written only by the private load, like debt_terms; no route and no Worker writes here.
 -- per_year = the source printed a yearly rate; total = it printed one figure for the whole period. Never converted.
 -- as_of NULL = the source printed no date. A range carries its own dates, so its as_of is always NULL.
+-- bank_account_id has no cascade, so besides keeping the rows tidy it stops a delete of a bank item whose accounts have saved returns
+-- (the delete reaches the account through the cascade in 0005): delete that account's saved returns first.
 -- APPLY RULE: by hand at landing, never in CI, after a Time Travel bookmark (npx wrangler d1 time-travel info gss-budget) and one
 -- `migrations list` read showing only 0015_asset_returns.sql pending. Apply AFTER the merge is live: the assets read treats a missing
 -- table as "no returns". Additive: one table, one index, no rebuild, no seed rows. gss-budget is shared by Preview and Production.

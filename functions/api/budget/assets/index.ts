@@ -1,6 +1,6 @@
 /// <reference types="@cloudflare/workers-types" />
 //
-// GET /api/budget/assets?person=: the Assets summary (assets by type, debts, net worth) in one D1 batch.
+// GET /api/budget/assets?person=: the Assets summary (assets by type, debts, net worth) in one D1 batch plus one separate read (the saved returns).
 // `canEdit` on a linked row is true only for the Item's owner; owner_email never leaves the server.
 
 import { budgetJson } from '../../../_lib/budgetAccess'
