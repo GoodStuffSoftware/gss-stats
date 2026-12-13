@@ -2,7 +2,7 @@
 // optimistic edit with revert, the rule offer and cursor paging. BudgetTable.vue draws it; the tests drive it with
 // fake calls. State is Vue refs so the component can read them directly.
 import { nextTick, reactive, ref, shallowRef } from 'vue'
-import type { EditableColumn, RowStatus, SelectOption } from '../../components/table/EditableTable.vue'
+import type { EditableColumn, RowStatus, SelectOption } from '../../components/table/types'
 import { BudgetApiError } from './clientEdit'
 import { skipText, type ApplyResponse, type ApplyItem, type ReceiptData, type ReceiptLink, type ReceiptSuggestion } from './receiptsClient'
 import { arrangeColumns, defaultColumnPrefs, isDefaultColumns, type TxnColumnPrefs } from './txnColumns'
