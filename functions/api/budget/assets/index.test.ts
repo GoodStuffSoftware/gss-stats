@@ -393,3 +393,66 @@ describe('minimum payment', () => {
     })
   })
 })
+
+describe('saved past returns (asset_returns, migration 0015)', () => {
+  const A = 'b000000000000c001'
+  const B = 'b000000000000c002'
+  const ret = (acct: string, bp: number, readOn: string, o: { period?: string; label?: string } = {}) =>
+    db.sqlite.prepare(`INSERT INTO asset_returns (bank_account_id, return_bp, basis, period, method, source_label, read_on, loaded_at, loaded_by)
+      VALUES (?, ?, 'per_year', ?, 'time_weighted', ?, ?, '2026-12-12T00:00:00.000Z', 'import:example-returns')`).run(acct, bp, o.period ?? '1y', o.label ?? 'Example performance page', readOn)
+  const seed = () => {
+    bank(A, { type: 'investment', subtype: '401k', name: 'Example 401(k)' })
+    bank(B, { name: 'Example Checking', mask: '1111' })
+    manual(M1, { cents: 100 })
+  }
+
+  it('reaches the right row only, newest read first, with no loaded_by', async () => {
+    seed()
+    ret(A, 1000, '2026-06-01'); ret(A, 1234, '2026-12-12', { period: '3y' })
+    const r = await load()
+    const a = r.assets.find((x) => x.ref.id === A)!
+    expect(a.returns).toEqual([
+      { bp: 1234, basis: 'per_year', period: '3y', from: null, to: null, asOf: null, method: 'time_weighted', source: 'Example performance page', readOn: '2026-12-12' },
+      { bp: 1000, basis: 'per_year', period: '1y', from: null, to: null, asOf: null, method: 'time_weighted', source: 'Example performance page', readOn: '2026-06-01' },
+    ])
+    expect(r.assets.find((x) => x.ref.id === B)).not.toHaveProperty('returns')
+    expect(r.assets.find((x) => x.ref.id === M1)).not.toHaveProperty('returns')
+    expect(JSON.stringify(r)).not.toContain('loaded_by')
+    expect(JSON.stringify(r)).not.toContain('import:example-returns')
+  })
+
+  it('a missing table answers 200 with a body identical to the one with an empty table, and no returns key', async () => {
+    seed()
+    const empty = await (await get()).text()
+    db.exec('DROP TABLE asset_returns')
+    const res = await get()
+    expect(res.status).toBe(200)
+    const gone = await res.text()
+    expect(gone).toBe(empty)
+    expect(gone).not.toContain('"returns"')
+  })
+
+  it('another database error still fails', async () => {
+    seed()
+    db.exec('DROP TABLE asset_returns; CREATE VIEW asset_returns AS SELECT 1 AS id')
+    const out = await get().then((r) => r.status, () => 'threw')
+    expect(out === 'threw' || Number(out) >= 500).toBe(true)
+  })
+
+  it('a person filter that drops the asset drops its returns', async () => {
+    seed()
+    db.exec(`INSERT INTO bank_account_assets (bank_account_id, person_id, updated_at, updated_by) VALUES ('${A}', 'sam', '2026-12-01T00:00:00.000Z', 'x@example.com')`)
+    ret(A, 1234, '2026-12-12')
+    expect((await load({ person: 'sam' })).assets.find((x) => x.ref.id === A)?.returns?.length).toBe(1)
+    const r = await load({ person: 'alex' })
+    expect(r.assets.find((x) => x.ref.id === A)).toBeUndefined()
+    expect(JSON.stringify(r)).not.toContain('"returns"')
+  })
+
+  it('403 with no identity even when returns are present', async () => {
+    seed(); ret(A, 1234, '2026-12-12')
+    const res = await get({}, null)
+    expect(res.status).toBe(403)
+    expect(await res.text()).not.toContain('returns')
+  })
+})

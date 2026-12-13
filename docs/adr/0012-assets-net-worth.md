@@ -39,6 +39,9 @@ it and what the page may say have to be written down before the code lands.
      its history (like its transactions) but hides it from totals, since the link is no longer live.
    - Amended 2026-12-10: migration `0014_asset_rates.sql` adds the bank's APY to `bank_accounts` and a saved rate and can't-withdraw
      choice to `bank_account_assets` and `manual_assets` ([ADR 0014](0014-whatif-net-per-pair.md) decision 8).
+   - Amended 2026-12-12: migration `0015_asset_returns.sql` adds `asset_returns`, the past returns a linked account's own statement or
+     performance page printed, kept as printed and written only by a private load (no route, no Worker). The Compare panel and the Edit
+     form show them beside the rate in use; they are never an input to the what-if ([ADR 0014](0014-whatif-net-per-pair.md) decision 8).
 4. **Facts only; no advice.** The Assets page states numbers and arithmetic and never a verdict. Fixed footnote: "Facts
    only. This page does not give financial advice." In practice that means no "should", no recommendation, no ranking of
    debts or assets, no pairing of a specific account with a specific debt, no colour that marks one outcome as good, and

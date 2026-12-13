@@ -1,6 +1,6 @@
 # ADR 0014: The what-if's net gain or loss per asset and debt
 
-- Status: Accepted, 2026-12-05; amended 2026-12-10 (decisions 5, 6, 7, 8)
+- Status: Accepted, 2026-12-05; amended 2026-12-10 (decisions 5, 6, 7, 8); amended 2026-12-12 (decision 8)
 - Amends: ADR 0012 decision 3 (migration 0014), decision 4 (no colour that marks one path) and decision 5 (what the what-if shows); ADR 0005 Exceptions (the Compare panel row)
 
 ## Context
@@ -49,7 +49,7 @@ but no single figure for the difference, and the later tax rate was a blank box.
 8. **Saved per-asset values.** Each asset keeps an optional yearly rate and a can't-withdraw choice (migration `0014_asset_rates.sql`). The
    return starts from, in order: a rate typed in the panel, the saved rate, a cash-like asset's APY from the bank, the growth estimate (one
    function, `fundGrowthAuto`, where a per-fund source can plug in later), else 0. Can't withdraw is automatic for a health reimbursement or
-   giving account (subtype or generic name words) and a person's choice wins; a re-sync never changes it.
+   giving account (subtype or generic name words) and a person's choice wins; a re-sync never changes it. Saved past returns (migration `0015_asset_returns.sql`, [ADR 0012](0012-assets-net-worth.md) decision 3) are shown beside the rate and never used in it.
 
 ## Consequences
 

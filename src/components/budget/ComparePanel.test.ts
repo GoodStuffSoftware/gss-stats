@@ -710,3 +710,61 @@ describe('ComparePanel: net gain or loss and the pair table', () => {
     expect(w.get('[data-testid=compare-net-scroll]').find('[data-testid=compare-net-table]').exists()).toBe(true)
   })
 })
+
+// Saved past returns (migration 0015): shown beside the rate, never read by the math. All figures are made up.
+describe('ComparePanel: saved past returns', () => {
+  const RETS: AssetRow['returns'] = [
+    { bp: 1234, basis: 'per_year', period: '1y', from: null, to: null, asOf: null, method: 'time_weighted', source: 'Example performance page', readOn: '2026-12-12' },
+    { bp: 1150, basis: 'total', period: 'range', from: '2024-01-01', to: '2024-12-31', asOf: null, method: 'time_weighted', source: 'Example statement', readOn: '2026-12-12' },
+  ]
+  const withReturns = (o: Partial<AssetRow> = {}) => [asset({ id: 'brk', label: 'Brokerage A', balanceCents: 1_000_000, ...o, returns: RETS })]
+  const without = (o: Partial<AssetRow> = {}) => [asset({ id: 'brk', label: 'Brokerage A', balanceCents: 1_000_000, ...o })]
+  const GUARD = /\b(should|better|recommend|pay off|paid off|consider|makes sense|worth it|winner)\b/i
+  const rate = (w: VueWrapper) => w.findAll('[data-testid=compare-evidence-rate]').map((p) => p.text())
+  const values = (w: VueWrapper) => w.findAll('input').map((i) => (i.element as HTMLInputElement).value)
+  async function state(assets: AssetRow[], typed: boolean) {
+    const w = mountPanel({ assets, assetKey: 'bank:brk' })
+    await w.get('[data-testid=compare-tick-d1]').setValue(true)
+    await fill(w, { 'compare-penalty': '0', 'compare-federal': '20', 'compare-state': '5', 'compare-withdraw': '2,000', 'compare-pay-d1': '100' })
+    if (typed) await w.get('[data-testid=compare-return]').setValue('6.25')
+    await flushPromises()
+    return w
+  }
+
+  it.each([['default', {}, false], ['saved', { rateBp: 750 }, false], ['typed', {}, true]] as const)('%s rate: the output and every input are the same with and without returns', async (_n, o, typed) => {
+    const a = await state(without(o), typed)
+    const b = await state(withReturns(o), typed)
+    expect(b.get('[data-testid=compare-output]').text()).toBe(a.get('[data-testid=compare-output]').text())
+    expect(values(b)).toEqual(values(a))
+    expect(a.find('[data-testid=compare-evidence]').exists()).toBe(false)
+    expect(b.find('[data-testid=compare-evidence]').exists()).toBe(true)
+  })
+
+  it('shows the heading, each source with its rows, and the method line once', async () => {
+    const w = mountPanel({ assets: withReturns(), assetKey: 'bank:brk' })
+    const block = w.get('[data-testid=compare-evidence]')
+    expect(block.text()).toContain('What this account returned in the past (not used in the math):')
+    expect(w.findAll('[data-testid=compare-evidence-source]').map((p) => p.text())).toEqual([
+      'Source: Example performance page, read Dec 12, 2026. It prints no date for these figures.',
+      'Source: Example statement, read Dec 12, 2026.',
+    ])
+    expect(w.findAll('[data-testid=compare-evidence-row]').map((p) => p.text())).toEqual(['1 year12.34% a year', 'Jan 1 – Dec 31, 202411.50% in total'])
+    expect(w.findAll('[data-testid=compare-evidence-note]').map((p) => p.text())).toEqual(['Money you put in or took out is not counted as a gain or a loss.'])
+    expect(block.text()).not.toMatch(GUARD)
+  })
+
+  it('typing changes the rate lines, and clearing restores them', async () => {
+    const w = mountPanel({ assets: withReturns(), assetKey: 'bank:brk' })
+    const start = rate(w)
+    expect(start[0]).toBe('Rate used now: 10.02% a year.')
+    await w.get('[data-testid=compare-return]').setValue('6.25')
+    expect(rate(w)).toEqual(['Rate used now: 6.25% a year.', 'Where it comes from: typed above for this what-if. It is not saved.'])
+    const box = w.get('[data-testid=compare-return]')
+    ;(box.element as HTMLInputElement).value = ''
+    await box.trigger('input')
+    expect(rate(w)).toEqual([]) // nothing usable typed: no rate lines, the past returns stay
+    expect(w.find('[data-testid=compare-evidence-row]').exists()).toBe(true)
+    await box.trigger('change') // leaving it empty puts the filled value back
+    expect(rate(w)).toEqual(start)
+  })
+})

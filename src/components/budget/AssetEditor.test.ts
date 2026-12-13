@@ -382,3 +382,43 @@ describe('AssetEditor: copy', () => {
     }
   })
 })
+
+describe('AssetEditor: saved past returns', () => {
+  const RETS: AssetRow['returns'] = [
+    { bp: 1234, basis: 'per_year', period: '1y', from: null, to: null, asOf: null, method: 'time_weighted', source: 'Example performance page', readOn: '2026-12-12' },
+    { bp: 1150, basis: 'total', period: 'range', from: '2024-01-01', to: '2024-12-31', asOf: null, method: 'time_weighted', source: 'Example statement', readOn: '2026-12-12' },
+  ]
+  const BROKERAGE: AssetRow = { ...SAVINGS, label: 'Example Brokerage', assetType: 'investment', apyBp: null, returns: RETS }
+
+  it('a linked asset with returns shows the rate in use and each figure with its source', async () => {
+    await mountEditor(BROKERAGE)
+    expect(q('ae-evidence')).not.toBeNull()
+    expect(qAll('ae-evidence-rate').map((e) => e.textContent)).toEqual([
+      'Rate used now: 10.02% a year.',
+      'Where it comes from: the average yearly growth of US stocks from 1928 to 2025, dividends included.',
+      'Why this rate: it covers good and bad decades, not just recent years. For the years ahead it is an estimate.',
+    ])
+    expect(q('ae-evidence-heading')!.textContent).toBe('What this account returned in the past (not used in the math):')
+    expect(qAll('ae-evidence-row').map((e) => e.textContent)).toEqual(['1 year12.34% a year', 'Jan 1 – Dec 31, 202411.50% in total'])
+    expect(qAll('ae-evidence-note').map((e) => e.textContent)).toEqual(['Money you put in or took out is not counted as a gain or a loss.'])
+  })
+
+  it('is absent without returns and on a typed-in asset', async () => {
+    await mountEditor({ ...BROKERAGE, returns: undefined })
+    expect(q('ae-evidence')).toBeNull()
+    mounted.splice(0).forEach((w) => w.unmount()); document.body.innerHTML = ''
+    await mountEditor({ ...FUND, returns: RETS })
+    expect(q('ae-form')).not.toBeNull()
+    expect(q('ae-evidence')).toBeNull()
+  })
+
+  it('typing an unsaved rate does not change "Rate used now"', async () => {
+    await mountEditor(BROKERAGE)
+    const before = qAll('ae-evidence-rate').map((e) => e.textContent)
+    await setVal('ae-rate', '3.5')
+    expect(qAll('ae-evidence-rate').map((e) => e.textContent)).toEqual(before)
+    mounted.splice(0).forEach((w) => w.unmount()); document.body.innerHTML = ''
+    await mountEditor({ ...BROKERAGE, rateBp: 750 })
+    expect(qAll('ae-evidence-rate').map((e) => e.textContent)).toEqual(['Rate used now: 7.5% a year.', 'Where it comes from: the rate saved for this account on the Assets page.'])
+  })
+})

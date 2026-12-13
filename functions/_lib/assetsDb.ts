@@ -4,7 +4,7 @@
 // debts, in ONE db.batch. The model (defaults, person rule, totals) is src/lib/budget/assets.ts; the shapes are in types.ts.
 
 import { LOOKBACK_DAYS, assetDefaults, computeTotals, filterByPerson, noWithdrawDefault, resolvePerson, shapeTrend, type TrendSeries } from '../../src/lib/budget/assets'
-import type { AccountKind, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
+import type { AccountKind, AssetReturn, AssetRow, AssetTrendResponse, AssetsResponse, AssetType, TaxType } from '../../src/lib/budget/types'
 import { findDebtDuplicates } from '../../src/lib/budget/debtType'
 import { MAX_RANGE_DAYS } from '../../src/lib/budget/viewState'
 import { DEBT_SCOPE_SQL, LOAN_PAYMENTS_SQL, assertPerson, debtsStatements, lastFullMonths, mapDebts } from './budgetDb'
@@ -100,6 +100,33 @@ export function mapManual(r: Row, archived = false): AssetRow {
   }
 }
 
+/** Saved past returns (migration 0015), newest read first. Shown beside the what-if's rate, never read by the math. */
+export const RETURNS_SQL = `SELECT bank_account_id, return_bp, basis, period, from_on, to_on, as_of, method, source_label, read_on
+FROM asset_returns ORDER BY read_on DESC, id`
+
+/** Returns by bank account id. A database without the 0015 table ("no such table") has none; any other error is thrown. Not in the batch: one missing table would fail it all. */
+async function loadReturns(db: D1Database): Promise<Map<string, AssetReturn[]>> {
+  const by = new Map<string, AssetReturn[]>()
+  let rows: Row[]
+  try {
+    rows = (await db.prepare(RETURNS_SQL).all<Row>()).results
+  } catch (e) {
+    if (/no such table/i.test(String(e))) return by
+    throw e
+  }
+  for (const r of rows) {
+    const id = str(r.bank_account_id)
+    const l = by.get(id) ?? []
+    l.push({
+      bp: Number(r.return_bp), basis: str(r.basis) as AssetReturn['basis'], period: str(r.period) as AssetReturn['period'],
+      from: strOrNull(r.from_on), to: strOrNull(r.to_on), asOf: strOrNull(r.as_of), method: str(r.method) as AssetReturn['method'],
+      source: str(r.source_label), readOn: str(r.read_on),
+    })
+    by.set(id, l)
+  }
+  return by
+}
+
 /** The summary for `person` ('all' or a person id): assets (linked + manual), debts, totals and net worth. One batch. */
 export async function loadAssets(db: D1Database, email: string, person: string, now: Date = new Date()): Promise<AssetsResponse> {
   await assertPerson(db, person)
@@ -130,6 +157,11 @@ export async function loadAssets(db: D1Database, email: string, person: string, 
   for (const r of linked.results) { const a = mapLinked(r, now); if (a) rows.push(a) }
   for (const r of manual.results) rows.push(mapManual(r))
   const assets = filterByPerson(rows, person === 'all' ? null : person)
+  const returns = await loadReturns(db)
+  for (const a of assets) {
+    const some = a.ref.kind === 'bank' ? returns.get(a.ref.id) : undefined
+    if (some?.length) a.returns = some
+  }
   const mapped = mapDebts(debtResults, paid)
   const owned = new Set(rest[6].results.map((r) => str(r.account_id)))
   const possibleDuplicates = findDebtDuplicates(mapped.map((d) => ({ accountId: d.accountId, last4: d.last4, debtType: d.debtType, cosigned: d.cosigned, bankFed: d.bankFed, hasStatements: d.hasStatements })))

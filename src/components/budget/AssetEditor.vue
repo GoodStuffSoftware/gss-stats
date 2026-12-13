@@ -17,6 +17,7 @@ import { BudgetApiError, createManualAsset, deleteManualAsset, deleteManualAsset
 import { NO_WITHDRAW_TEXT, noWithdrawDefault } from '../../lib/budget/assets'
 import { returnAuto } from '../../lib/budget/compareDefaults'
 import { RETURN_MAX, RETURN_MIN } from '../../lib/budget/whatIf'
+import { PAST_HEADING, returnEvidence } from '../../lib/budget/returnEvidence'
 import { formatCents, parseMoney } from '../../lib/budget/money'
 import { formatDate, localToday } from '../../lib/smartDate'
 import type { AssetRow, AssetType, Person, TaxType } from '../../lib/budget/types'
@@ -74,6 +75,8 @@ const autoReturn = computed(() => {
   if (isProperty.value) return null
   return returnAuto({ assetType: assetType.value, taxType: tax.value, rateBp: null, apyBp: null } as AssetRow)
 })
+/** No typed value: the block describes the rate in force until Save. */
+const evidence = computed(() => (props.asset ? returnEvidence(props.asset) : null))
 /** The hint's fallback text; the label may already carry the number, so it is not said twice. */
 const autoReturnText = computed(() => {
   const r = autoReturn.value
@@ -303,6 +306,17 @@ async function doDelete() {
           <input v-model="rateText" type="text" inputmode="decimal" autocomplete="off" placeholder="4.25" data-testid="ae-rate" />
         </label>
         <p class="ae-hint" data-testid="ae-rate-hint">Empty uses {{ autoReturnText }}. The what-if uses this rate for this account.</p>
+        <div v-if="evidence" class="ae-sec" data-testid="ae-evidence">
+          <p v-for="l in evidence.rate" :key="l" class="ae-hint" data-testid="ae-evidence-rate">{{ l }}</p>
+          <p class="ae-hint" data-testid="ae-evidence-heading">{{ PAST_HEADING }}</p>
+          <template v-for="(g, i) in evidence.groups" :key="i">
+            <p class="ae-hint" data-testid="ae-evidence-source">{{ g.source }}</p>
+            <ul class="ae-list">
+              <li v-for="(r, j) in g.rows" :key="j" class="ae-val" data-testid="ae-evidence-row"><span class="ae-val-date">{{ r.period }}</span><span class="ae-val-amt">{{ r.figure }}</span></li>
+            </ul>
+            <p v-if="g.note" class="ae-hint" data-testid="ae-evidence-note">{{ g.note }}</p>
+          </template>
+        </div>
         <div class="ae-row">
           <button type="submit" class="btn btn-primary ae-btn" :disabled="saving" data-testid="ae-save">{{ saving ? 'Saving…' : 'Save changes' }}</button>
           <button type="button" class="btn ae-btn" data-testid="ae-cancel" @click="emit('close')">Cancel</button>

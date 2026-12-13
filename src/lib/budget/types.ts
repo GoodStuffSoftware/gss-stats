@@ -199,6 +199,11 @@ export const PLAID_SLOT_LIMIT = 10
 // Assets (net worth). The API shapes for /api/budget/assets and /api/budget/assets/trend; the pure model is ./assets.ts.
 export type AssetType = 'cash' | 'savings' | 'investment' | 'retirement' | 'property'
 export type TaxType = 'taxable' | 'retirement'
+export type ReturnPeriod = '1y' | '3y' | '5y' | '10y' | 'since_inception' | 'month' | 'quarter' | 'ytd' | 'range'
+export type ReturnMethod = 'time_weighted' | 'money_weighted' | 'not_stated'
+/** A past return as the account's statement or page printed it (asset_returns). Shown, never used in the math. asOf null = not printed. */
+export interface AssetReturn { bp: number; basis: 'per_year' | 'total'; period: ReturnPeriod; from: string | null; to: string | null
+  asOf: string | null; method: ReturnMethod; source: string; readOn: string }
 export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label: string; mask: string | null; assetType: AssetType
   taxType: TaxType | null; propertyKind: 'home' | 'vehicle' | 'other' | null; personId: string | null; balanceCents: number | null
   asOf: string | null
@@ -214,7 +219,9 @@ export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label:
   /** Saved yearly return or interest, basis points; null = none saved. */
   rateBp: number | null
   /** The bank's APY (linked deposit accounts), basis points; null = the bank sent none (always null for a typed asset). */
-  apyBp: number | null }
+  apyBp: number | null
+  /** Saved past returns, newest read first; left out when there are none. */
+  returns?: AssetReturn[] }
 /** Where a debt's what-if payment came from, in the order the server tries them (budgetDb.ts mapMinPayment). */
 export type MinPaymentSource = 'statement' | 'statement_loan' | 'bank_min' | 'bank_monthly' | 'terms' | 'payments' | 'bank_last'
 export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number

@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Why the what-if uses its rate** — an account with saved past returns now shows the rate in use, where it comes from and what the account itself returned, with the source and date of each figure.
+
 ## [0.104.0] — 2026-12-10
 
 ### Changed

@@ -245,3 +245,25 @@ describe('parseYears', () => {
     expect(parseYears('').error).toContain('Type the years')
   })
 })
+
+// Requirement 3 pin (migration 0015): saved past returns are shown and never read by the math. The literals were captured by running
+// these inputs on the commit before returns existed (d9ea6df4).
+describe('saved returns never reach the net figures', () => {
+  const RET: AssetRow['returns'] = [{ bp: 1234, basis: 'per_year', period: '1y', from: null, to: null, asOf: null, method: 'time_weighted', source: 'Example performance page', readOn: '2026-12-12' },
+    { bp: 1150, basis: 'total', period: 'range', from: '2024-01-01', to: '2024-12-31', asOf: null, method: 'time_weighted', source: 'Example statement', readOn: '2026-12-12' }]
+  const NOW3 = new Date(2026, 11, 2)
+  const base = (o: Partial<AssetRow>) => asset({ id: 'ira', balanceCents: 5_000_000, ...o })
+  const d = card({ balanceCents: 1_000_000, aprBp: 1200 })
+  const LITERALS = [{"kind":"net","parts":{"netCents":-375990,"interestSavedCents":289231,"taxNowCents":333334,"growthGivenCents":442302,"laterAvoidedCents":0,"freedGrowthCents":110415,"coveredCents":1000000,"debtCents":1000000},"withdrawCents":1333334},{"kind":"net","parts":{"netCents":-242415,"interestSavedCents":289231,"taxNowCents":333334,"growthGivenCents":265951,"laterAvoidedCents":0,"freedGrowthCents":67639,"coveredCents":1000000,"debtCents":1000000},"withdrawCents":1333334},{"kind":"net","parts":{"netCents":-285511,"interestSavedCents":289231,"taxNowCents":333334,"growthGivenCents":323063,"laterAvoidedCents":0,"freedGrowthCents":81655,"coveredCents":1000000,"debtCents":1000000},"withdrawCents":1333334},{"kind":"net","parts":{"netCents":-242415,"interestSavedCents":289231,"taxNowCents":333334,"growthGivenCents":265951,"laterAvoidedCents":0,"freedGrowthCents":67639,"coveredCents":1000000,"debtCents":1000000},"withdrawCents":1333334}]
+  const cases: Array<[string, Partial<AssetRow>, { returnPct?: number }]> = [
+    ['default', {}, {}], ['typed over the default', {}, { returnPct: 6.25 }], ['saved rateBp', { rateBp: 750 }, {}], ['typed over a saved rate', { rateBp: 750 }, { returnPct: 6.25 }],
+  ]
+  it.each(cases.map((c, i) => [...c, i] as const))('%s: cellFor and netGrid are the same with and without returns, and match the captured literal', (_n, o, typed, i) => {
+    const t = { federalPct: 20, statePct: 5, penaltyPct: 0, taxLaterPct: 0, penaltyLaterPct: 0, ...typed }
+    const cell = (a: AssetRow) => cellFor({ asset: a, debt: d, hh: null, now: NOW3, years: 3, paymentCents: 20_000, typed: t })
+    const grid = (a: AssetRow) => netGrid({ assets: [a], debts: [d], profiles: [], now: NOW3, years: 3, pickedKey: 'bank:ira', typed: t, payments: { d1: 20_000 } })
+    expect(cell(base({ ...o, returns: RET }))).toEqual(cell(base(o)))
+    expect(cell(base({ ...o, returns: RET }))).toEqual(LITERALS[i])
+    expect(grid(base({ ...o, returns: RET })).rows.map((r) => r.cells)).toEqual(grid(base(o)).rows.map((r) => r.cells))
+  })
+})

@@ -21,6 +21,7 @@ import { PALETTE } from '../../lib/charts'
 import { federalAuto, federalBasisCents, isHsa, laterBaseFor, payNote, penaltyAuto, penaltyLaterAuto, returnAuto, stateAuto, TAX_PROFILE_HINT, taxLaterAuto, withdrawAutoLabel } from '../../lib/budget/compareDefaults'
 import { cellFor, netLabel, parseYears, type Cell, type PairTyped } from '../../lib/budget/pairNet'
 import { householdFor } from '../../lib/budget/taxEstimate'
+import { PAST_HEADING, returnEvidence } from '../../lib/budget/returnEvidence'
 import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
 import type { BalanceSeries } from '../../lib/budget/balanceChart'
@@ -143,6 +144,8 @@ const federal = computed(() => pct(federalText.value))
 const state = computed(() => pct(stateText.value))
 const penalty = computed(() => pct(penaltyText.value))
 const returnPct = computed(() => pct(returnText.value))
+/** The rate in use, where it comes from, and the account's own saved past returns; words only, nothing here feeds the math. */
+const evidence = computed(() => (asset.value ? returnEvidence(asset.value, returnTouched.value ? returnPct.value : undefined) : null))
 const taxLater = computed(() => pct(taxLaterText.value))
 const penaltyLater = computed(() => pct(penaltyLaterText.value))
 const years = computed(() => pct(yearsText.value))
@@ -445,6 +448,15 @@ defineExpose({ root })
           <span>Years (1 to {{ MAX_YEARS }})</span>
           <input v-model="yearsText" type="text" inputmode="numeric" autocomplete="off" data-testid="compare-years" />
         </label>
+      </div>
+      <div v-if="evidence" class="cp-block" data-testid="compare-evidence">
+        <p v-for="l in evidence.rate" :key="l" class="cp-note" data-testid="compare-evidence-rate">{{ l }}</p>
+        <p class="cp-line">{{ PAST_HEADING }}</p>
+        <template v-for="(g, i) in evidence.groups" :key="i">
+          <p class="cp-note" data-testid="compare-evidence-source">{{ g.source }}</p>
+          <ul class="cp-parts"><li v-for="(r, j) in g.rows" :key="j" data-testid="compare-evidence-row"><span>{{ r.period }}</span><span class="cp-num">{{ r.figure }}</span></li></ul>
+          <p v-if="g.note" class="cp-note" data-testid="compare-evidence-note">{{ g.note }}</p>
+        </template>
       </div>
       <p v-if="isHsa(asset)" class="cp-note" data-testid="compare-penalty-note">A withdrawal for qualified medical expenses has no penalty.</p>
       <p v-else-if="isRetirement(asset)" class="cp-note" data-testid="compare-penalty-note">Penalty exceptions exist (for example age 55 separation), and a plan may hold back 20%.</p>
