@@ -1,9 +1,12 @@
 name: CI
 
-# Tests + build on every pull request, so a red test is visible before merge (merging to
+# Tests + build on every pull request and every push to a release/** branch, so a red test is visible before merge (merging to
 # main deploys — see deploy.yml, which runs the same tests as a gate). No secrets needed.
 on:
   pull_request:
+  push:
+    branches: ['release/**']
+  workflow_dispatch:
 
 permissions:
   contents: read

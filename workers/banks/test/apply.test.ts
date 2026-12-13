@@ -9,7 +9,7 @@ import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testi
 import { keyFingerprint } from '../../receipts/src/tokenCrypto'
 import { SQL, KEEP_RUNS, ITEM_FIXED_QUERIES, applyPlan, syncItem, syncTick } from '../src/apply'
 import { handleScheduled } from '../src/index'
-import { createPlaidClient } from '../src/plaid'
+import { PlaidTimeoutError, createPlaidClient } from '../src/plaid'
 import { RECAT_UPDATE, RECAT_WRITER } from '../src/recategorize'
 import { openToken, sealToken, type Keys } from '../src/store'
 import { markRepaired } from '../src/webhook'
@@ -203,6 +203,65 @@ describe('inserts', () => {
     expect(lastRun()).toMatchObject({ pages: 1, added: 0, error_code: null })
     expect(lastRun().finished_at).toBe(t.toISOString())
     expect(item().sync_cursor).toBe('cur-0')
+  })
+})
+
+describe('an investment-only link: an empty answer is a good sync', () => {
+  beforeEach(async () => {
+    await seedWorld()
+    run(`UPDATE bank_accounts SET type = 'investment', sync = 'unmapped', account_id = NULL, sync_from = NULL WHERE item_id = ?`, ITEM)
+    run(`UPDATE bank_items SET sync_cursor = NULL, initial_done = 0, last_ok_at = NULL, last_error = 'plaid_timeout' WHERE id = ?`, ITEM)
+  })
+  const due = (min: number) => pickDue(db.d1, new Date(t.getTime() + min * MIN), 'sandbox')
+
+  it('an empty cursor stamps last_ok_at, clears the error, releases the claim and is due again after about 20 hours', async () => {
+    await sync(page({ next_cursor: '' }))
+    expect(item()).toMatchObject({ last_ok_at: t.toISOString(), last_error: null, sync_cursor: null })
+    expect(lastRun()).toMatchObject({ error_code: null })
+    expect(String(item().last_sync_at) < new Date(t.getTime() - 14 * MIN).toISOString()).toBe(true)
+    expect(await due(10)).toEqual([])
+    expect(await due(20 * 60 + 1)).toEqual([ITEM])
+  })
+
+  it('PRODUCT_NOT_READY counts the same', async () => {
+    await sync(plaidError('PRODUCT_NOT_READY'))
+    expect(item()).toMatchObject({ last_ok_at: t.toISOString(), last_error: null })
+    expect(await due(10)).toEqual([])
+  })
+
+  it('clears a sync request made before the run, keeps one made after it started', async () => {
+    run(`UPDATE bank_items SET sync_requested_at = ? WHERE id = ?`, new Date(t.getTime() + 10 * MIN).toISOString(), ITEM)
+    await sync(page({ next_cursor: '' })) // the run starts 20 minutes after t
+    expect(item().sync_requested_at).toBeNull()
+    const later = new Date(t.getTime() + 60 * MIN)
+    run(`UPDATE bank_items SET sync_requested_at = ? WHERE id = ?`, new Date(later.getTime() + MIN).toISOString(), ITEM)
+    queue.push(() => page({ next_cursor: '' }))
+    await syncItem(db.d1, env(), createPlaidClient({ env: env(), fetch: stubFetch, now: () => later }), KEYS, ITEM, later)
+    expect(item().sync_requested_at).toBe(new Date(later.getTime() + MIN).toISOString())
+  })
+
+  it('one bank account among the investments keeps today\'s behaviour', async () => {
+    run(`UPDATE bank_accounts SET type = 'depository' WHERE id = ?`, BA_CHK)
+    await sync(page({ next_cursor: '' }))
+    expect(item()).toMatchObject({ last_ok_at: null, last_error: 'plaid_timeout' })
+    expect(await due(1)).toEqual([ITEM])
+  })
+
+  it('no accounts stored keeps today\'s behaviour', async () => {
+    run(`DELETE FROM bank_accounts WHERE item_id = ?`, ITEM)
+    await sync(page({ next_cursor: '' }))
+    expect(item()).toMatchObject({ last_ok_at: null, last_error: 'plaid_timeout' })
+    expect(await due(1)).toEqual([ITEM])
+  })
+
+  it('a timeout still writes plaid_timeout; the next empty answer clears it', async () => {
+    run(`UPDATE bank_items SET last_error = NULL WHERE id = ?`, ITEM)
+    t = new Date(t.getTime() + 20 * MIN)
+    const slow = { baseUrl: 'x', post: async () => { throw new PlaidTimeoutError() } } as unknown as ReturnType<typeof createPlaidClient>
+    await syncItem(db.d1, env(), slow, KEYS, ITEM, t)
+    expect(item()).toMatchObject({ last_error: 'plaid_timeout', last_ok_at: null })
+    await sync(page({ next_cursor: '' }))
+    expect(item()).toMatchObject({ last_error: null, last_ok_at: t.toISOString() })
   })
 })
 

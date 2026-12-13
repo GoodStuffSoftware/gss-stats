@@ -6,11 +6,18 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.105.0] — 2026-12-12
+
 ### Added
 - **Why the what-if uses its rate** — an account with saved past returns now shows the rate in use, where it comes from and what the account itself returned, with the source and date of each figure.
 
 ### Fixed
 - **Loans paid every two weeks or twice a month** — the what-if now starts from the loan-terms payment turned into a monthly figure, and the note says so, instead of a lower average of recent months.
+
+## [0.104.1] — 2026-12-12
+
+### Fixed
+- **Investment-only bank links no longer show a false error** — a link with only investment accounts now counts an empty answer as a good sync and checks once a day.
 
 ## [0.104.0] — 2026-12-10
 

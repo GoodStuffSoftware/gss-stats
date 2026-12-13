@@ -521,6 +521,16 @@ export async function applyPlan(db: D1Database, plan: Plan, c: RunCtx): Promise<
 // ---- the tick ---------------------------------------------------------------------------------------------------------
 
 /** Fixed D1 queries one Item costs outside the update: facts, claim, trigger, run row, item + token, finish (rounded up). */
+/** An Item whose accounts are all investment has no transactions at Plaid (/transactions/sync covers credit, depository
+ *  and loan only), so "nothing ready" is its good answer: stamp it, so it is due again in DUE_AFTER_MS, not every tick.
+ *  ?1 item, ?2 run start, ?3 released stamp. Changes nothing for an Item with no accounts or any other account type. */
+export const NOTHING_TO_SYNC_SQL = `UPDATE bank_items SET last_ok_at = ?2, last_error = NULL, updated_at = ?2,
+  sync_requested_at = CASE WHEN sync_requested_at <= ?2 THEN NULL ELSE sync_requested_at END,
+  last_sync_at = CASE WHEN last_sync_at = ?2 THEN ?3 ELSE last_sync_at END
+  WHERE id = ?1 AND status IN ('active','pending_disconnect')
+    AND EXISTS (SELECT 1 FROM bank_accounts WHERE item_id = ?1)
+    AND NOT EXISTS (SELECT 1 FROM bank_accounts WHERE item_id = ?1 AND type <> 'investment')`
+
 export const ITEM_FIXED_QUERIES = 10
 
 const zeroCounts = (): Counts => ({ added: 0, modified: 0, removed: 0, inserted: 0, matched: 0, flagged: 0, posted: 0, dropped: 0, skipped: 0 })
@@ -586,7 +596,13 @@ export async function syncItem(db: D1Database, env: Env, client: PlaidClient, ke
       if (base === null) base = cursor ?? '' // this chunk begins a new update
       const res = await fetchUpdate(client, token, cursor, { maxPages: CHUNK_PAGES, restartCursor: base === '' ? null : base, rebase: !rebased })
       pages += res.pages
-      if (res.kind === 'noop') { await finishRun(db, runId, now, pages); await release(db, itemId, now); log('sync_noop', { pages }); return true }
+      if (res.kind === 'noop') {
+        await finishRun(db, runId, now, pages)
+        const stamped = await db.prepare(NOTHING_TO_SYNC_SQL).bind(itemId, runStart, releasedStamp(now)).run()
+        if (!stamped.meta.changes) await release(db, itemId, now)
+        log('sync_noop', { pages })
+        return true
+      }
       if (res.kind === 'needs_reconnect') return await fail(plaidErrorCode('ITEM_LOGIN_REQUIRED'), 'needs_reconnect')
       if (res.kind === 'error') return await fail(res.code)
       if (res.rebased) rebased = true
