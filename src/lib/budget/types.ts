@@ -223,14 +223,14 @@ export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label:
   /** Saved past returns, newest read first; left out when there are none. */
   returns?: AssetReturn[] }
 /** Where a debt's what-if payment came from, in the order the server tries them (budgetDb.ts mapMinPayment). */
-export type MinPaymentSource = 'statement' | 'statement_loan' | 'bank_min' | 'bank_monthly' | 'terms' | 'payments' | 'bank_last'
+export type MinPaymentSource = 'statement' | 'statement_loan' | 'bank_min' | 'bank_monthly' | 'terms' | 'terms_biweekly' | 'terms_semimonthly' | 'payments' | 'bank_last'
 export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number
   byType: Array<{ type: AssetType; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
   assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null
     /**
      * The monthly payment the what-if starts from, when known. First source with a value above 0: the newest statement's payment
-     * (a card's bank min due when that is for a newer statement), the bank's min due, the bank's next monthly payment, a monthly
-     * loan-terms payment, the median of the last 3 full months' payments (all 3 above 0), the bank's last payment. The newest
+     * (a card's bank min due when that is for a newer statement), the bank's min due, the bank's next monthly payment, a loan-terms
+     * payment (one paid every two weeks or twice a month is converted to a month), the median of the last 3 full months' payments (all 3 above 0), the bank's last payment. The newest
      * statement's escrow is taken off every source but the terms payment (`minPaymentLessEscrow`).
      */
     minPaymentCents?: number | null; minPaymentSource?: MinPaymentSource | null; minPaymentLessEscrow?: boolean }>; firstDay: string | null

@@ -56,10 +56,13 @@ it and what the page may say have to be written down before the code lands.
    and tax later, penalty later, tax now on a taxable account and the return on cash start filled.
    - Amended 2026-12-10: the payment order is now the newest statement that carries a payment (a card's minimum due, a loan's
      scheduled or regular payment), whether or not it gave the balance; a card uses the bank's min due instead when that is for a
-     newer statement. Then the bank's min due, the bank's next monthly payment, a monthly loan-terms payment, the median of the
+     newer statement. Then the bank's min due, the bank's next monthly payment, a loan-terms payment (monthly as it is, see the amendment of 2026-12-12), the median of the
      last 3 full months of payments, the bank's last payment. The newest statement's escrow comes off every source but the
      loan-terms payment (taxes and insurance do not reduce principal), unless it is not less than the payment, and the note says
      "less escrow". No new column: the figures were already stored.
+   - Amended 2026-12-12: a loan-terms payment paid every two weeks counts as payment x 26 / 12 a month and one paid twice a month as
+     payment x 2, rounded to the cent, so such a loan no longer falls back to a median of recent months. The note says the payment was
+     converted ("loan terms, paid every two weeks, as a monthly figure"). The order of sources and the escrow rule do not change.
 6. **Access.** Every route is under `/api/budget/assets/*`, behind the Budget allowlist middleware (403 for anyone
    else), uncached (`private, no-store`). A listed Budget viewer with full Budget access sees Assets and may add and
    update typed assets and values. **Only the person who linked a bank (its owner) can change how that link's accounts

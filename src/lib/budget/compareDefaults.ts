@@ -107,6 +107,8 @@ export const PAY_LABEL: Record<MinPaymentSource, string> = {
   bank_min: 'minimum payment from the bank',
   bank_monthly: 'monthly payment from the bank',
   terms: 'from loan terms',
+  terms_biweekly: 'loan terms, paid every two weeks, as a monthly figure',
+  terms_semimonthly: 'loan terms, paid twice a month, as a monthly figure',
   payments: 'from your last 3 months of payments',
   bank_last: 'your last payment, from the bank',
 }

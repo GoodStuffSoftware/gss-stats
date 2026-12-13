@@ -18,7 +18,7 @@ import type {
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
-import { debtAprChoice, type AprSource } from '../../src/lib/budget/loanMath'
+import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
 import { isPaymentServiceKey, storeNameKey } from '../../src/lib/budget/merchant'
 import { SETTLE_REASONS } from '../../src/lib/budget/receiptResolve'
@@ -940,7 +940,7 @@ const REVOLVING: ReadonlySet<string> = new Set(['card', 'line_of_credit'])
 /**
  * A debt's what-if payment and where it came from. The first source with a value above 0: (1) the newest statement's payment
  * (`stmt_pay_cents`, whether or not that statement gave the balance), except that a revolving debt whose bank min due is for a
- * newer statement uses the bank's; (2) the bank's min due; (3) the bank's next monthly payment; (4) a monthly loan-terms payment;
+ * newer statement uses the bank's; (2) the bank's min due; (3) the bank's next monthly payment; (4) a loan-terms payment (monthly as it is; paid every two weeks, payment x 26 / 12 a month; paid twice a month, payment x 2; rounded to the cent, and the source says it was converted);
  * (5) the median of the last 3 full months' payments, when all three are above 0 (`paidMonths`, oldest first); (6) the bank's last
  * payment. None: null. The newest statement's escrow (taxes and insurance, not principal) comes off every source but the terms
  * payment, unless it is not less than the payment; `lessEscrow` says so.
@@ -954,19 +954,23 @@ export function mapMinPayment(r: Row, paidMonths: readonly number[] | null = nul
   const revolving = debtType !== null && REVOLVING.has(debtType)
   const bankNewer = revolving && pos(bankMin) && bankDate !== null && stmtEnd !== null && bankDate > stmtEnd
   const median = paidMonths && paidMonths.length === 3 && paidMonths.every((c) => c > 0) ? medianOf3([paidMonths[0], paidMonths[1], paidMonths[2]]) : null
+  const every = strOrNull(r.terms_payment_every)
+  const termsPay = numOrNull(r.terms_payment_cents)
+  const termsKnown = every === 'monthly' || every === 'biweekly' || every === 'semimonthly'
+  const termsSource: MinPaymentSource = every === 'biweekly' ? 'terms_biweekly' : every === 'semimonthly' ? 'terms_semimonthly' : 'terms'
   const candidates: Array<[number | null, MinPaymentSource]> = [
     [bankNewer ? bankMin : null, 'bank_min'],
     [stmt, revolving ? 'statement' : 'statement_loan'],
     [bankMin, 'bank_min'],
     [numOrNull(r.bank_next_payment_cents), 'bank_monthly'],
-    [strOrNull(r.terms_payment_every) === 'monthly' ? numOrNull(r.terms_payment_cents) : null, 'terms'],
+    [termsKnown && termsPay !== null ? scheduledMonthlyCents(termsPay, every as PaymentEvery) : null, termsSource],
     [median, 'payments'],
     [numOrNull(r.bank_last_payment_cents), 'bank_last'],
   ]
   const escrow = numOrNull(r.stmt_escrow_cents)
   for (const [cents, source] of candidates) {
     if (!pos(cents)) continue
-    if (source !== 'terms' && escrow !== null && escrow > 0 && escrow < cents) return { minPaymentCents: cents - escrow, minPaymentSource: source, minPaymentLessEscrow: true }
+    if (!source.startsWith('terms') && escrow !== null && escrow > 0 && escrow < cents) return { minPaymentCents: cents - escrow, minPaymentSource: source, minPaymentLessEscrow: true }
     return { minPaymentCents: cents, minPaymentSource: source, minPaymentLessEscrow: false }
   }
   return { minPaymentCents: null, minPaymentSource: null, minPaymentLessEscrow: false }

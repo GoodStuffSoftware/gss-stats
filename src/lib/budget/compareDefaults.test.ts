@@ -169,6 +169,8 @@ describe('payNote', () => {
     expect(payNote('statement_loan')).toBe('scheduled payment on your last statement')
     expect(payNote('statement_loan', true)).toBe('scheduled payment on your last statement, less escrow')
     expect(payNote('terms', false)).toBe('from loan terms')
+    expect(payNote('terms_biweekly')).toBe('loan terms, paid every two weeks, as a monthly figure')
+    expect(payNote('terms_semimonthly')).toBe('loan terms, paid twice a month, as a monthly figure')
   })
 })
 

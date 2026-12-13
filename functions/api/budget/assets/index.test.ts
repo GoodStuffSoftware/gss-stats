@@ -310,6 +310,7 @@ describe('minimum payment', () => {
     db.exec(`INSERT INTO statements (account_id, period_start, period_end, closing_balance_cents, min_due_cents) VALUES ('d-stmt-old', '2026-10-01', '${day(40)}', 100000, 6500)`)
     db.exec(`INSERT INTO debt_balances VALUES ('d-stmt-old', '${day(1)}', 90000, NULL, '${at}', 'x@example.com')`)
     db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('d-terms', 25000, 'monthly', '${at}', 'x@example.com')`)
+    // paid every two weeks: 9000 x 26 / 12 = 19,500 a month, and the source says it was converted
     db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('d-weekly', 9000, 'biweekly', '${at}', 'x@example.com')`)
     // an external debt: its payments are linked by debt_account_id from a checking account
     db.exec(`INSERT INTO accounts (id, label, kind, is_debt, sort) VALUES ('chk-ext', 'Example Checking', 'checking', 0, 1)`)
@@ -320,7 +321,7 @@ describe('minimum payment', () => {
     const by = Object.fromEntries((await load()).debts.map((d) => [d.accountId, [d.minPaymentCents, d.minPaymentSource]]))
     expect(by).toEqual({
       'd-paid': [12_000, 'payments'], 'd-gap': [3500, 'bank_min'], 'd-min': [3500, 'bank_min'], 'd-next': [16_000, 'bank_monthly'],
-      'd-stmt': [6500, 'statement'], 'd-stmt-old': [6500, 'statement'], 'd-terms': [25_000, 'terms'], 'd-weekly': [null, null],
+      'd-stmt': [6500, 'statement'], 'd-stmt-old': [6500, 'statement'], 'd-terms': [25_000, 'terms'], 'd-weekly': [19_500, 'terms_biweekly'],
       'd-last': [4200, 'bank_last'], 'd-none': [null, null], 'd-ext': [21_000, 'payments'],
     })
   })
@@ -379,6 +380,32 @@ describe('minimum payment', () => {
       expect(by['m-terms']).toEqual([150_000, 'terms', false])
       expect(by['m-big']).toEqual([80_000, 'statement_loan', false])
       expect(by['m-eq']).toEqual([80_000, 'statement_loan', false])
+    })
+
+    it('a terms payment paid every two weeks or twice a month counts as a month, rounded to the cent, with its own source', async () => {
+      const terms = (id: string, cents: number, every: string) => {
+        debt(id, { kind: 'loan' })
+        db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('${id}', ${cents}, '${every}', '${at}', 'x@example.com')`)
+      }
+      terms('t-bi', 12_000, 'biweekly') // 12000 x 26 / 12 = 26,000
+      terms('t-semi', 12_000, 'semimonthly') // x 2 = 24,000
+      terms('t-round', 10_001, 'biweekly') // 10001 x 26 / 12 = 21668.83... -> 21,669
+      terms('t-down', 10_000, 'biweekly') // 21666.67 -> 21,667
+      const by = await pay()
+      expect(by['t-bi']).toEqual([26_000, 'terms_biweekly', false])
+      expect(by['t-semi']).toEqual([24_000, 'terms_semimonthly', false])
+      expect(by['t-round']).toEqual([21_669, 'terms_biweekly', false])
+      expect(by['t-down']).toEqual([21_667, 'terms_biweekly', false])
+    })
+
+    it('a statement payment still wins over a converted terms payment, and escrow does not come off a terms payment', async () => {
+      debt('w-stmt', { kind: 'loan' }); debt('w-esc', { kind: 'loan' })
+      for (const id of ['w-stmt', 'w-esc']) db.exec(`INSERT INTO debt_terms (account_id, payment_cents, payment_every, updated_at, updated_by) VALUES ('${id}', 12000, 'biweekly', '${at}', 'x@example.com')`)
+      stmt('w-stmt', day(5), 70_000)
+      stmt('w-esc', day(5), null, 30_000)
+      const by = await pay()
+      expect(by['w-stmt']).toEqual([70_000, 'statement_loan', false])
+      expect(by['w-esc']).toEqual([26_000, 'terms_biweekly', false])
     })
 
     it('no statement payment, no bank figure, no terms and no payments is null', async () => {
