@@ -1,16 +1,16 @@
 // When the receipts Worker reads Gmail: ONE place, shared by the Worker (workers/receipts/src/index.ts), the status route's
 // `nextRunAt` (functions/api/budget/email/status.ts) and the Receipts page text. The cron itself still ticks hourly at minute 23 UTC
 // (workers/receipts/wrangler.toml) because the photo retries, the review settle pass, the re-match and the purge keep that cadence;
-// only the Gmail work is gated to these hours. The gaps are 8 hours (03:23 to 11:23) and 16 hours (11:23 to 03:23 next day).
+// only the Gmail work is gated to these hours. The gap is 24 hours.
 
 /** Minute of the hour the cron fires (UTC): `crons = ["23 * * * *"]` in workers/receipts/wrangler.toml. */
 export const CRON_MINUTE = 23
 
-/** UTC hours whose tick reads Gmail (03:23 and 11:23 UTC: late evening and early morning Eastern), ascending. */
-export const MAIL_READ_HOURS_UTC: readonly number[] = [3, 11]
+/** UTC hours whose tick reads Gmail (11:23 UTC, early morning Eastern; add an hour here to read more often), ascending. */
+export const MAIL_READ_HOURS_UTC: readonly number[] = [11]
 
-/** Longest gap between two mail reads, in hours (11:23 to 03:23 the next day). Sizes the review hold's heartbeat window. */
-export const MAX_MAIL_GAP_HOURS = 16
+/** Longest gap between two mail reads, in hours (11:23 to 11:23 the next day). Sizes the review hold's heartbeat window. */
+export const MAX_MAIL_GAP_HOURS = 24
 
 /** True when a cron tick at `now` reads Gmail. */
 export function isMailTick(now: Date): boolean {

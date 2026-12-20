@@ -16,7 +16,7 @@ compatibility_date = "2026-09-26"
 workers_dev = false
 preview_urls = false
 
-# Hourly at :23 UTC. Only the 03:23 and 11:23 UTC ticks read Gmail (MAIL_READ_HOURS_UTC in src/lib/budget/receiptsSchedule.ts);
+# Hourly at :23 UTC. Only the 11:23 UTC tick reads Gmail (MAIL_READ_HOURS_UTC in src/lib/budget/receiptsSchedule.ts);
 # the other ticks still retry photo uploads, settle review rows, re-match, purge disconnected copies and (03:xx) sweep images.
 # One trigger on purpose: the account has a small cron-trigger limit.
 [triggers]
@@ -92,8 +92,8 @@ RECEIPTS_LOOKUP = "1" # kill switch: "1" runs the lookup pass after the history 
 LOOKUP_DAILY_USD = "1.00" # hard daily spend ceiling across all connections (fresh and backlog)
 LOOKUP_DAILY_CAP = "120" # model calls per connection per UTC day
 LOOKUP_FRESH_RESERVE = "30" # of that cap, calls kept for fresh rows so a backlog cannot starve them
-LOOKUP_ROWS_PER_RUN = "30" # rows searched per connection per run (two mail runs a day)
-LOOKUP_MSGS_PER_RUN = "45" # model calls per connection per run (two runs a day stay under LOOKUP_DAILY_CAP)
+LOOKUP_ROWS_PER_RUN = "30" # rows searched per connection per run (one mail run a day)
+LOOKUP_MSGS_PER_RUN = "45" # model calls per connection per run (one run a day, well under LOOKUP_DAILY_CAP)
 # Live Haiku 5.5 prices, USD per million tokens (prompts under 100K tokens), https://platform.claude.com/docs/en/about-claude/pricing, read 2026-12-04.
 LOOKUP_USD_PER_MTOK_IN = "0.10"
 LOOKUP_USD_PER_MTOK_OUT = "0.50"

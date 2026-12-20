@@ -1,4 +1,4 @@
-// gss-budget-receipts: the cron (hourly tick; Gmail is read only on the 03:23 and 11:23 UTC ticks) and the Service Binding entry (no public URL, no route). Every request is treated as
+// gss-budget-receipts: the cron (hourly tick; Gmail is read only on the 11:23 UTC tick) and the Service Binding entry (no public URL, no route). Every request is treated as
 // untrusted anyway: a fixed route table, fixed-code answers, no echo of input, no stack or message text in a response.
 // Plan: email receipts sections 1, 5 and 9; ADR 0008.
 import { loadActiveConnectionIds, loadConnection, loadRevokedConnectionIds, BACKFILL_STATUSES } from './store'
@@ -124,7 +124,7 @@ export async function handleFetch(request: Request, env: Env, ctx: ExecutionCont
 }
 
 /** The hourly cron tick. Gmail work (a run per active connection, one after another, each followed by its email-copy backfill step; one
- *  failure never blocks the other) happens ONLY on a mail tick (03:23 and 11:23 UTC, src/lib/budget/receiptsSchedule.ts): any other tick makes no
+ *  failure never blocks the other) happens ONLY on a mail tick (11:23 UTC, src/lib/budget/receiptsSchedule.ts): any other tick makes no
  *  Gmail call and writes no run row. Every tick: the review settle pass, the re-match, the purge of disconnected connections' copies, the upload
  *  retries, and at 03:xx UTC the image retention sweep. A non-mail tick also re-matches the active connections (a mail tick does that at the end of each run). */
 export async function handleScheduled(env: Env, now: Date = new Date()): Promise<void> {
