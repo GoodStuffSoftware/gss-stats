@@ -3018,9 +3018,14 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     table, never anything computed from live Items; Items made outside the app are entered once as `prior` rows. Linking
     the same bank login twice spends another one, so a duplicate is refused before the exchange. No test, script or agent
     ever creates a production Item: development uses Plaid's sandbox only (Local development, below).
-  - **Sync.** The Worker's cron (every 10 minutes) syncs Items flagged by a webhook or Sync now, and any not synced for
-    20 hours; a daily check asks Plaid whether a needs-reconnect Item has recovered, and card and loan details refresh
-    about every 20 hours. A link with only investment accounts has no transactions at Plaid, so an empty answer counts as a good
+  - **Sync.** A linked bank is read from Plaid once a day, at the first tick at or after 10:50 UTC (early morning
+    Eastern, before the receipts mail read at 11:23 UTC), or whenever someone presses Sync now. A new-transactions
+    webhook no longer starts a sync once the first load has finished; the daily read picks those rows up. The first load
+    after linking, errors, reconnects, new accounts, switching an account's Sync on and access revoked still sync
+    promptly. The Worker's cron still ticks every 10 minutes to pick up Sync now and retry a failed sync; a tick with
+    nothing due reads only our own database and makes no Plaid call. A daily check asks Plaid whether a needs-reconnect
+    Item has recovered, and card and loan details refresh about every 20 hours (a details webhook does not force an
+    earlier refresh once they have loaded). A link with only investment accounts has no transactions at Plaid, so an empty answer counts as a good
     sync and it is checked once a day. Rows the bank still shows as pending carry a Pending tag and are updated in place when they
     post, keeping the person's category and note. When Sync is switched on, only bank rows from the day after the
     account's newest row arrive, and the statement load skips rows from that day on for that account (an account

@@ -5,7 +5,7 @@ import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testi
 import { createPlaidClient } from '../src/plaid'
 import type { Env } from '../src/env'
 import {
-  CLAIM_SQL, DUE_SQL, MAPPED_SQL, RECONNECT_SQL, RECONNECT_WINDOW_MS, chooseTrigger, claim, fetchUpdate, finishRun, normalize,
+  CLAIM_SQL, DAILY_SYNC_SLOT_UTC_MINUTES, DUE_SQL, MAPPED_SQL, latestSlotMs, RECONNECT_SQL, RECONNECT_WINDOW_MS, chooseTrigger, claim, fetchUpdate, finishRun, normalize,
   pickDue, pickReconnect, plaidErrorCode, release, startRun, toCents,
 } from '../src/sync'
 
@@ -81,8 +81,49 @@ describe('pickDue', () => {
     expect(await pickDue(db.d1, NOW, 'sandbox')).toEqual([])
   })
 
+  const slotAt = (iso: string) => new Date(iso)
+  it('latestSlotMs: today at 10:50 UTC once it has passed, yesterday before it, across midnight and month ends', () => {
+    expect(new Date(latestSlotMs(slotAt('2026-11-27T10:49:59.999Z'))).toISOString()).toBe('2026-11-26T10:50:00.000Z')
+    expect(new Date(latestSlotMs(slotAt('2026-11-27T10:50:00.000Z'))).toISOString()).toBe('2026-11-27T10:50:00.000Z')
+    expect(new Date(latestSlotMs(slotAt('2026-11-27T23:59:59.000Z'))).toISOString()).toBe('2026-11-27T10:50:00.000Z')
+    expect(new Date(latestSlotMs(slotAt('2026-11-28T00:00:00.000Z'))).toISOString()).toBe('2026-11-27T10:50:00.000Z')
+    expect(new Date(latestSlotMs(slotAt('2026-12-01T03:00:00.000Z'))).toISOString()).toBe('2026-11-30T10:50:00.000Z')
+    expect(DAILY_SYNC_SLOT_UTC_MINUTES).toBe(650)
+  })
+
+  it('an Item synced the evening before is due just after the slot, not just before it', async () => {
+    seedItem(iid(1), { last_ok_at: '2026-11-26T20:00:00.000Z' })
+    expect(await pickDue(db.d1, slotAt('2026-11-27T10:49:00.000Z'), 'sandbox')).toEqual([])
+    expect(await pickDue(db.d1, slotAt('2026-11-27T10:51:00.000Z'), 'sandbox')).toEqual([iid(1)])
+  })
+
+  it('a synced Item is not due again the same day, and a missed tick catches up at the next one', async () => {
+    seedItem(iid(1), { last_ok_at: '2026-11-27T10:55:00.000Z' })
+    expect(await pickDue(db.d1, slotAt('2026-11-27T23:50:00.000Z'), 'sandbox')).toEqual([])
+    expect(await pickDue(db.d1, slotAt('2026-11-28T10:49:00.000Z'), 'sandbox')).toEqual([])
+    // no tick between 10:50 and 15:30 the next day: the first tick after is still due
+    expect(await pickDue(db.d1, slotAt('2026-11-28T15:30:00.000Z'), 'sandbox')).toEqual([iid(1)])
+  })
+
+  it('Sync now at midday syncs, and the next morning slot still happens', async () => {
+    seedItem(iid(1), { last_ok_at: '2026-11-27T10:55:00.000Z', sync_requested_at: '2026-11-27T12:40:00.000Z' })
+    expect(await pickDue(db.d1, slotAt('2026-11-27T12:50:00.000Z'), 'sandbox')).toEqual([iid(1)])
+    // the sync finished at 12:50 (flag cleared, last_ok_at stamped): quiet until the next slot
+    run('UPDATE bank_items SET last_ok_at = ?, sync_requested_at = NULL WHERE id = ?', '2026-11-27T12:50:00.000Z', iid(1))
+    expect(await pickDue(db.d1, slotAt('2026-11-28T10:40:00.000Z'), 'sandbox')).toEqual([])
+    expect(await pickDue(db.d1, slotAt('2026-11-28T10:55:00.000Z'), 'sandbox')).toEqual([iid(1)])
+  })
+
+  it('a failed daily sync stays due on the next tick once its claim window passes (not a day later)', async () => {
+    seedItem(iid(1), { last_ok_at: '2026-11-26T10:55:00.000Z' })
+    // the failed run released its claim, stamping last_sync_at 15 minutes before the failure time, and left last_ok_at alone
+    run('UPDATE bank_items SET last_sync_at = ?, last_error = ? WHERE id = ?', '2026-11-27T10:45:00.000Z', 'plaid_timeout', iid(1))
+    expect(await pickDue(db.d1, slotAt('2026-11-27T11:00:00.000Z'), 'sandbox')).toEqual([])
+    expect(await pickDue(db.d1, slotAt('2026-11-27T11:10:00.000Z'), 'sandbox')).toEqual([iid(1)])
+  })
+
   it('every pick and claim read uses an index', () => {
-    const due = db.explain(DUE_SQL, [ago(20 * HOUR), ago(15 * 60_000), 'sandbox']).join('\n')
+    const due = db.explain(DUE_SQL, [ago(20 * HOUR),ago(15 * 60_000), 'sandbox']).join('\n')
     expect(due).toMatch(/idx_bank_items_due/)
     expect(due).not.toMatch(/SCAN bank_items(?! USING)/)
     expect(db.explain(RECONNECT_SQL, [ago(24 * HOUR)]).join('\n')).toMatch(/idx_bank_items_due/)

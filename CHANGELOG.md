@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Linked banks update once a day** — each bank is read every morning (about 10:50 UTC) or when you press Sync now, instead of also after every bank notice, and card and loan details no longer refresh early on a bank notice.
+
 ## [0.105.0] — 2026-12-12
 
 ### Added

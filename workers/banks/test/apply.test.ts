@@ -214,13 +214,14 @@ describe('an investment-only link: an empty answer is a good sync', () => {
   })
   const due = (min: number) => pickDue(db.d1, new Date(t.getTime() + min * MIN), 'sandbox')
 
-  it('an empty cursor stamps last_ok_at, clears the error, releases the claim and is due again after about 20 hours', async () => {
+  it('an empty cursor stamps last_ok_at, clears the error, releases the claim and is due again at the next 10:50 UTC slot', async () => {
     await sync(page({ next_cursor: '' }))
     expect(item()).toMatchObject({ last_ok_at: t.toISOString(), last_error: null, sync_cursor: null })
     expect(lastRun()).toMatchObject({ error_code: null })
     expect(String(item().last_sync_at) < new Date(t.getTime() - 14 * MIN).toISOString()).toBe(true)
     expect(await due(10)).toEqual([])
-    expect(await due(20 * 60 + 1)).toEqual([ITEM])
+    expect(await due(22 * 60)).toEqual([]) // the run was at 12:20 UTC; 10:20 UTC next day is before the slot
+    expect(await due(23 * 60)).toEqual([ITEM]) // 11:20 UTC next day is after it
   })
 
   it('PRODUCT_NOT_READY counts the same', async () => {

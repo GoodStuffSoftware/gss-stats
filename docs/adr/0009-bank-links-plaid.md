@@ -309,6 +309,24 @@ capped, so one run reads a fixed worst case however many rows are stuck:
 Undo: deploy a 0.93.x Worker first (it names neither new index nor the table), then run the 0010 rollback block, which drops the four
 indexes and the table. Dropping them under a 0.94.0 Worker fails both parts of the pass.
 
+## Amendment 2026-12-20: one bank sync a day
+
+**Decision.** Decision 6 changes how often an Item is synced. Once its first load has finished, an Item is read from Plaid once a day,
+at the first tick at or after 10:50 UTC (`DAILY_SYNC_SLOT_UTC_MINUTES`; early morning Eastern, about half an hour before the receipts
+Worker's 11:23 UTC mail read, so new bank rows are there to match). It is due when its last good sync is older than the most recent slot,
+so a missed tick catches up and "Sync now" during the day does not move the next morning's sync. "Sync now" still works at any time.
+A "new transactions" webhook sets `sync_requested_at` only while the first load (historical pull) is unfinished; after that the daily
+read picks the rows up through the cursor. Webhook paths for errors, reconnect, new accounts and revoked access are unchanged.
+A `LIABILITIES` details webhook no longer clears `liabilities_at`, so card and loan details refresh about daily, not on every webhook.
+The cron stays `*/10 * * * *`: it picks up Sync now and retries a failed sync on the next tick, and an idle tick reads only D1.
+
+**Why.** Webhooks could cause several bank syncs a day; the owner wants a bank read once a day or on demand.
+
+**Consequences.** New rows appear by the next morning, or on Sync now, not within ten minutes of the bank posting them. The Banks page
+text and the three-day stale threshold on Assets still hold. `last_webhook_at` is still recorded (outside a pending Sync now flag).
+
+**Undo.** Restore the 20-hour due test in `pickDue` and the unconditional flag in the `SYNC_UPDATES_AVAILABLE` handler.
+
 ## Amendment 2026-12-02 (c): balance history for Assets
 
 **Decision.** The banks Worker now keeps one balance per linked account per day (`bank_balance_days`, migration 0009), so
