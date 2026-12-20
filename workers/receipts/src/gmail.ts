@@ -15,7 +15,7 @@ export type GmailErrorCode =
   | 'client_error' // any other 4xx (bad request, invalid_client): a config problem, not a retry
   | 'bad_response' // 2xx with a body that is not what the API documents
 
-/** Codes after which the run stops and the next hourly run tries again. */
+/** Codes after which the run stops and the next mail run tries again. */
 export const RETRY_NEXT_RUN: ReadonlySet<GmailErrorCode> = new Set(['rate_limited', 'server_error', 'network_error'])
 
 export class GmailError extends Error {

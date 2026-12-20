@@ -14,7 +14,7 @@ import { buildOriginal } from './originalHtml'
 export interface OriginalsEnv extends ImageStoreEnv {
   /** Kill switch: "1" = originals are stored and served; anything else = neither. */
   RECEIPTS_ORIGINALS?: string
-  /** Backfill size: messages examined per connection per hourly run (default 20, 0 = backfill off, at most 50). */
+  /** Backfill size: messages examined per connection per mail run (default 20, 0 = backfill off, at most 50). */
   RECEIPTS_ORIGINALS_PER_RUN?: string
 }
 

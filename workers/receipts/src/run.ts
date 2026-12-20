@@ -56,7 +56,7 @@ export interface RunDeps {
 
 /** Budget of a manual (/sync) run: Workers keep waitUntil work alive about 30 s after the response. */
 export const MANUAL_BUDGET_MS = 25_000
-/** Wall-clock budget of the whole hourly cron (all connections): well inside the Worker's 15-minute limit, so a run ends between messages,
+/** Wall-clock budget of the whole cron tick (all connections): well inside the Worker's 15-minute limit, so a run ends between messages,
  *  saves its cursor and counts, and the next run continues, instead of being killed with the run lock held. */
 export const CRON_BUDGET_MS = 10 * 60_000
 

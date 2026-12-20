@@ -22,6 +22,7 @@ import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery
 import { debtTypeOf } from '../../src/lib/budget/debtType'
 import { isPaymentServiceKey, storeNameKey } from '../../src/lib/budget/merchant'
 import { SETTLE_REASONS } from '../../src/lib/budget/receiptResolve'
+import { MAX_MAIL_GAP_HOURS } from '../../src/lib/budget/receiptsSchedule'
 import { BUDGET_DENIED } from './auth'
 import { budgetJson, type BudgetData, type BudgetEnv } from './budgetAccess'
 
@@ -352,8 +353,11 @@ export interface SummaryPlan {
 export const HOLD_HOURS = 3
 /** Rows posted earlier than this many days are never held (statement rows and old rows are not "fresh"). */
 export const HOLD_DAYS = 2
-/** The lookup heartbeat must be newer than this, or nothing is held (lookups off or broken). */
-export const BEAT_FRESH_HOURS = 3
+/** The lookup heartbeat must be newer than this, or nothing is held (lookups off or broken). Mail is read at 03:23 and 11:23 UTC, so the
+ *  heartbeat is up to 16 hours old between healthy runs (MAX_MAIL_GAP_HOURS); one more hour covers a run that ends late. A row is still held
+ *  for HOLD_HOURS at most, so nothing stays hidden longer than before; one written long before the next read shows again after the hold and is
+ *  searched at that read (the lookup covers the last 3 days of review rows). */
+export const BEAT_FRESH_HOURS = MAX_MAIL_GAP_HOURS + 1
 
 /**
  * True (1) while a fresh row waits for its related-email search: eligible for lookup (mirrors the worker's DISCOVER; the rule-opt-in

@@ -1,5 +1,5 @@
 // The automatic backfill of cleaned email copies (lightbox plan section 5, stage S3): receipts ingested before the copy was kept
-// get one by reading their message again from Gmail (read-only), a few per hourly run, so nobody ever re-runs the mailbox.
+// get one by reading their message again from Gmail (read-only), a few per mail run, so nobody ever re-runs the mailbox.
 // No Claude call and no D1 write: reads one keyset page of receipts through idx_rcpt_review, writes KV only.
 //  - order: applied -> suggested -> unmatched -> no_total -> dismissed, each newest first; never skipped, pending or error rows
 //  - cursor: KV `mailfill/<connection>` {stage, emailDate, id, doneAt?, defer?}; once a pass is done it rescans a week later
