@@ -9,7 +9,7 @@
 //      A missing binding, a throw, a non-200 or `revoked:false` never stops step 2; the answer says `revoked:false`
 //      so the page can point the person at their Google account's third-party access list.
 //      Both steps have a time limit; on a timeout the revoke counts as failed. Before step 1 an active connection is set
-//      to `paused` (token kept), so the hourly run stops reading the mailbox even if this request is cut off.
+//      to `paused` (token kept), so the next scheduled read skips the mailbox even if this request is cut off.
 //   2. Locally, in one batch: the connection becomes `revoked` with token_ct, token_iv and key_id all NULL (the schema
 //      CHECK requires that trio), last_error, google_email and the sync watermark cleared. With `purge:true` the person's receipts are deleted, and the
 //      FK cascade removes their items and matches; their run rows and the mail-search seen list (receipt_lookup_seen) are deleted by
@@ -36,7 +36,7 @@ export const onRequest = defineRoute({
     if (!conn) return budgetJson(404, { error: 'not_connected' })
 
     // Step 0, before anything slow: an active connection is paused (the token stays, so the Worker can still revoke it).
-    // The hourly run reads only active connections, so even if this request is cut off during the revoke the mailbox
+    // The daily read covers only active connections, so even if this request is cut off during the revoke the mailbox
     // is never read again; the final batch below then marks it revoked.
     await db
       .prepare("UPDATE email_connections SET status = 'paused', updated_at = ? WHERE id = ? AND status = 'active'")

@@ -233,7 +233,7 @@ function when(iso: string | null | undefined): string {
 }
 const lastRunLine = computed(() => {
   const r = lastRun.value
-  if (!r) return connection.value?.lastRunAt ? `Last check ${when(connection.value.lastRunAt)}.` : 'No check has run yet. The first one runs within the hour.'
+  if (!r) return connection.value?.lastRunAt ? `Last check ${when(connection.value.lastRunAt)}.` : 'No check has run yet. Gmail is checked once a day; Check now reads it right away.'
   if (!r.finishedAt) return `Check started ${when(r.startedAt)}, still running.`
   if (r.errorCode && r.errorCode !== 'run_busy') return `Last check ${when(r.startedAt)} stopped before it finished.`
   return `Last check ${when(r.startedAt)}: ${r.fetched} emails read, ${r.extracted} receipts found, ${r.matched} matched.`
@@ -366,7 +366,7 @@ async function disconnect() {
       <p class="rp-lead">{{ CONSENT_LINES[0] }}</p>
       <p>
         Connect your Gmail so Budget can find receipts and match them to your bank purchases. With your permission this site reads emails
-        that look like receipts, once an hour.
+        that look like receipts, once a day.
       </p>
       <p>
         It keeps the extracted facts (store, date, total, tax, order number, items, last four digits of the card) and the email's Gmail id.

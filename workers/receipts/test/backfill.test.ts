@@ -11,6 +11,7 @@ import * as S from '../src/store'
 import { encryptToken } from '../src/tokenCrypto'
 
 const NOW = new Date('2026-12-05T10:00:00.000Z')
+const MAIL_TICK = new Date('2026-12-05T11:23:00.000Z') // the one tick a day that reads Gmail
 const DAY = 86_400_000
 const CONN = 'c0123456789abcdef'
 const CONN_B = 'cfedcba9876543210'
@@ -654,7 +655,7 @@ describe('the cron purge of revoked connections', () => {
     expect([...m.map.keys()].filter((k) => k.startsWith(`mail/${CONN}/`))).toHaveLength(3)
   })
 
-  it('leftovers beyond one pass\'s budget are cleaned by the next hourly runs, and a copy put just before the disconnect landed too', async () => {
+  it('leftovers beyond one pass\'s budget are cleaned by the next hourly ticks, and a copy put just before the disconnect landed too', async () => {
     const m = memKv()
     await db.sqlite.exec(`DELETE FROM email_connections WHERE id = '${CONN}'`)
     await addConn(CONN, 'revoked')
@@ -683,7 +684,7 @@ describe('the cron purge of revoked connections', () => {
 })
 
 describe('the cron runs the backfill after each connection\'s run', () => {
-  it('a hourly run on an active connection with nothing new in Gmail backfills its old receipts', async () => {
+  it('a mail-tick run on an active connection with nothing new in Gmail backfills its old receipts', async () => {
     const m = memKv()
     const r = addRcpt()
     const net = makeNet()
@@ -691,7 +692,7 @@ describe('the cron runs the backfill after each connection\'s run', () => {
     const base = net.fetch
     net.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => (String(url).includes('/messages?') ? new Response(JSON.stringify({})) : base(url, init))) as unknown as typeof fetch
     vi.stubGlobal('fetch', net.fetch)
-    await handleScheduled(makeEnv(m, { RECEIPTS_MODEL: 'test-model', RECEIPTS_ANTHROPIC_KEY: sec('fake-anthropic-key') }), NOW)
+    await handleScheduled(makeEnv(m, { RECEIPTS_MODEL: 'test-model', RECEIPTS_ANTHROPIC_KEY: sec('fake-anthropic-key') }), MAIL_TICK)
     expect(copyOf(m, r.id)?.kind).toBe('text')
   })
 })

@@ -54,7 +54,7 @@ export function parseLookupConfig(env: Vars): { ok: true; cfg: LookupConfig } | 
     ok: true,
     cfg: {
       enabled, dailyUsd, dailyCap: Math.floor(dailyCap), freshReserve: posInt(env.LOOKUP_FRESH_RESERVE, 30),
-      rowsPerRun: posInt(env.LOOKUP_ROWS_PER_RUN, 15), msgsPerRun: posInt(env.LOOKUP_MSGS_PER_RUN, 30), usdPerMtokIn: priceIn, usdPerMtokOut: priceOut,
+      rowsPerRun: posInt(env.LOOKUP_ROWS_PER_RUN, 30), msgsPerRun: posInt(env.LOOKUP_MSGS_PER_RUN, 45), usdPerMtokIn: priceIn, usdPerMtokOut: priceOut,
     },
   }
 }
@@ -160,7 +160,7 @@ export async function markFound(db: D1Database, connectionId: string, txnIds: re
   const r = await db.prepare(FOUND_SQL).bind(connectionId, JSON.stringify(txnIds), now.toISOString()).run()
   return r.meta?.changes ?? 0
 }
-/** N-B2: a given-back row is due again on the next hourly tick (the stamp is taken late in the run, so a full hour would skip one). */
+/** N-B2: a given-back row is due again at the next mail run (24 hours away): its next_at only has to be past by then, so this short gap never skips one. */
 const GIVE_BACK_MS = 50 * 60_000
 const API_FAIL_STOP = 3
 const BEAT_SQL = `INSERT INTO receipt_lookup_beat (id, beat_at) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET beat_at = excluded.beat_at`

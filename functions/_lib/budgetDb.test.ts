@@ -849,9 +849,17 @@ describe('the fresh-row hold on Needs review (count and list)', () => {
     db.sqlite.prepare("INSERT INTO txn_email_lookups (txn_id, connection_id, state, tries, strikes, next_at, created_at, updated_at) VALUES (?, 'c1', 'pending', 0, 0, ?, ?, ?)").run(id, iso(0), iso(0.3), iso(0.3))
     expect((await counts()).list).not.toContain(id)
   })
+  it('a heartbeat from the last mail run still holds across the 24 hour gap, even though mail is read once a day', async () => {
+    const id = fresh()
+    beat(24)
+    expect((await counts()).list).not.toContain(id)
+    // the hold itself still ends 3 hours after the row was written, so nothing stays hidden longer than before
+    const late = fresh({ updated_at: iso(3.5) })
+    expect((await counts()).list).toContain(late)
+  })
   it('a stale or absent heartbeat means no hold', async () => {
     const id = fresh()
-    beat(4)
+    beat(26)
     expect((await counts()).list).toContain(id)
     beat(null)
     const r = await counts()

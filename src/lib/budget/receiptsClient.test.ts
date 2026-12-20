@@ -138,7 +138,7 @@ describe('receiptsClient errors', () => {
   })
   it('uses the exact paused wording', () => {
     expect(receiptsMessage('api_rejected')).toBe('Receipts paused: the API rejected the request')
-    expect(receiptsMessage('api_limited')).toBe('Receipts paused: API limit reached, retrying next hour')
+    expect(receiptsMessage('api_limited')).toBe('Receipts paused: API limit reached, retrying at the next check')
   })
   it('run wording differs for not_allowed and rate_limited', () => {
     expect(receiptsRunMessage('not_allowed')).not.toBe(receiptsMessage('not_allowed'))

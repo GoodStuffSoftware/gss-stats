@@ -1,4 +1,4 @@
-// gss-budget-receipts: the cron (hourly) and the Service Binding entry (no public URL, no route). Every request is treated as
+// gss-budget-receipts: the cron (hourly tick; Gmail is read only on the 11:23 UTC tick) and the Service Binding entry (no public URL, no route). Every request is treated as
 // untrusted anyway: a fixed route table, fixed-code answers, no echo of input, no stack or message text in a response.
 // Plan: email receipts sections 1, 5 and 9; ADR 0008.
 import { loadActiveConnectionIds, loadConnection, loadRevokedConnectionIds, BACKFILL_STATUSES } from './store'
@@ -8,6 +8,7 @@ import { handleDisconnect } from './disconnect'
 import { handleExchange } from './exchange'
 import { markSettleDay, resolveReviewMatches, reviewAutoApplyEnabled, settleTier } from './settle'
 import { log } from './log'
+import { isMailTick } from '../../../src/lib/budget/receiptsSchedule'
 import { getOriginal, isExpired, loadOriginalRow, originalsOn, purgeOriginals } from './originalStore'
 import { keepDays } from './imageStore'
 import { caller, handleImage, handleUpload, handleUploadDelete } from './upload'
@@ -50,7 +51,7 @@ export const handleSync: Handler = async (request, env, ctx) => {
 }
 
 /** POST /rematch (service binding only, no body read): re-match every allowlisted person's open receipts (connections that are active or
- *  needs_reconnect, and uploaders), suggestions only, so a new batch of bank rows is not left waiting for the hourly cron. A connection
+ *  needs_reconnect, and uploaders), suggestions only, so a new batch of bank rows is not left waiting for the next hourly tick. A connection
  *  with a run open is skipped (that run re-matches it at its end). Answers counts only: {ok, suggested, scopes}. */
 export const handleRematch: Handler = async (request, env) => {
   if (request.method !== 'POST') return fail(405, 'method_not_allowed')
@@ -122,21 +123,28 @@ export async function handleFetch(request: Request, env: Env, ctx: ExecutionCont
   }
 }
 
-/** The hourly cron: one run per active connection, one after another (each followed by its email-copy backfill step); one failure never blocks the other.
- *  Then the purge of disconnected connections' copies, the upload retries, and at 03:xx UTC the image retention sweep. */
+/** The hourly cron tick. Gmail work (a run per active connection, one after another, each followed by its email-copy backfill step; one
+ *  failure never blocks the other) happens ONLY on a mail tick (11:23 UTC, src/lib/budget/receiptsSchedule.ts): any other tick makes no
+ *  Gmail call and writes no run row. Every tick: the review settle pass, the re-match, the purge of disconnected connections' copies, the upload
+ *  retries, and at 03:xx UTC the image retention sweep. A non-mail tick also re-matches the active connections (a mail tick does that at the end of each run). */
 export async function handleScheduled(env: Env, now: Date = new Date()): Promise<void> {
-  const ids = await loadActiveConnectionIds(env.BUDGET_DB)
-  log('scheduled_start', { connections: ids.length })
+  const mail = isMailTick(now)
   const startedMs = Date.now()
-  for (const id of ids) {
-    try {
-      const left = CRON_BUDGET_MS - (Date.now() - startedMs)
-      if (left <= 0) { log('cron_budget_spent'); break } // the rest wait for the next hour
-      const out = await runConnection(env, id, null, 'cron', { budgetMs: left })
-      if (backfillMayFollow(out.errorCode)) await backfillOriginals(env, id) // never throws; reads Gmail only, no model call, no D1 write
-    } catch {
-      log('connection_failed')
+  if (mail) {
+    const ids = await loadActiveConnectionIds(env.BUDGET_DB)
+    log('scheduled_start', { connections: ids.length })
+    for (const id of ids) {
+      try {
+        const left = CRON_BUDGET_MS - (Date.now() - startedMs)
+        if (left <= 0) { log('cron_budget_spent'); break } // the rest wait for the next mail read
+        const out = await runConnection(env, id, null, 'cron', { budgetMs: left })
+        if (backfillMayFollow(out.errorCode)) await backfillOriginals(env, id) // never throws; reads Gmail only, no model call, no D1 write
+      } catch {
+        log('connection_failed')
+      }
     }
+  } else {
+    log('scheduled_start', { connections: 0, mail: 0 })
   }
   if (reviewAutoApplyEnabled(env.RECEIPTS_REVIEW_AUTO_APPLY)) {
     try {
@@ -150,7 +158,8 @@ export async function handleScheduled(env: Env, now: Date = new Date()): Promise
   }
   try {
     // A connection awaiting reconnect is not read, but its parsed receipts are still matched against new bank rows (suggestions only).
-    await rematchScopes(env, ['needs_reconnect'], false, now)
+    // On a non-mail tick the active connections are re-matched too (a mail run does that itself at its end); open runs are skipped.
+    await rematchScopes(env, mail ? ['needs_reconnect'] : ['active', 'needs_reconnect'], false, now)
   } catch {
     log('rematch_failed')
   }

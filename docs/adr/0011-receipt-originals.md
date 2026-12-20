@@ -23,8 +23,8 @@ months. Until now the receipts Worker discarded the email text once the fields w
    only, as in ADR 0008 decision 4. The Pages var `RECEIPTS_ORIGINAL_SHARE` is `owner` (default and production) or
    `both`; `both` lets the other person view it once a match is applied. Switching to `both` needs new consent
    wording first.
-4. **Automatic backfill.** Older email receipts get their copy in small hourly batches (20 messages per mailbox per
-   run), newest first, applied matches before suggested before unmatched, by reading the message again from Gmail. The
+4. **Automatic backfill.** Older email receipts get their copy in small daily batches (20 messages per mailbox per
+   mail run), newest first, applied matches before suggested before unmatched, by reading the message again from Gmail. The
    scope stays read-only. Nobody re-runs anything.
    The stages run in the order applied, suggested, unmatched, no_total, dismissed (never skipped, pending or error rows),
    each newest first, with a keyset cursor kept in KV. A message gone from Gmail (404 or 410) or unreadable gets a `gone`

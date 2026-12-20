@@ -12,22 +12,16 @@
 import { budgetJson, type BudgetEnv } from '../../../_lib/budgetAccess'
 import { defineRoute } from '../../../_lib/budgetDb'
 import { HAS_UPLOADS_SQL } from '../../../_lib/receiptsDb'
+import { nextMailRunAt } from '../../../../src/lib/budget/receiptsSchedule'
 
 interface ReceiptsEnv extends BudgetEnv {
   RECEIPTS?: Fetcher
   RECEIPTS_GMAIL_CLIENT_ID?: string
 }
 
-/** The Worker's cron is `23 * * * *` (workers/receipts/wrangler.toml): minute 23 of every hour, UTC. */
-export const CRON_MINUTE = 23
-
-/** The next cron firing strictly after `now`. */
+/** The next Gmail read: the next 03:23 or 11:23 UTC (the hours live in src/lib/budget/receiptsSchedule.ts). */
 export function nextRunAt(now: Date): string {
-  const t = new Date(now)
-  t.setUTCSeconds(0, 0)
-  t.setUTCMinutes(CRON_MINUTE)
-  if (t.getTime() <= now.getTime()) t.setUTCHours(t.getUTCHours() + 1)
-  return t.toISOString()
+  return nextMailRunAt(now)
 }
 
 interface ConnRow {

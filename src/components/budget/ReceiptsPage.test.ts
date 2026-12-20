@@ -201,7 +201,7 @@ describe('ReceiptsPage states', () => {
     expect(byId('receipts-paused').text()).toBe('Receipts paused: the API rejected the request')
     wrapper!.unmount()
     await mountPage(connected({ lastError: null }, [run({ errorCode: 'api_limited' })]))
-    expect(byId('receipts-paused').text()).toBe('Receipts paused: API limit reached, retrying next hour')
+    expect(byId('receipts-paused').text()).toBe('Receipts paused: API limit reached, retrying at the next check')
   })
 
   it('needs_reconnect swaps Check now for a Reconnect button that starts the connect', async () => {

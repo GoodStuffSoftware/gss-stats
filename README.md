@@ -2950,13 +2950,13 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   SQL file the tool writes goes there too. Tests use only the made-up data in
   `src/lib/budget/__fixtures__/synthetic.ts`, run against an in-memory SQLite stand-in for D1
   (`functions/_lib/testing/budgetDb.ts`, which also enforces D1's 100-parameter and 100 KB statement limits).
-- **Email receipts.** Each listed Budget person can connect Gmail (read-only) so receipt emails are read hourly,
+- **Email receipts.** Each listed Budget person can connect Gmail (read-only) so receipt emails are read once a day,
   matched to transactions and offered as category suggestions. The design, sharing and safety rules are in
   [ADR 0008](docs/adr/0008-email-receipts.md); this is only how to run it.
   - **Connect.** A Budget person opens the connect step in Budget, reads the consent text, and approves on Google's
     screen. The owner can disconnect at any time (the grant is revoked at Google).
   - **Who sees what.** See [ADR 0008](docs/adr/0008-email-receipts.md) (`RECEIPTS_SHARE` is a var in `wrangler.toml`).
-  - **Scan range.** Each hourly run lists mail since the connection's watermark (minus 2 days; the first run looks back
+  - **Scan range.** Each daily run lists mail since the connection's watermark (minus 2 days; the first run looks back
     `RECEIPTS_BACKFILL_DAYS`, 14). The mail query also names a fixed list of platform senders (Amazon order, update and
     digital mail; PayPal receipts; not shipment-tracking or PayPal marketing), because their mail has none of the generic subject phrases; `exclude_from` rows still apply.
     A **history pass** then reads older mail, newest first, in date slices going back from the live scan's lower bound to
@@ -2969,13 +2969,13 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     in the history pass is retried on the next runs and skipped after 3 strikes (counts-only logs); history trouble never marks the run
     failed. A cron run stops between messages after 10 minutes (cursor and counts saved) and the next run continues.
   - **Cleaned copies.** A sanitized copy of each receipt email is kept in private KV for 183 days counted from the email's date (mail already older gets no copy), owner-only by
-    default, and older receipts are backfilled hourly. See [ADR 0011](docs/adr/0011-receipt-originals.md). Vars: Worker
-    `RECEIPTS_ORIGINALS` (`"1"` = on, the kill switch), `RECEIPTS_ORIGINALS_PER_RUN` (backfill messages per hourly run, default 20); Pages `RECEIPTS_ORIGINAL_SHARE` (`owner` default, or `both`).
-  - **When matching runs.** After each connection's hourly mail read, after each person's upload retries, and on
+    default, and older receipts are backfilled once a day. See [ADR 0011](docs/adr/0011-receipt-originals.md). Vars: Worker
+    `RECEIPTS_ORIGINALS` (`"1"` = on, the kill switch), `RECEIPTS_ORIGINALS_PER_RUN` (backfill messages per daily run, default 20); Pages `RECEIPTS_ORIGINAL_SHARE` (`owner` default, or `both`).
+  - **When matching runs.** After each connection's daily mail read, after each person's upload retries, and on
     request: the receipts Worker's internal `POST /rematch` (service binding only) re-matches every allowed person's
     open receipts and answers `{ok, suggested, scopes}`. It only suggests (never auto-applies, whatever
     `RECEIPTS_AUTO_APPLY` is) and skips a connection with a run open. A connection in `needs_reconnect` is not read
-    but its saved receipts are re-matched each hour; a disconnected one is not. See
+    but its saved receipts are re-matched each hour; so are an active connection's on the hours it is not read; a disconnected one is not. See
     [ADR 0008](docs/adr/0008-email-receipts.md).
   - **Near matches.** A receipt with no exact and no split candidate may be offered a bank row in its window that is in its
     family (or names the same merchant) and whose amount is off by at most the larger of its parsed tax plus shipping and 15%
@@ -2991,7 +2991,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     Worker that writes `near` deploys (its match upsert would fail the old CHECK); code from before 0008 runs unchanged on
     the new schema. The rollback is the comment block at the end of the file.
   - **Consent and viewer.** The consent wording is versioned (`CONSENT_VERSION`); a connection made under older wording sees the card once more and agrees with one click (`POST /api/budget/email/consent`), and copies start only after that. The Transactions table has a **Receipts** column (after Note by default): a transaction with a linked receipt shows the seller, total and date and a short list of what was bought, as a button that opens the shared receipt lightbox (photo or saved email, Previous and Next); a transaction with no linked receipt but a suggested one shows each suggestion marked "Suggested", with the same Accept (and the category from the items, as on the Receipts page) and dismiss buttons, and its button opens the lightbox on that receipt alone; a split purchase is linked whole on the Receipts page, so its suggestion there has no buttons. The page's receipts come from the one `POST /api/budget/email/links` call per page of up to 200 ids, which answers `{ links, suggestions }` (suggestions are the caller's own receipts only, up to 5 per transaction, for transactions with no linked receipt); there is no per-row request and no schema change. Receipt text is untrusted and is drawn as text only; the copy is served by `GET /api/budget/email/receipts/:id/original`. See [ADR 0011](docs/adr/0011-receipt-originals.md).
-  - **Related-email lookup and settle.** The hourly run searches mail for a purchase waiting for review (only emails
+  - **Related-email lookup and settle.** The daily run searches mail for a purchase waiting for review (only emails
     within 3 days of its date, each message read by the model at most once), and an exact receipt match settles a
     Needs review row; the Applied tab tags those Auto with an Undo button. Needs consent version 3 (`CONSENT_VERSION`).
     Kill switch `RECEIPTS_LOOKUP` (`"1"` = on); settle flag `RECEIPTS_REVIEW_AUTO_APPLY`; cap vars `LOOKUP_DAILY_USD`,

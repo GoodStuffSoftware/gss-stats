@@ -6,6 +6,11 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.105.1] — 2026-12-20
+
+### Changed
+- **Gmail is read once a day** — receipts are now read from Gmail once a day, at 11:23 UTC, instead of every hour; Check now still reads right away, and photo retries and matching against new bank rows keep running every hour.
+
 ## [0.105.0] — 2026-12-12
 
 ### Added

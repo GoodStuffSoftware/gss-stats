@@ -202,19 +202,19 @@ const MESSAGES: Record<string, string> = {
   key_invalid: 'Gmail needs to be reconnected.',
   api_rejected: 'Receipts paused: the API rejected the request',
   auth_failed: 'Receipts paused: the API rejected the request',
-  api_limited: 'Receipts paused: API limit reached, retrying next hour',
-  api_unavailable: 'Receipts paused: the reading service is unavailable, retrying next hour',
-  stop_run: 'Receipts paused: the reading service is unavailable, retrying next hour',
+  api_limited: 'Receipts paused: API limit reached, retrying at the next check',
+  api_unavailable: 'Receipts paused: the reading service is unavailable, retrying at the next check',
+  stop_run: 'Receipts paused: the reading service is unavailable, retrying at the next check',
   daily_cap: 'Receipts paused: the daily reading limit was reached, resuming tomorrow',
   secrets_missing: 'Receipts are not fully set up on the server, so no check can run yet.',
   not_active: 'No check ran: receipts are paused or Gmail is not connected.',
-  match_failed: 'Receipts were read, but matching them to bank rows failed. Retrying next hour.',
-  run_failed: 'The last check failed. Retrying next hour.',
-  run_invalid: 'The last check failed. Retrying next hour.',
+  match_failed: 'Receipts were read, but matching them to bank rows failed. Retrying at the next check.',
+  run_failed: 'The last check failed. Retrying at the next check.',
+  run_invalid: 'The last check failed. Retrying at the next check.',
   run_busy: 'A check is already running.',
-  network_error: 'Gmail could not be reached. Retrying next hour.',
-  client_error: 'Gmail refused a request, which points to a setup problem. Retrying next hour.',
-  bad_response: 'Gmail sent back something unexpected. Retrying next hour.',
+  network_error: 'Gmail could not be reached. Retrying at the next check.',
+  client_error: 'Gmail refused a request, which points to a setup problem. Retrying at the next check.',
+  bad_response: 'Gmail sent back something unexpected. Retrying at the next check.',
   extract_invalid: 'One receipt could not be read.',
   // sync route errors
   too_large: 'That request was too large.',
@@ -249,7 +249,7 @@ export const RECONNECT_CODES: ReadonlySet<string> = new Set(['needs_reconnect', 
  */
 export function receiptsRunMessage(code: string | null | undefined): string {
   if (code === 'not_allowed') return 'Receipts paused: this Google account is no longer allowed to use receipts.'
-  if (code === 'rate_limited') return 'Gmail asked us to slow down. Retrying next hour.'
+  if (code === 'rate_limited') return 'Gmail asked us to slow down. Retrying at the next check.'
   return receiptsMessage(code)
 }
 

@@ -404,19 +404,68 @@ describe('time slices (a backfill larger than one list loses nothing)', () => {
   })
 })
 
+/** The Gmail tick (11:23 UTC) and an ordinary hourly tick, both on NOW's day. */
+const MAIL_TICK = new Date('2026-12-05T11:23:00.000Z')
+const OFF_TICK = new Date('2026-12-05T10:23:00.000Z')
+const gmailCalls = (net: Net): string[] => net.urls.filter((u) => u.includes('googleapis.com') || u.includes('oauth2'))
+
 describe('scheduled', () => {
-  it('runs every active connection once, each into its own run row, and prunes nothing it should keep', async () => {
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }) })
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+  it('a mail tick runs every active connection once, each into its own run row, and prunes nothing it should keep', async () => {
+    vi.setSystemTime(MAIL_TICK)
     await addConn(CONN_B, OTHER)
     db.sqlite.prepare(`UPDATE email_connections SET status = 'paused' WHERE id = ?`).run(CONN_B)
     const net = makeNet({ messages: 1 })
     vi.stubGlobal('fetch', net.fetch)
-    try {
-      await handleScheduled(makeEnv())
-    } finally {
-      vi.unstubAllGlobals()
-    }
+    await handleScheduled(makeEnv(), MAIL_TICK)
     expect(db.all<{ connection_id: string; run_trigger: string }>('SELECT connection_id, run_trigger FROM receipt_sync_runs')).toEqual([{ connection_id: CONN, run_trigger: 'cron' }])
     expect(count('receipts')).toBe(1)
+    expect(gmailCalls(net).length).toBeGreaterThan(0)
+  })
+
+  it('every other hour of the day makes no Gmail call and writes no run row', async () => {
+    const net = makeNet({ messages: 1 })
+    vi.stubGlobal('fetch', net.fetch)
+    for (let h = 0; h < 24; h++) {
+      if (h === 11) continue
+      const t = new Date(Date.UTC(2026, 11, 5, h, 23))
+      vi.setSystemTime(t)
+      await handleScheduled(makeEnv(), t)
+    }
+    expect(gmailCalls(net)).toEqual([])
+    expect(net.gets).toBe(0)
+    expect(count('receipt_sync_runs')).toBe(0)
+    expect(count('receipts')).toBe(0)
+  })
+
+  it('a non-mail tick still re-matches an active connection\'s saved receipts against new bank rows', async () => {
+    vi.setSystemTime(MAIL_TICK)
+    insertTxn(db, { posted_date: '2026-12-02', amount_cents: -1234, updated_at: '2026-12-03T00:00:00.000Z' })
+    const net = makeNet({ messages: 2 })
+    vi.stubGlobal('fetch', net.fetch)
+    await handleScheduled(makeEnv(), MAIL_TICK)
+    expect(db.all('SELECT * FROM receipt_matches')).toHaveLength(1)
+    const callsAfterMail = net.urls.length
+    insertTxn(db, { posted_date: '2026-12-03', amount_cents: -1345, updated_at: '2026-12-05T10:00:00.000Z' }) // the second receipt's total
+    vi.setSystemTime(OFF_TICK)
+    await handleScheduled(makeEnv(), OFF_TICK)
+    expect(db.all('SELECT * FROM receipt_matches')).toHaveLength(2)
+    expect(net.urls.length).toBe(callsAfterMail) // no Gmail, no model call
+    expect(count('receipt_sync_runs')).toBe(1)
+  })
+
+  it('a non-mail tick still retries a pending photo and purges a disconnected connection', async () => {
+    vi.setSystemTime(OFF_TICK)
+    const mem = memKv()
+    const id = await addUpload(mem)
+    const net = makeNet({ messages: 0 })
+    vi.stubGlobal('fetch', net.fetch)
+    await handleScheduled(upEnv(mem), OFF_TICK)
+    expect(net.anthropic).toBe(1)
+    expect(rcpt(id).status).not.toBe('pending')
+    expect(count('receipt_sync_runs')).toBe(0)
   })
 })
 
@@ -433,7 +482,9 @@ describe('POST /sync', () => {
     runId = await S.createRun(db.d1, CONN, 'manual', NOW)
   })
 
-  it('answers 202 at once and fills run row runId in waitUntil', async () => {
+  it('answers 202 at once and fills run row runId in waitUntil (Check now reads at any hour: 10:23 is no mail tick)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(OFF_TICK)
     const net = makeNet({ messages: 2 })
     vi.stubGlobal('fetch', net.fetch)
     try {
@@ -444,6 +495,7 @@ describe('POST /sync', () => {
       await Promise.all(pending)
     } finally {
       vi.unstubAllGlobals()
+      vi.useRealTimers()
     }
     expect(lastRun()).toMatchObject({ id: runId, run_trigger: 'manual', fetched: 2, extracted: 2, error_code: null })
     expect(lastRun().finished_at).not.toBeNull()

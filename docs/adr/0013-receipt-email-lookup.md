@@ -48,7 +48,7 @@ looked at should only be withing 3 days plus or minus the purchase record".
    runs do not look up.
 7. **The hold.** A fresh Needs review row (updated within 3 hours, posted within 2 days, an eligible reason, not
    person-set, no suggestion or settle, lookup not finished) stays out of the Needs review count and filter while a
-   lookup heartbeat (`receipt_lookup_beat`) is under 3 hours old. If the lookup stalls, rows show again. The predicate
+   lookup heartbeat (`receipt_lookup_beat`) is under 25 hours old (mail is read once a day, so a healthy heartbeat is up to 24 hours old; the hold itself still ends 3 hours after the row was updated). If the lookup stalls, rows show again. The predicate
    is `reviewHoldSql` in `functions/_lib/budgetDb.ts`; old schemas fall back to no hold.
 8. **Pairing.** Same-amount charges within a few days of each other pair to the receipt nearest in date
    (`pairByDate`, `PAIR_GAP_DAYS = 4`); a pairing made by date alone is capped at score 89, so it never settles (see Review fixes). One test expectation changed on purpose: in `ties and ambiguity > ties rank by
@@ -102,8 +102,8 @@ measured daily volume (a var change, no code). Read the spend with one count que
 - Matcher: seller agreement on a single shared common word (`american`, `blue`) has no specificity floor.
 - Worker: weekly-repeat rows (date-paired, score under 90) never reach `found`, so the lookup re-searches them up to the tries limit.
 - Worker: a 429/529 that hits one row while others succeed still counts as a strike.
-- Worker: a lone poison 400 repeats every hour, unbilled.
-- Worker: the 50-minute `next_at` can miss a tick when a run overruns.
+- Worker: a lone poison 400 repeats every daily read, unbilled.
+- Worker: the 50-minute `next_at` is long past by the next daily read, so a run that overruns skips nothing.
 - Seller check: a bank name shortened on a joined run (`homedepo` vs "Home Depot") now goes to review instead of settling.
 - Worker: a connection failure before anything is sent still uses up that message, one per run during an outage (it fails closed).
 - Seller check: apostrophe stripping can make a short Venmo handle like `johns` agree with "John's Pizza".

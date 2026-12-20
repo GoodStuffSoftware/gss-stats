@@ -239,10 +239,14 @@ describe('GET status', () => {
     expect(db.statements.length - before).toBe(3)
   })
 
-  it('computes the next :23 UTC cron time', () => {
-    expect(nextRunAt(new Date('2026-12-05T10:10:30Z'))).toBe('2026-12-05T10:23:00.000Z')
-    expect(nextRunAt(new Date('2026-12-05T10:23:00Z'))).toBe('2026-12-05T11:23:00.000Z')
-    expect(nextRunAt(new Date('2026-12-05T23:50:00Z'))).toBe('2026-12-06T00:23:00.000Z')
+  it('computes the next mail read: 03:23 or 11:23 UTC, across both slots and midnight', () => {
+    expect(nextRunAt(new Date('2026-12-05T01:10:30Z'))).toBe('2026-12-05T11:23:00.000Z')
+    expect(nextRunAt(new Date('2026-12-05T11:22:59Z'))).toBe('2026-12-05T11:23:00.000Z')
+    expect(nextRunAt(new Date('2026-12-05T03:23:00Z'))).toBe('2026-12-05T11:23:00.000Z')
+    expect(nextRunAt(new Date('2026-12-05T10:10:30Z'))).toBe('2026-12-05T11:23:00.000Z')
+    expect(nextRunAt(new Date('2026-12-05T11:23:00Z'))).toBe('2026-12-06T11:23:00.000Z')
+    expect(nextRunAt(new Date('2026-12-05T23:50:00Z'))).toBe('2026-12-06T11:23:00.000Z')
+    expect(nextRunAt(new Date('2026-12-31T23:50:00Z'))).toBe('2027-01-01T11:23:00.000Z')
   })
 })
 

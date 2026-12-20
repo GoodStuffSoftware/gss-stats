@@ -23,8 +23,8 @@ who sees whose receipt needs an explicit answer.
 
 1. **A separate Worker holds every Gmail secret.** `gss-budget-receipts` (`workers/receipts/`) has
    no public URL and no route. It alone holds the Gmail client secret, the token encryption key and
-   the Anthropic key (account Secrets Store bindings), does the token exchange, the hourly mail
-   read, the extraction and the revoke. The Pages project reaches it only through a Service Binding
+   the Anthropic key (account Secrets Store bindings), does the token exchange, the daily mail
+   read (once a day, at 11:23 UTC; `src/lib/budget/receiptsSchedule.ts` holds the hour), the extraction and the revoke. The Pages project reaches it only through a Service Binding
    (`RECEIPTS`: connect callback, sync, disconnect). Pages never sees a refresh token or a secret
    other than the public client id it needs to start the redirect. The Worker must therefore deploy
    before Pages, which the deploy workflow orders.
@@ -53,11 +53,12 @@ who sees whose receipt needs an explicit answer.
    The Worker only suggests (`RECEIPTS_AUTO_APPLY` is `0`). It is
    turned on only after the suggestions' precision has been checked by hand, and then only at or
    above a minimum score.
-   **When matching runs.** After each connection's mail read (hourly), after each person's upload
+   **When matching runs.** After each connection's mail read (daily), after each person's upload
    retries, and on request: the Worker's internal `POST /rematch` re-matches every allowed person's
    open receipts (suggestions only, whatever `RECEIPTS_AUTO_APPLY` says, and skipping a connection with a
    run open), so new bank rows need not wait for the hour. A connection awaiting reconnect is not read
-   but is still re-matched each hour; a disconnected one is not.
+   but is still re-matched each hour, and an active connection is re-matched on the hourly ticks that do not read its mail; a disconnected one is not.
+   The cron still ticks hourly (one trigger; the account limit is small), but only the 11:23 UTC tick touches Gmail; "Check now" reads at any time.
    **Near matches are suggestion-only (migration 0008).** A receipt with no exact and no split candidate may be offered a
    same-family (or same-merchant) bank row in its window whose amount is off by at most the larger of its parsed tax plus
    shipping and 15% of its total. The rule is `near`; its score is held below the auto-apply line, so it is never
@@ -66,7 +67,7 @@ who sees whose receipt needs an explicit answer.
    `near` added (rows, indexes and trigger unchanged).
 9. **Spend limits stop the run.** A model call that answers 400 (a spend limit on the workspace) or
    429/529 (rate or organisation cap) stops that run, uses up no attempt, and is retried by the next
-   hourly run. They are never recorded as a bad receipt. The run records a distinct code (a rejected
+   daily run. They are never recorded as a bad receipt. The run records a distinct code (a rejected
    request versus a limit), and the status route and the page show the run as paused. A per-run and a
    per-day cap on messages and model calls bound the cost either way.
 10. **Extraction is data, not instructions.** The model returns JSON only. Each field is validated
@@ -82,7 +83,7 @@ who sees whose receipt needs an explicit answer.
   also delete that person's receipts.
 - The Google client is unverified and in production: a "not verified" screen appears at connect, and
   Google caps unverified apps at 100 new users, far above a household's need.
-- A key or limit problem pauses extraction (and shows it) instead of failing silently each hour.
+- A key or limit problem pauses extraction (and shows it) instead of failing silently each day.
 - The migration (`migrations/gss-budget/0004_receipts.sql`) is applied once per remote database by
   the operator's lead, with a Time Travel bookmark first, like the earlier ones.
 - Because the id_token comes straight from the token endpoint over TLS, its signature is not

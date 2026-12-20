@@ -331,8 +331,9 @@ export function openSince(today: string): string {
 
 /**
  * Ingest grace: an email receipt whose date is already past the 75-day rule (history-scan mail) stays open for matching until this long
- * after it was stored (judged by created_at), then goes stale like any other. 90 minutes = the run that stores it, the next hourly run,
- * and dismissal at the one after, so each old receipt is matched once or twice and the hourly matching reads stay bounded.
+ * after it was stored (judged by created_at), then goes stale like any other. 90 minutes = the mail run that stores it (re-matches at its end), the next hourly tick (which re-matches every active connection
+ * even though it reads no mail), and dismissal at the one after, so each old receipt is matched once or twice and the hourly matching reads
+ * stay bounded. Mail is read once a day, but the matching tick stays hourly, so this window is unchanged.
  */
 export const INGEST_GRACE_MS = 90 * 60_000
 /** created_at cutoff (ISO): a receipt stored at or after it is still inside its grace. */
