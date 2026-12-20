@@ -13,7 +13,8 @@ compatibility_date = "2026-09-26"
 workers_dev = false
 preview_urls = false
 
-# Every ten minutes: sync (flagged or stale items), the daily reconnect check, liabilities.
+# Every ten minutes, to pick up Sync now and retry failures. Bank items sync once a day (first tick at or after 10:50 UTC) after
+# their first load; an idle tick makes no Plaid call. Also the daily reconnect check and liabilities.
 [triggers]
 crons = ["*/10 * * * *"]
 

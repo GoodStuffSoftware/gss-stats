@@ -278,9 +278,42 @@ describe('POST /webhook', () => {
     expect(db.all('SELECT * FROM bank_accounts')).toEqual([])
   })
 
-  it('LIABILITIES DEFAULT_UPDATE clears liabilities_at', async () => {
+  it('SYNC_UPDATES_AVAILABLE after the first load leaves the sync flag alone but still records last_webhook_at', async () => {
+    await seedItem()
+    runSql(`UPDATE bank_items SET historical_done = 1, initial_done = 1 WHERE id = ?`, ITEM)
+    await hook({ webhook_type: 'TRANSACTIONS', webhook_code: 'SYNC_UPDATES_AVAILABLE', initial_update_complete: true, historical_update_complete: true })
+    expect(row()).toMatchObject({ sync_requested_at: null, last_webhook_at: NOW.toISOString(), historical_done: 1 })
+  })
+
+  it('SYNC_UPDATES_AVAILABLE after the first load keeps a pending Sync now flag and does not relabel it as a webhook one', async () => {
+    await seedItem()
+    const flagged = '2026-11-26T09:00:00.000Z'
+    runSql(`UPDATE bank_items SET historical_done = 1, initial_done = 1, sync_requested_at = ?, last_webhook_at = NULL WHERE id = ?`, flagged, ITEM)
+    await hook({ webhook_type: 'TRANSACTIONS', webhook_code: 'SYNC_UPDATES_AVAILABLE', initial_update_complete: true, historical_update_complete: true })
+    expect(row()).toMatchObject({ sync_requested_at: flagged, last_webhook_at: null })
+  })
+
+  it('SYNC_UPDATES_AVAILABLE during the first load still flags a prompt sync', async () => {
+    await seedItem()
+    runSql(`UPDATE bank_items SET historical_done = 0, initial_done = 0 WHERE id = ?`, ITEM)
+    await hook({ webhook_type: 'TRANSACTIONS', webhook_code: 'SYNC_UPDATES_AVAILABLE', initial_update_complete: true, historical_update_complete: false })
+    expect(row()).toMatchObject({ sync_requested_at: NOW.toISOString(), last_webhook_at: NOW.toISOString(), initial_done: 1, historical_done: 0 })
+    // the webhook that says the history is complete still flags the final sync
+    runSql(`UPDATE bank_items SET sync_requested_at = NULL WHERE id = ?`, ITEM)
+    await hook({ webhook_type: 'TRANSACTIONS', webhook_code: 'SYNC_UPDATES_AVAILABLE', historical_update_complete: true })
+    expect(row()).toMatchObject({ sync_requested_at: NOW.toISOString(), historical_done: 1 })
+  })
+
+  it('LIABILITIES DEFAULT_UPDATE no longer clears liabilities_at (details refresh once a day)', async () => {
     await seedItem()
     runSql(`UPDATE bank_items SET liabilities_at = '2026-11-26T00:00:00Z' WHERE id = ?`, ITEM)
+    const r = await hook({ webhook_type: 'LIABILITIES', webhook_code: 'DEFAULT_UPDATE' })
+    expect(r.status).toBe(200)
+    expect(row().liabilities_at).toBe('2026-11-26T00:00:00Z')
+  })
+
+  it('LIABILITIES DEFAULT_UPDATE on an Item whose details never loaded leaves it due', async () => {
+    await seedItem()
     await hook({ webhook_type: 'LIABILITIES', webhook_code: 'DEFAULT_UPDATE' })
     expect(row().liabilities_at).toBeNull()
   })
