@@ -7,7 +7,18 @@ import { PlaidError, PlaidTimeoutError, type PlaidClient } from './plaid'
 
 // Bank-row classification is src/lib/budget/classifyRow.ts (the statement load's own call); apply.ts imports it from there.
 
-export const DUE_AFTER_MS = 20 * 3_600_000
+/**
+ * The one daily bank-sync slot, in minutes after 00:00 UTC (10:50 UTC: early morning Eastern, about half an hour before the receipts
+ * Worker's 11:23 UTC mail read, so new bank rows are there to match). An Item with a finished first load is due when its last good
+ * sync is older than the most recent slot, so a missed tick catches up and a Sync now during the day does not move the next slot.
+ */
+export const DAILY_SYNC_SLOT_UTC_MINUTES = 10 * 60 + 50
+
+/** The most recent daily slot at or before `now`, as epoch ms (today's slot, or yesterday's before the slot has passed). */
+export function latestSlotMs(now: Date): number {
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) + DAILY_SYNC_SLOT_UTC_MINUTES * 60_000
+  return now.getTime() >= today ? today : today - 86_400_000
+}
 export const CLAIM_WINDOW_MS = 15 * 60_000
 export const RECONNECT_WINDOW_MS = 24 * 3_600_000
 export const PICK_LIMIT = 3
@@ -52,7 +63,7 @@ export const WORST_CHUNK_QUERIES = 280
 export const OTHER_TICK_QUERIES = 150
 
 /**
- * The due pick (plan 4.1, made fair): ?1 = now - 20 h, ?2 = now - the claim window (a recently claimed Item cannot hold a slot).
+ * The due pick (plan 4.1, made fair): ?1 = the most recent daily slot (latestSlotMs; due when last_ok_at is older), ?2 = now - the claim window (a recently claimed Item cannot hold a slot).
  * Requested Items without a standing error first, then the rest; within a group the least recently claimed first, so an Item that
  * keeps failing rotates to the back instead of taking every slot. ?3 = this Worker's Plaid environment: an Item linked in the
  * other environment is never picked (it could not be synced here, and would otherwise sit at the front of the pick forever). At most 3 per tick.
@@ -70,7 +81,7 @@ const iso = (ms: number): string => new Date(ms).toISOString()
 
 /** Items to sync this tick: ids, requested ones first. */
 export async function pickDue(db: D1Database, now: Date, environment: string): Promise<string[]> {
-  const r = await db.prepare(DUE_SQL).bind(iso(now.getTime() - DUE_AFTER_MS), iso(now.getTime() - CLAIM_WINDOW_MS), environment).all<{ id: string }>()
+  const r = await db.prepare(DUE_SQL).bind(iso(latestSlotMs(now)), iso(now.getTime() - CLAIM_WINDOW_MS), environment).all<{ id: string }>()
   return (r.results ?? []).map((x) => x.id)
 }
 

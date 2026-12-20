@@ -162,6 +162,12 @@ export function wipeItemStatements(db: D1Database, itemId: string, status: 'revo
   ]
 }
 
+/** ?1 item, ?2 now, ?3 initial flag, ?4 historical flag. A request is stamped only while the first load (historical pull) is unfinished. */
+export const SYNC_UPDATES_SQL = `UPDATE bank_items SET
+    sync_requested_at = CASE WHEN historical_done = 0 THEN ?2 ELSE sync_requested_at END,
+    last_webhook_at = CASE WHEN historical_done = 0 THEN ?2 ELSE last_webhook_at END,
+    updated_at = ?2, initial_done = MAX(initial_done, ?3), historical_done = MAX(historical_done, ?4) WHERE id = ?1`
+
 const okReply = (code?: string): Response => reply(200, code ? { ok: true, code } : { ok: true })
 const isLive = (s: string): boolean => (LIVE_STATUSES as readonly string[]).includes(s)
 
@@ -229,11 +235,10 @@ export async function handleWebhook(input: RouteInput, deps: Partial<BankDeps> =
   let handled = ''
 
   if (type === 'TRANSACTIONS' && wcode === 'SYNC_UPDATES_AVAILABLE') {
-    await run(
-      `UPDATE bank_items SET sync_requested_at = ?2, last_webhook_at = ?2, updated_at = ?2,
-              initial_done = MAX(initial_done, ?3), historical_done = MAX(historical_done, ?4) WHERE id = ?1`,
-      item.id, at, hook.initial_update_complete === true ? 1 : 0, hook.historical_update_complete === true ? 1 : 0,
-    )
+    // Only the first load asks for a prompt sync. Once historical_done is 1 (the value before this statement's own SET), new rows
+    // wait for the daily slot, which reads them through the cursor. The flag and last_webhook_at stay as they were, so a Sync now
+    // flag is never taken for a webhook one.
+    await run(SYNC_UPDATES_SQL, item.id, at, hook.initial_update_complete === true ? 1 : 0, hook.historical_update_complete === true ? 1 : 0)
     handled = 'sync_updates'
   } else if (type === 'ITEM' && wcode === 'ERROR' && errorCode === 'ITEM_LOGIN_REQUIRED') {
     await run(`UPDATE bank_items SET status = 'needs_reconnect', last_error = 'item_login_required', updated_at = ?2 WHERE id = ?1`, item.id, at)

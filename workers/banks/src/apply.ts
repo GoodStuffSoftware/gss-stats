@@ -522,7 +522,7 @@ export async function applyPlan(db: D1Database, plan: Plan, c: RunCtx): Promise<
 
 /** Fixed D1 queries one Item costs outside the update: facts, claim, trigger, run row, item + token, finish (rounded up). */
 /** An Item whose accounts are all investment has no transactions at Plaid (/transactions/sync covers credit, depository
- *  and loan only), so "nothing ready" is its good answer: stamp it, so it is due again in DUE_AFTER_MS, not every tick.
+ *  and loan only), so "nothing ready" is its good answer: stamp it, so it is due again at the next daily slot, not every tick.
  *  ?1 item, ?2 run start, ?3 released stamp. Changes nothing for an Item with no accounts or any other account type. */
 export const NOTHING_TO_SYNC_SQL = `UPDATE bank_items SET last_ok_at = ?2, last_error = NULL, updated_at = ?2,
   sync_requested_at = CASE WHEN sync_requested_at <= ?2 THEN NULL ELSE sync_requested_at END,
