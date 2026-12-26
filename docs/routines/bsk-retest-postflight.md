@@ -3,6 +3,9 @@ name: bsk-retest-postflight
 description: One-time post-flight reads for the Best Sudoku US+CA web retest (campaign 24279250691): the wrap-up on 2026-10-09 (flight end + 7 days), then the day-15, day-30 and day-60 follow-ups and an early-December read for the d31-60 return buckets. Runs the gss-stats postflight-read CLI, pushes Mike and copies the report to the deckhand bus. Proposes only.
 ---
 
+> **Retired.** Every post-flight stage has run; no enabled scheduled task runs this file.
+> Machine-specific values are written as `<placeholders>` and kept in private notes.
+
 <!--
 Schedule (the lead creates each one-time trigger after review; this file never creates one),
 about 09:00 America/New_York, each with its --stage:
@@ -57,7 +60,7 @@ If `status --porcelain` prints anything, stop and report it; never discard chang
 From `%USERPROFILE%\dev\gss-stats-ads-routine`, with this run's stage:
 
 ```bash
-npm run -s ads:postflight-read -- --stage <wrapup|day15|day30|day60|december> --campaign 24279250691 --cf-token-file ~/dev/cf-token.txt --firebase-sa ~/.firebase/service-accounts/best-sudoku-prod.json
+npm run -s ads:postflight-read -- --stage <wrapup|day15|day30|day60|december> --campaign 24279250691 --cf-token-file <token-file> --firebase-sa ~/.firebase/service-accounts/best-sudoku-prod.json
 ```
 
 If the report says the stage is **not due yet** → stop, unless `notify.push` is true: then

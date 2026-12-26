@@ -53,7 +53,7 @@ Commands run (review worktree at d4f1e0db):
 
 ### NIT-1 Prefix is `/coach`, brief said `/coach/`
 
-- `src/lib/popupEvents.ts:111` uses the exact-or-subpath form, so a bare `/coach` is an event (pinned by `popupEvents.test.ts:550`; SQL gets two predicates). Best Sudoku has no `/coach` page route (`best-sudoku-coach-strip/src/router/routes.ts` has `/`, `/onboarding` and a catch-all), and `COACH_BEACON` (`src/services/coach/coachSchedule.ts:381-385`) always appends a tip, so there is no practical effect.
+- `src/lib/popupEvents.ts:111` uses the exact-or-subpath form, so a bare `/coach` is an event (pinned by `popupEvents.test.ts:550`; SQL gets two predicates). Best Sudoku has no `/coach` page route, and `COACH_BEACON` (`src/services/coach/coachSchedule.ts:381-385`) always appends a tip, so there is no practical effect.
 - If you want the brief's literal shape and the `/game/start/` convention, use `'/coach/'` (one `NOT LIKE '/coach/%'` term, no bare `/coach` event). Either is acceptable; the pattern list and tests would not change except the `/coach` entries in the prefix-list test and the label key.
 
 ### NIT-2 No dashboard card or catalog metric
