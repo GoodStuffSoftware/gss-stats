@@ -3,6 +3,9 @@ name: bsk-retest-morning-read
 description: Single daily 06:00 ET read for the Best Sudoku US+CA web retest (Google Ads campaign 24279250691, uc sudoku_funnel_retest), 2026-09-27..2026-10-03. Folds the old 23:15 ET release-health backstop in (evaluated on every run, at any hour). Full diagnostic depth (Ads hourly/geo/device/targeting, Recommendations, beacon country breakdown, an account-count cross-check), read-only Play Console bulk reports (installs by day, acquisition, store listing visitors, informational $50/$75 Play-install checkpoints; day-1/day-7 retention explicitly not available), a daily narrative, an audit-trail commit, and a rendered report page published to one fixed Artifact link. Runs the gss-stats CLI; pushes Mike only on a threshold read, a kill-rule trip, a failed read, or a real release-health alert; copies threshold reads and the daily narrative to the deckhand bus. Proposes only; never changes a campaign.
 ---
 
+> **Retired.** The retest flight ended 2026-10-02 and this routine's scheduled task has been removed.
+> Machine-specific values are written as `<placeholders>` and kept in private notes.
+
 <!--
 Schedule (the lead creates the trigger after review; this file never creates one):
   daily 06:00 America/New_York, 2026-09-27 through 2026-10-03.
@@ -96,7 +99,7 @@ session's scratchpad directory (`<scratchpad>` below; `<ET date>` is today's ET 
 stderr to a sibling `.err`:
 
 ```bash
-npm run -s ads:morning-read -- --campaign 24279250691 --cf-token-file ~/dev/cf-token.txt --firebase-sa ~/.firebase/service-accounts/best-sudoku-prod.json --play-sa ~/.google-play/service-accounts/best-sudoku-prod.json > <scratchpad>/morning-read-<ET date>.out 2> <scratchpad>/morning-read-<ET date>.err
+npm run -s ads:morning-read -- --campaign 24279250691 --cf-token-file <token-file> --firebase-sa ~/.firebase/service-accounts/best-sudoku-prod.json --play-sa ~/.google-play/service-accounts/best-sudoku-prod.json > <scratchpad>/morning-read-<ET date>.out 2> <scratchpad>/morning-read-<ET date>.err
 ```
 
 Read the `.out` file for Steps 2-8: it is the full output, and Step 8 builds the report page
@@ -290,7 +293,7 @@ Two records, both required, in this order. If either step fails, stop and push M
 skip it, and never retry more than once.
 
 1. **Raw JSON.** Write the run's full `----- JSON -----` block to
-   `%USERPROFILE%\dev\best-sudoku-ads-next\docs\marketing\google-ads\retest\data\<ET
+   `<private-worktree>\docs\marketing\google-ads\retest\data\<ET
    date>.json` in the worktree below (create the `data/` directory if it does not exist yet).
 2. **Review doc entry.** Append one entry to the end of
    `docs/marketing/google-ads/retest/review-2026-09.md` in the same worktree, under its
@@ -301,11 +304,11 @@ skip it, and never retry more than once.
    header once if unsure, but never invent a different shape and never edit an earlier entry;
    a correction gets its own new dated entry.
 
-Both files live in the worktree `%USERPROFILE%\dev\best-sudoku-ads-next`, branch
+Both files live in the worktree `<private-worktree>`, branch
 `docs/ads-next-campaign`. Before writing:
 
 ```bash
-git -C ~/dev/best-sudoku-ads-next status --porcelain
+git -C <private-worktree> status --porcelain
 ```
 
 If that prints anything NOT under `docs/marketing/google-ads/retest/`, stop and report
@@ -313,16 +316,16 @@ If that prints anything NOT under `docs/marketing/google-ads/retest/`, stop and 
 into a dirty tree outside your own path. Otherwise:
 
 ```bash
-git -C ~/dev/best-sudoku-ads-next pull --ff-only origin docs/ads-next-campaign
+git -C <private-worktree> pull --ff-only origin docs/ads-next-campaign
 ```
 
 Write both files, then stage ONLY the two files you just wrote (never `git add -A` or `git
 add .` in this worktree):
 
 ```bash
-git -C ~/dev/best-sudoku-ads-next add docs/marketing/google-ads/retest/data/<ET date>.json docs/marketing/google-ads/retest/review-2026-09.md
-git -C ~/dev/best-sudoku-ads-next commit -F <a temp file with the commit message>
-git -C ~/dev/best-sudoku-ads-next push origin docs/ads-next-campaign
+git -C <private-worktree> add docs/marketing/google-ads/retest/data/<ET date>.json docs/marketing/google-ads/retest/review-2026-09.md
+git -C <private-worktree> commit -F <a temp file with the commit message>
+git -C <private-worktree> push origin docs/ads-next-campaign
 ```
 
 Commit message: `docs(ads): retest audit trail <ET date>` with the Step 5 narrative headline
