@@ -2,7 +2,7 @@
 
 VERDICT: FIX
 
-Range: origin/main (2b9cdc49) ..d4f1e0db. Reviewed in a detached worktree (C:/Users/msant/dev/gss-stats-wt-coach-review, no commits, junction to node_modules removed afterwards).
+Range: origin/main (2b9cdc49) ..d4f1e0db. Reviewed in a detached worktree (~/dev/gss-stats-wt-coach-review, no commits, junction to node_modules removed afterwards).
 
 ## Result of the attack
 
@@ -23,7 +23,7 @@ Commands run (review worktree at d4f1e0db):
 ### SHOULD-1 The beacon mirror is not updated, and the parity test cannot catch it
 
 - Where: gss-beacon `functions/_lib/refused.ts` and `test/refused.test.ts` (only on `origin/feat/live-notify` @0f0046e, not on beacon `main` @1cbf64c); this repo `src/lib/splitGuard.beaconParity.test.ts:1-3` and `:8-23`; README live-updates privacy bullet (`README.md:1430`).
-- Repro: `git -C C:/Users/msant/dev/gss-beacon show origin/feat/live-notify:functions/_lib/refused.ts` lists 9 patterns; `SPLIT_REFUSED_PATH_PATTERNS` here now has 11. The beacon's `isSplitRefusedPath('/coach/closed-at/hint')` is false, so once live-notify lands a coach dismiss or close row would trigger and shift a live "changed" ping. README says a refused row "never triggers or shifts a ping".
+- Repro: `git -C ~/dev/gss-beacon show origin/feat/live-notify:functions/_lib/refused.ts` lists 9 patterns; `SPLIT_REFUSED_PATH_PATTERNS` here now has 11. The beacon's `isSplitRefusedPath('/coach/closed-at/hint')` is false, so once live-notify lands a coach dismiss or close row would trigger and shift a live "changed" ping. README says a refused row "never triggers or shifts a ping".
 - Why the test does not catch it: each repo pins its own copy of the literal. This commit changed the stats literal only, so both suites pass while the lists differ. The header "Change the list in both repos, or a test fails" is untrue for a one-sided change.
 - No live leak today: beacon `main` has no `refused.ts`, and README makes the beacon deploy the last step. It becomes a leak when live-notify merges.
 - Fix: carry the two patterns plus the matcher cases (`/coach/dismissed/place`, `/coach/closed-at/clash`, `/COACH/Closed-At/hint` refused; `/coach/shown/place`, `/coach/tour-opened`, bare `/coach/dismissed`, `/coach/closed-at` not) to gss-beacon `functions/_lib/refused.ts` and `test/refused.test.ts` before or with the live-notify merge. Hand that to the beacon owner; record it as a gate on the live-notify landing. Add `coach-strip dismiss and close` to the README:1430 list.

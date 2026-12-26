@@ -2,7 +2,7 @@
 
 VERDICT: FIX
 
-Range: origin/main (592ecac, 0.38.1) ..94e0529 (0.38.2), 12 files, one commit. origin/main has not moved (fetched; 94e0529 is a direct child of it). Reviewed in a detached worktree at C:/Users/msant/dev/gss-stats-wt-f3rev-review (own `npm ci`); the writer's tree was not touched except for this file.
+Range: origin/main (592ecac, 0.38.1) ..94e0529 (0.38.2), 12 files, one commit. origin/main has not moved (fetched; 94e0529 is a direct child of it). Reviewed in a detached worktree at ~/dev/gss-stats-wt-f3rev-review (own `npm ci`); the writer's tree was not touched except for this file.
 
 ## Result of the attack
 
