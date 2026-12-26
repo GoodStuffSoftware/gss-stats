@@ -242,9 +242,9 @@ describe('evaluateKillRules (spec section 12)', () => {
     expect([0.0899, 0.09, 0.1, 0.11, 0.1101].map(isPlacementBorderline)).toEqual([false, true, true, true, false])
   })
   it('L10/L11: stored notes lose local paths; outgoing placement names are package ids, never display names', () => {
-    expect(stripLocalPaths('wrangler not installed at C:\\Users\\msant\\dev\\x\\wrangler.js (run npm ci)')).toBe('wrangler not installed at <path> (run npm ci)')
-    expect(stripLocalPaths('file C:/Users/msant/.firebase/sa.json unreadable')).toBe('file <path> unreadable')
-    expect(stripLocalPaths('see /c/Users/msant/dev and /home/u/x')).toBe('see <path> and <path>')
+    expect(stripLocalPaths('wrangler not installed at C:\\Users\\example\\dev\\x\\wrangler.js (run npm ci)')).toBe('wrangler not installed at <path> (run npm ci)')
+    expect(stripLocalPaths('file C:/Users/example/.firebase/sa.json unreadable')).toBe('file <path> unreadable')
+    expect(stripLocalPaths('see /c/Users/example/dev and /home/u/x')).toBe('see <path> and <path>')
     expect(stripLocalPaths('ratio 3/5 and https://x.test/a/b stay')).toBe('ratio 3/5 and https://x.test/a/b stay')
     expect(placementId('mobileapp::2-com.example.puzzle')).toBe('com.example.puzzle')
     expect(placementId('youtube.com/channel/UC123')).toBe('youtube.com/channel/UC123')

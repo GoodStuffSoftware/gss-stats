@@ -367,14 +367,14 @@ describe('L8/L9/L10: timeouts, failure summaries, stored notes', () => {
   it('summarizeError gives a useful, redacted, path-free first line without the read label', () => {
     registerSecret('super-secret-developer-token-123')
     expect(summarizeError('ads daily: Google Ads search failed, HTTP 403: denied super-secret-developer-token-123\nstack…')).toBe('Google Ads search failed, HTTP 403: denied <redacted>')
-    expect(summarizeError('beacon tagged: wrangler d1 execute failed (exit 1): at C:\\Users\\msant\\dev\\x.js')).toBe('wrangler d1 execute failed (exit 1): at <path>')
+    expect(summarizeError('beacon tagged: wrangler d1 execute failed (exit 1): at C:\\Users\\example\\dev\\x.js')).toBe('wrangler d1 execute failed (exit 1): at <path>')
     expect(summarizeError('store write (readings): ' + 'x'.repeat(200)).length).toBeLessThanOrEqual(70)
     expect(summarizeError('')).toBe('unknown error')
   })
   it('stored reading notes never carry a local path', () => {
     const st = readingInsert({
       v: 1, id: 'k', campaignId: '24279250691', kind: 'daily', readAt: 'x', etDate: '2026-09-30', spendThroughEt: null, cumulativeSpend: null,
-      thresholds: [], complete: false, rules: null, proposal: null, decision: null, counts: {}, notes: ['incomplete: wrangler not installed at C:\\Users\\msant\\dev\\gss\\node_modules\\wrangler\\bin\\wrangler.js'],
+      thresholds: [], complete: false, rules: null, proposal: null, decision: null, counts: {}, notes: ['incomplete: wrangler not installed at C:\\Users\\example\\dev\\gss\\node_modules\\wrangler\\bin\\wrangler.js'],
     })
     expect(JSON.parse(st.binds[14] as string)).toEqual(['incomplete: wrangler not installed at <path>'])
   })

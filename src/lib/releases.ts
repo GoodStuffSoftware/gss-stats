@@ -9,7 +9,7 @@
 // (confirmed live 14:31 UTC) — the SAME date as lib/popupEvents.ts's
 // TRACKING_ACTIVATION_DATE_ET, so this reads that constant rather than duplicating it.
 //
-// SOURCING (2026-09-26 review, read-only against C:\Users\msant\dev\best-sudoku — no
+// SOURCING (2026-09-26 review, read-only against a local best-sudoku checkout — no
 // checkout/commit there): dates + notes are drawn from that repo's CHANGELOG.md (Keep a
 // Changelog format, "documents what shipped per version" per its own header), cross-checked
 // against `git for-each-ref refs/tags` creatordates, which agree closely for this window.

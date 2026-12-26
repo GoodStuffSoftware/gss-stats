@@ -2,7 +2,7 @@
 
 Branch `feat/report-coach-count`, commit `dfcff4fd10acabda4e9738338a4046cf49363477`
 (diff `origin/main..dfcff4fd`, 7 files). Reviewer checkout (detached, no commits):
-`C:/Users/msant/dev/gss-stats-wt-coachcount-review`.
+`~/dev/gss-stats-wt-coachcount-review`.
 
 VERDICT: FIX
 
@@ -96,7 +96,7 @@ The review ran partially (see "Not completed").
 
 ## Commands run
 
-In `C:/Users/msant/dev/gss-stats-wt-coachcount-review` (detached at dfcff4fd, `npm ci` done):
+In `~/dev/gss-stats-wt-coachcount-review` (detached at dfcff4fd, `npm ci` done):
 
 - `npx vitest run scripts/ads-reads src/lib/adsRules.test.ts`: 19 files, 487 tests, all pass.
 - `npm run typecheck:scripts`: clean (both tsconfigs).

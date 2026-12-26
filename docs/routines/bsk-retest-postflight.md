@@ -40,24 +40,24 @@ the Bash tool is Git Bash (PowerShell also works); never WSL.
 
 ## Step 0: checkout
 
-Same dedicated checkout as the morning read, `C:\Users\msant\dev\gss-stats-ads-routine` (see
+Same dedicated checkout as the morning read, `%USERPROFILE%\dev\gss-stats-ads-routine` (see
 `bsk-retest-morning-read.md` for the one-time setup):
 
 ```bash
-git -C C:/Users/msant/dev/gss-stats-ads-routine status --porcelain
-git -C C:/Users/msant/dev/gss-stats-ads-routine fetch origin
-git -C C:/Users/msant/dev/gss-stats-ads-routine checkout --detach origin/main
-npm --prefix C:/Users/msant/dev/gss-stats-ads-routine ci --no-audit --no-fund
+git -C ~/dev/gss-stats-ads-routine status --porcelain
+git -C ~/dev/gss-stats-ads-routine fetch origin
+git -C ~/dev/gss-stats-ads-routine checkout --detach origin/main
+npm --prefix ~/dev/gss-stats-ads-routine ci --no-audit --no-fund
 ```
 
 If `status --porcelain` prints anything, stop and report it; never discard changes.
 
 ## Step 1: run the read
 
-From `C:\Users\msant\dev\gss-stats-ads-routine`, with this run's stage:
+From `%USERPROFILE%\dev\gss-stats-ads-routine`, with this run's stage:
 
 ```bash
-npm run -s ads:postflight-read -- --stage <wrapup|day15|day30|day60|december> --campaign 24279250691 --cf-token-file C:/Users/msant/dev/cf-token.txt --firebase-sa C:/Users/msant/.firebase/service-accounts/best-sudoku-prod.json
+npm run -s ads:postflight-read -- --stage <wrapup|day15|day30|day60|december> --campaign 24279250691 --cf-token-file ~/dev/cf-token.txt --firebase-sa ~/.firebase/service-accounts/best-sudoku-prod.json
 ```
 
 If the report says the stage is **not due yet** → stop, unless `notify.push` is true: then

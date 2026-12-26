@@ -44,7 +44,7 @@ export const ADS_SA_ID = 'gss-ads-reads-ads'
  * account with googleads.googleapis.com enabled; the mint re-verifies it from the client id. */
 export const EXPECTED_ADS_PROJECT = 'best-sudoku-17306'
 export const ADS_API_SERVICE = 'googleads.googleapis.com'
-/** The Cloudflare admin token file (read into memory only): CF_TOKEN_FILE, else ~/dev/cf-token.txt. */
+/** The Cloudflare admin token file (read into memory only): CF_TOKEN_FILE, else the default below. */
 export const CF_TOKEN_FILE = process.env.CF_TOKEN_FILE?.trim() || path.join(os.homedir(), 'dev', 'cf-token.txt')
 export const CF_TOKEN_NAME = 'gss-ads-reads-cloud-d1'
 export const CF_PERMISSION_GROUPS = ['D1 Read', 'D1 Write'] as const

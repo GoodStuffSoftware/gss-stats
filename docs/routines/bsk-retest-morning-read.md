@@ -68,19 +68,19 @@ Never delete or edit a scheduled task yourself.
 ## Step 0: checkout
 
 The routine runs from a dedicated, detached checkout of gss-stats `main` (the lead creates it
-once, see the end of this file): `C:\Users\msant\dev\gss-stats-ads-routine`.
+once, see the end of this file): `%USERPROFILE%\dev\gss-stats-ads-routine`.
 
 ```bash
-git -C C:/Users/msant/dev/gss-stats-ads-routine status --porcelain
+git -C ~/dev/gss-stats-ads-routine status --porcelain
 ```
 
 If that prints anything, stop and report "routine checkout has local changes" (never discard
 them). Otherwise update it to the latest `main` and install exactly the locked dependencies:
 
 ```bash
-git -C C:/Users/msant/dev/gss-stats-ads-routine fetch origin
-git -C C:/Users/msant/dev/gss-stats-ads-routine checkout --detach origin/main
-npm --prefix C:/Users/msant/dev/gss-stats-ads-routine ci --no-audit --no-fund
+git -C ~/dev/gss-stats-ads-routine fetch origin
+git -C ~/dev/gss-stats-ads-routine checkout --detach origin/main
+npm --prefix ~/dev/gss-stats-ads-routine ci --no-audit --no-fund
 ```
 
 If `git fetch origin` fails (network, auth, anything), **stop here** and push Mike ONE push:
@@ -91,12 +91,12 @@ code that no longer matches the live thresholds, kill rules or Play bucket, sile
 
 ## Step 1: run the read
 
-From `C:\Users\msant\dev\gss-stats-ads-routine`, with stdout redirected to a file in this
+From `%USERPROFILE%\dev\gss-stats-ads-routine`, with stdout redirected to a file in this
 session's scratchpad directory (`<scratchpad>` below; `<ET date>` is today's ET date) and
 stderr to a sibling `.err`:
 
 ```bash
-npm run -s ads:morning-read -- --campaign 24279250691 --cf-token-file C:/Users/msant/dev/cf-token.txt --firebase-sa C:/Users/msant/.firebase/service-accounts/best-sudoku-prod.json --play-sa C:/Users/msant/.google-play/service-accounts/best-sudoku-prod.json > <scratchpad>/morning-read-<ET date>.out 2> <scratchpad>/morning-read-<ET date>.err
+npm run -s ads:morning-read -- --campaign 24279250691 --cf-token-file ~/dev/cf-token.txt --firebase-sa ~/.firebase/service-accounts/best-sudoku-prod.json --play-sa ~/.google-play/service-accounts/best-sudoku-prod.json > <scratchpad>/morning-read-<ET date>.out 2> <scratchpad>/morning-read-<ET date>.err
 ```
 
 Read the `.out` file for Steps 2-8: it is the full output, and Step 8 builds the report page
@@ -290,7 +290,7 @@ Two records, both required, in this order. If either step fails, stop and push M
 skip it, and never retry more than once.
 
 1. **Raw JSON.** Write the run's full `----- JSON -----` block to
-   `C:\Users\msant\dev\best-sudoku-ads-next\docs\marketing\google-ads\retest\data\<ET
+   `%USERPROFILE%\dev\best-sudoku-ads-next\docs\marketing\google-ads\retest\data\<ET
    date>.json` in the worktree below (create the `data/` directory if it does not exist yet).
 2. **Review doc entry.** Append one entry to the end of
    `docs/marketing/google-ads/retest/review-2026-09.md` in the same worktree, under its
@@ -301,11 +301,11 @@ skip it, and never retry more than once.
    header once if unsure, but never invent a different shape and never edit an earlier entry;
    a correction gets its own new dated entry.
 
-Both files live in the worktree `C:\Users\msant\dev\best-sudoku-ads-next`, branch
+Both files live in the worktree `%USERPROFILE%\dev\best-sudoku-ads-next`, branch
 `docs/ads-next-campaign`. Before writing:
 
 ```bash
-git -C C:/Users/msant/dev/best-sudoku-ads-next status --porcelain
+git -C ~/dev/best-sudoku-ads-next status --porcelain
 ```
 
 If that prints anything NOT under `docs/marketing/google-ads/retest/`, stop and report
@@ -313,16 +313,16 @@ If that prints anything NOT under `docs/marketing/google-ads/retest/`, stop and 
 into a dirty tree outside your own path. Otherwise:
 
 ```bash
-git -C C:/Users/msant/dev/best-sudoku-ads-next pull --ff-only origin docs/ads-next-campaign
+git -C ~/dev/best-sudoku-ads-next pull --ff-only origin docs/ads-next-campaign
 ```
 
 Write both files, then stage ONLY the two files you just wrote (never `git add -A` or `git
 add .` in this worktree):
 
 ```bash
-git -C C:/Users/msant/dev/best-sudoku-ads-next add docs/marketing/google-ads/retest/data/<ET date>.json docs/marketing/google-ads/retest/review-2026-09.md
-git -C C:/Users/msant/dev/best-sudoku-ads-next commit -F <a temp file with the commit message>
-git -C C:/Users/msant/dev/best-sudoku-ads-next push origin docs/ads-next-campaign
+git -C ~/dev/best-sudoku-ads-next add docs/marketing/google-ads/retest/data/<ET date>.json docs/marketing/google-ads/retest/review-2026-09.md
+git -C ~/dev/best-sudoku-ads-next commit -F <a temp file with the commit message>
+git -C ~/dev/best-sudoku-ads-next push origin docs/ads-next-campaign
 ```
 
 Commit message: `docs(ads): retest audit trail <ET date>` with the Step 5 narrative headline
@@ -401,8 +401,8 @@ Mike's household.
 ## One-time setup (lead, before the first run)
 
 ```bash
-git -C C:/Users/msant/dev/gss-stats worktree add --detach C:/Users/msant/dev/gss-stats-ads-routine origin/main
-npm --prefix C:/Users/msant/dev/gss-stats-ads-routine ci --no-audit --no-fund
+git -C ~/dev/gss-stats worktree add --detach ~/dev/gss-stats-ads-routine origin/main
+npm --prefix ~/dev/gss-stats-ads-routine ci --no-audit --no-fund
 ```
 
 The store (`gss-stats-ads`) already exists with its schema applied; the dashboard picks up its
