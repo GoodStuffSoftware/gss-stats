@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.109.0] — 2027-01-02
+
 ### Added
 
 - **Suggested business categories.** New business purchases are filed from your past business filings or the bank's own category, and purchases already waiting get the same once.
