@@ -310,6 +310,22 @@ describe('business accounts', () => {
       .toEqual([['sc-advertising', 1, 'suggested'], ['bu-client', 1, 'suggested'], ['sc-meals', 0, 'applied']])
   })
 
+  it('a business row its receipt cannot file takes no candidate slot', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    const row = (items: Array<[string, number, string | null]>, txn: Partial<Record<string, unknown>> = {}, posted_date = '2026-12-03') =>
+      make({ items, txn: { account_id: 'biz', category_id: null, category_source: 'none', posted_date, ...txn } })
+    row([['A', 1234, 'groceries']])
+    row([['A', 1234, null]])
+    row([['A', 600, 'dining'], ['B', 634, 'shopping']])
+    row([['A', 1234, 'dining']], { category_id: 'sc-advertising', category_source: 'rule', review_reason: 'amount_out_of_band' })
+    const atShare = row([['A', 800, 'dining'], ['B', 200, 'groceries']], {}, '2026-12-01')
+    const kept = row([['A', 1234, 'dining']], { category_id: 'sc-meals', category_source: 'rule', review_reason: 'amount_out_of_band' }, '2026-12-01')
+    // A limit of two: the four newer rows would fill it if they took slots.
+    const found = await db.d1.prepare(Z.RESOLVE_CANDIDATES_SQL).bind('2026-01-01', null, 90, 200, 2).all<{ txn_id: string }>()
+    expect(found.results.map((r) => r.txn_id).sort()).toEqual([atShare.txn, kept.txn].sort())
+    expect(await run()).toMatchObject({ considered: 2, settled: 2, capped: false })
+  })
+
   it('a personal row never takes a business category, and the candidate read marks a business row', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
     db.exec(`INSERT INTO categories (id, label, sort) VALUES ('bu-supplies', 'Supplies', 200)`)
@@ -451,6 +467,12 @@ describe('household parity with the settle on main', () => {
     const { main, now } = await both(crowd(Z.MAX_SETTLES + 10, 20), [{}, {}])
     expect(now.map((s) => s.home)).toEqual(main.map((s) => s.home))
     expect(now.map(settledHome)).toEqual([Z.MAX_SETTLES, Z.MAX_SETTLES + 10])
-    expect(now.map((s) => s.workSettled)).toEqual([0, 20])
+    expect(now.map((s) => s.workSettled)).toEqual([20, 20])
+  })
+
+  it('business rows have a settle limit of their own, used up household limit or not', async () => {
+    const { main, now } = await both(crowd(Z.MAX_SETTLES + 10, Z.MAX_BUSINESS_SETTLES + 10), [{}, {}])
+    expect(now.map((s) => s.home)).toEqual(main.map((s) => s.home))
+    expect(now.map((s) => s.workSettled)).toEqual([Z.MAX_BUSINESS_SETTLES, Z.MAX_BUSINESS_SETTLES + 10])
   })
 })

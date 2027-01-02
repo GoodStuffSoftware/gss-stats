@@ -1,5 +1,5 @@
 // FROZEN copy of workers/receipts/src/settle.ts as on main at 0.111.0 (0defdd7f), only the import paths changed. It is the reference for
-// settleParity.test.ts: household rows must be written exactly as this wrote them. Do not edit; delete it with that test when the household
+// the parity tests in ../settle.test.ts: household rows must be written exactly as this wrote them. Do not edit; delete it with that test when the household
 // settle rules are meant to change.
 // Settling Needs-review rows (plan: receipts-email-first, section 2; review B2, B3, B4, S1, S4, N2).
 // The one place the receipts Worker writes `transactions` besides autoApplyMatches. It reads STORED suggestions (it never re-runs the matcher),

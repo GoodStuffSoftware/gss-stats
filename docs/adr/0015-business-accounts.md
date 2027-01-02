@@ -32,7 +32,7 @@ all accounts.
    receipts. A payment of the same amount going back the other way on the same account
    within 30 days (a bounce or a refund) comes off the draw or contribution it reverses, marked returned. The money back
    may be stored as a payment or loan advance, or, for a draw, as a refund or income. A refund or income row counts as a
-   return only under the payment's name (merchant, else description; case and spacing ignored), so client pay and shop
+   return only under the payment's name (merchant, else description; case, spacing, last-4 digits and reference numbers ignored), so client pay and shop
    refunds of the same amount stay what they are. A payment service's name (Zelle, Venmo, Cash App, PayPal) or Unknown
    never matches, as it names no one payee. A matched one is counted once: it comes off the draw and is left out of
    the year's gross receipts and expense lines. The month pie and lists run no match and still net such a refund. The 30 days reach into the year before, so a January return of a December
@@ -51,8 +51,8 @@ all accounts.
    arrives, by a rule, by Apply to similar, by hand or by an email receipt (decision 9).
 9. A receipt files a business row on the Schedule C line of its item hint only, never from household rules or seller
    history. The settle never replaces a business category already on the row: a different line leaves it in review. The Needs-review settle ([ADR 0013](0013-receipt-email-lookup.md)) reads both purposes in one query: up to 200
-   household rows come first, then up to 50 business rows of their own, so business rows take neither a household row's
-   place nor one of the 50 settles a call makes.
+   household rows come first, then up to 50 business rows of their own, so business rows take no household row's
+   place, and each side has its own 50 settles a call. A business row whose receipt cannot file it takes no place in its 50.
    That read uses `idx_txn_review` and keyed lookups, with no table scan (`EXPLAIN QUERY PLAN` on a local D1). It visits every
    review row of its window: 14 days on the hourly call, 365 days on the first call of a day and on a mail run's call, at
    about 12 rows read each. With N14 and N365 review rows in those windows, a day of 23 hourly, one daily and two mail-run

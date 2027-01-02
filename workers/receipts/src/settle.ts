@@ -8,10 +8,11 @@
 //    never counts a settle as evidence and recategorize skips the row (any receipt_matches row excludes it).
 //  - A row that was ever settled and undone is never settled again (receipt_review_applies).
 //  - D1 read budget: one candidate read for both purposes (idx_txn_review, then idx_match_txn), one receipts read, one items read, and the
-//    rules and history reads only when a household candidate needs them. At most MAX_SETTLES settles per call; stops at the caller's deadline.
+//    rules and history reads only when a household candidate needs them. At most MAX_SETTLES household settles and, on their own,
+//    MAX_BUSINESS_SETTLES business settles per call; stops at the caller's deadline.
 //  - No private data in logs: counts and fixed codes only.
 import { HINT_MIN_SHARE, SETTLE_MIN_SCORE, SETTLE_REASONS, NEVER_SETTLE_REASONS, chooseSettleCategory, isSettleEligible, sellerIdentity, type OptInRules, type SettleCandidate, type SettleChoice } from '../../../src/lib/budget/receiptResolve'
-import { BUSINESS_CAT_SQL, businessHint, isBusinessCategory, purposeFits } from '../../../src/lib/budget/business'
+import { BUSINESS_CAT_SQL, HINT_TO_LINE, businessHint, isBusinessCategory, purposeFits } from '../../../src/lib/budget/business'
 import { AUTO_MIN_SCORE, hintShare, type ReceiptItem } from '../../../src/lib/budget/receiptMatch'
 import { HISTORY_SQL, RULES_SQL, historyArgs, historyFromRows, rulesOf } from '../../../src/lib/budget/historyRead'
 import { addDays } from '../../../src/lib/budget/dates'
@@ -22,8 +23,10 @@ import { ACTOR, AUTO_ROW_GUARD, ITEMS_SQL, nextStamp } from './store'
 
 /** RECEIPTS_REVIEW_AUTO_APPLY: only the string "1" turns the settle on. */
 export const reviewAutoApplyEnabled = (v: string | undefined | null): boolean => v === '1'
-/** Most settles one call makes. */
+/** Most household settles one call makes. */
 export const MAX_SETTLES = 50
+/** Most business settles one call makes, counted apart from the household ones. */
+export const MAX_BUSINESS_SETTLES = 50
 /** Most household candidates one call reads (the rest wait for the next call). */
 export const MAX_CANDIDATES = 200
 /** Business rows have their own share of the read, so they never take a household row's place. */
@@ -54,13 +57,24 @@ export const SETTLE_REASON_SQL = `(t.review_reason IN (${qs(SETTLE_REASONS)})
 export const OPT_IN_SQL = `SELECT s.rule_id AS rule_id, mr.review_reason AS review_reason FROM receipt_settle_rules s JOIN merchant_rules mr ON mr.id = s.rule_id
 WHERE mr.review = 1 AND mr.active = 1`
 
+const ITEM_CENTS = 'abs(coalesce(amount_cents, 0))'
+/**
+ * businessChoice's test in SQL, so a business row its receipt cannot file takes no business candidate slot: one hint that has a line
+ * holds HINT_MIN_SHARE of the item amounts, and a business category already on the row is that line. receipt_items by primary key.
+ */
+const BUSINESS_LINE_SQL = `EXISTS (SELECT 1 FROM receipt_items i WHERE i.receipt_id = m.receipt_id GROUP BY i.category_hint
+    HAVING i.category_hint IN (${qs(Object.keys(HINT_TO_LINE))}) AND sum(${ITEM_CENTS}) > 0
+      AND sum(${ITEM_CENTS}) * 1.0 / (SELECT sum(${ITEM_CENTS}) FROM receipt_items WHERE receipt_id = m.receipt_id) >= ${HINT_MIN_SHARE}
+      AND (coalesce(${BUSINESS_CAT_SQL('t.category_id')}, 0) = 0
+        OR t.category_id = CASE i.category_hint ${Object.entries(HINT_TO_LINE).map(([h, l]) => `WHEN '${h}' THEN '${l}'`).join(' ')} END))`
+
 /**
  * Candidates: a review row (not pending, not manual) with ONE open suggested match, to an email receipt, rule 'exact', Strong, whole amount, that
  * is also the receipt's only open match, and no earlier settle or undo of the row (S1). ?1 posted-date floor, ?2 JSON txn ids or NULL, ?3 min
  * score, ?4 household limit, ?5 business limit. idx_txn_review, then idx_match_txn; the receipt joins on its primary key. `business` = 1 marks a
  * business account's row: it settles on the receipt's Schedule C line only, never on household rules or history. Each side is numbered on its
- * own, newest first (rowid breaks a tie, the index's own order), and household rows come back first, so business rows take neither a household
- * row's place in the read nor one of the call's settles.
+ * own, newest first (rowid breaks a tie, the index's own order), and household rows come back first, so business rows never take a household
+ * row's place in the read. A business row with no line to take is left out before the numbering.
  */
 export const RESOLVE_CANDIDATES_SQL = `SELECT * FROM (SELECT t.id AS txn_id, t.account_id, t.amount_cents, t.kind, t.kind_source, t.category_id, t.category_source, t.rule_id, t.confidence,
        t.review_reason, t.updated_at, t.pending, t.needs_review, t.merchant_key, t.merchant_name,
@@ -78,7 +92,8 @@ WHERE t.needs_review = 1 AND t.pending = 0 AND t.posted_date >= ?1
   AND m.rule = 'exact' AND m.score >= ?3 AND m.share_cents = abs(t.amount_cents)
   AND NOT EXISTS (SELECT 1 FROM receipt_matches o WHERE o.txn_id = t.id AND o.status IN ('suggested','applied') AND o.id <> m.id)
   AND NOT EXISTS (SELECT 1 FROM receipt_matches o WHERE o.receipt_id = m.receipt_id AND o.status IN ('suggested','applied') AND o.id <> m.id)
-  AND NOT EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.txn_id = t.id))
+  AND NOT EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.txn_id = t.id)
+  AND (t.account_id NOT IN (SELECT id FROM accounts WHERE purpose = 'business') OR ${BUSINESS_LINE_SQL}))
 WHERE rn <= CASE business WHEN 1 THEN ?5 ELSE ?4 END
 ORDER BY business, rn`
 
@@ -120,12 +135,13 @@ export interface SettleOptions {
   txnIds?: readonly string[]
   /** Date.now() deadline: no new row is started after it. */
   deadlineMs?: number
+  /** Replaces both per-call limits; household and business rows are still counted apart. */
   maxSettles?: number
 }
 export interface SettleResult {
   considered: number
   settled: number
-  /** True when MAX_SETTLES or the deadline stopped the call with candidates left (the daily tier then runs again next tick). */
+  /** True when a settle limit or the deadline stopped the call with candidates left (the daily tier then runs again next tick). */
   capped: boolean
 }
 
@@ -189,9 +205,13 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
   const args = historyArgs(home.map((c) => sn(c.r_merchant)).filter((x) => sellerIdentity(x) !== null), rules)
   if (args) history = historyFromRows((await db.prepare(HISTORY_SQL).bind(JSON.stringify(args.keys), JSON.stringify(args.names)).all<Row>()).results)
 
-  const maxSettles = opts.maxSettles ?? MAX_SETTLES
+  // Household first (the read's order), and each side has its own limit.
+  const household = { left: opts.maxSettles ?? MAX_SETTLES }
+  const business = { left: opts.maxSettles ?? MAX_BUSINESS_SETTLES }
   for (const c of eligible) {
-    if (out.settled >= maxSettles || (opts.deadlineMs !== undefined && Date.now() >= opts.deadlineMs)) { out.capped = true; break }
+    if (opts.deadlineMs !== undefined && Date.now() >= opts.deadlineMs) { out.capped = true; break }
+    const side = Number(c.business) === 1 ? business : household
+    if (side.left <= 0) { out.capped = true; continue }
     const items = itemsBy.get(s(c.receipt_id)) ?? []
     const choice = Number(c.business) === 1
       ? businessChoice(items, sn(c.category_id), categoryIds)
@@ -207,7 +227,7 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
       const res = await db.batch([
         b(SETTLE_TXN_SQL, 7), b(SETTLE_MATCH_SQL, 6), b(SETTLE_RECEIPT_SQL, 7), b(SETTLE_AUDIT_SQL, 8), b(SETTLE_STASH_SQL, 13), b(SETTLE_LOOKUP_SQL, 4),
       ])
-      if ((res[0].meta?.changes ?? 0) > 0) out.settled++
+      if ((res[0].meta?.changes ?? 0) > 0) { out.settled++; side.left-- }
     } catch (e) {
       // A constraint (another receipt applied to the row meanwhile) rolls this row back; the rest go on. A missing table means migration 0013 is not applied.
       if (/no such (table|column)/i.test(e instanceof Error ? e.message : '')) log('settle_schema_old', {}, 'schema_old')
