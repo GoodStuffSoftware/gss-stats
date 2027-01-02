@@ -512,7 +512,7 @@ const emptyText = computed(() =>
             <span v-if="protectedOf(row)" class="rr-sub rr-kept-note" data-testid="rr-kept-note">The category stays as you set it. You can change it on the transaction.</span>
             <template v-else>
               <span class="rr-cat-lab rr-apply-lab">Category to apply</span>
-              <CategorySelect :value="chosenFor(row)" :options="optionsFor(row)" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
+              <CategorySelect :value="chosenFor(row)" :options="optionsFor(row)" :purpose="bestOf(row)!.txn.accountPurpose" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
             </template>
           </div>
         </template>

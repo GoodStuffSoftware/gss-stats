@@ -50,7 +50,8 @@ const place = ref<Record<string, string>>({})
 
 const selectedLabel = computed(() => props.options.find((o) => o.value === props.value)?.label ?? '')
 const needle = computed(() => query.value.trim().replace(/\s+/g, ' ').toLocaleLowerCase())
-const isCategory = (v: string) => v !== '' && !v.startsWith('kind:')
+// Not a category, so listed for either purpose: empty, a kind choice (`kind:`) or a caller's own choice such as Keep (`__`).
+const isCategory = (v: string) => v !== '' && !v.startsWith('kind:') && !v.startsWith('__')
 const listed = computed(() => props.options.filter((o) => o.value === props.value || !isCategory(o.value) || isBusinessCategory(o.value) === business.value))
 const matches = computed(() => (needle.value ? listed.value.filter((o) => o.label.toLocaleLowerCase().includes(needle.value)) : listed.value))
 

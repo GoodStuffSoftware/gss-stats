@@ -306,11 +306,13 @@ describe('Suggested rows: both categories, the picker and the default', () => {
     routes['GET /api/budget/email/receipts?status=suggested'] = [{ body: { receipts: [receipt(1, [work])], nextCursor: null } }]
     routes['GET /api/budget/meta'] = [{ body: META }]
     const line = { id: 'sc-supplies', label: 'Supplies', color: null, sort: 900, parentId: null, taxLine: '22' }
-    wrapper = mount(ReceiptsReview as never, { attachTo: document.body, props: { categories: [...META.categories, line] } } as never) as unknown as VueWrapper
+    // A line the receipt did not suggest: the picker must list it too, not only the current value.
+    const other = { id: 'sc-advertising', label: 'Advertising', color: null, sort: 800, parentId: null, taxLine: '8' }
+    wrapper = mount(ReceiptsReview as never, { attachTo: document.body, props: { categories: [...META.categories, other, line] } } as never) as unknown as VueWrapper
     await flushPromises()
     expect(wrapper.get('[data-testid="rr-cat-suggested"]').text()).toContain('Line 22 · Supplies')
     await combo().trigger('click')
-    expect(optionTexts()).toEqual(['Keep current category', 'Line 22 · Supplies'])
+    expect(optionTexts()).toEqual(['Keep current category', 'Line 8 · Advertising', 'Line 22 · Supplies'])
   })
 
   it('shows the current and the suggested category when they differ', async () => {
