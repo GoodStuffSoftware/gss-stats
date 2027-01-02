@@ -51,9 +51,16 @@ async function mountDetail(props: Partial<{ accountId: string; canEdit: boolean;
   return w
 }
 const puts = () => fetchMock.mock.calls.filter((c) => c[1]?.method === 'PUT')
+// Dates in a past year are shown with the year, so the clock is held inside the fixtures' year. Only
+// Date is faked: flushPromises needs the real timers.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-15T12:00:00'))
+})
 afterEach(() => {
   while (mounted.length) mounted.pop()!.unmount()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 describe('DebtDetail: what it shows', () => {
