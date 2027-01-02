@@ -298,6 +298,18 @@ describe('business accounts', () => {
     expect(matchStatus(done.match)).toBe('applied')
   })
 
+  it('a business category already on a row is kept: another line leaves it in review', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    db.exec(`INSERT INTO categories (id, label, sort) VALUES ('bu-client', 'Client lunches', 200)`)
+    const filed = (category_id: string) => make({ txn: { account_id: 'biz', category_id, category_source: 'rule', review_reason: 'amount_out_of_band' } })
+    const other = filed('sc-advertising')
+    const child = filed('bu-client')
+    const same = filed('sc-meals')
+    expect((await run()).settled).toBe(1)
+    expect([other, child, same].map((m) => [txnRow(m.txn).category_id, txnRow(m.txn).needs_review, matchStatus(m.match)]))
+      .toEqual([['sc-advertising', 1, 'suggested'], ['bu-client', 1, 'suggested'], ['sc-meals', 0, 'applied']])
+  })
+
   it('a personal row never takes a business category, and the candidate read marks a business row', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
     db.exec(`INSERT INTO categories (id, label, sort) VALUES ('bu-supplies', 'Supplies', 200)`)

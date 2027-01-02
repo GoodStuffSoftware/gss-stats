@@ -4,6 +4,7 @@
 import { isLineId } from './business'
 import { storeNameKey } from './merchant'
 import { normalizeDescription } from './normalize'
+import { sellerIdentity } from './receiptResolve'
 import { UNCATEGORIZED, type BusinessLine, type BusinessMove, type BusinessMoveType, type BusinessYearResponse, type IsoDate } from './types'
 
 /** Goes with every tax figure this page shows. */
@@ -31,8 +32,9 @@ const TRANSFER_KINDS: readonly string[] = ['transfer', 'transfer_external']
 /** Money back that the classifier does not call a payment. It can only reverse a draw to the same name; on its own it is in no bucket. */
 const MONEY_BACK_KINDS: readonly string[] = ['refund', 'income']
 
-/** A row's name (merchant, else description) as a money-back match compares it; '' when there is none. */
-const nameKey = (label: string): string => storeNameKey(normalizeDescription(label).clean)
+/** A row's name (merchant, else description) as a money-back match compares it; '' when there is none, or when it names no one
+ *  merchant: a payment service (the name is Zelle or Venmo, never the payee) or Unknown. */
+const nameKey = (label: string): string => (sellerIdentity(label) ? storeNameKey(normalizeDescription(label).clean) : '')
 
 /**
  * The rows that count, each with its type. A transfer always counts. A row (the read gives only those with a household or no

@@ -11,7 +11,7 @@
 //    rules and history reads only when a household candidate needs them. At most MAX_SETTLES settles per call; stops at the caller's deadline.
 //  - No private data in logs: counts and fixed codes only.
 import { HINT_MIN_SHARE, SETTLE_MIN_SCORE, SETTLE_REASONS, NEVER_SETTLE_REASONS, chooseSettleCategory, isSettleEligible, sellerIdentity, type OptInRules, type SettleCandidate, type SettleChoice } from '../../../src/lib/budget/receiptResolve'
-import { BUSINESS_CAT_SQL, businessHint, purposeFits } from '../../../src/lib/budget/business'
+import { BUSINESS_CAT_SQL, businessHint, isBusinessCategory, purposeFits } from '../../../src/lib/budget/business'
 import { AUTO_MIN_SCORE, hintShare, type ReceiptItem } from '../../../src/lib/budget/receiptMatch'
 import { HISTORY_SQL, RULES_SQL, historyArgs, historyFromRows, rulesOf } from '../../../src/lib/budget/historyRead'
 import { addDays } from '../../../src/lib/budget/dates'
@@ -217,11 +217,13 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
   return out
 }
 
-/** A business row's settle: the line of the receipt's dominant item hint, for a clear basket only. */
+/** A business row's settle: the line of the receipt's dominant item hint, for a clear basket only. A business category already
+ *  on the row (a rule's, history's) is never replaced: a different line leaves the row in review. */
 function businessChoice(items: readonly ReceiptItem[], current: string | null, categoryIds: ReadonlySet<string>): SettleChoice | null {
   const { hint, share } = hintShare(items)
   const line = share >= HINT_MIN_SHARE ? businessHint(hint) : null
-  return line && categoryIds.has(line) ? { categoryId: line, basis: line === current ? 'kept' : 'receipt_hint' } : null
+  if (!line || !categoryIds.has(line) || (isBusinessCategory(current) && current !== line)) return null
+  return { categoryId: line, basis: line === current ? 'kept' : 'receipt_hint' }
 }
 
 /** Which tier this tick runs: 'daily' the first tick of each UTC day (KV `settle/day`; without KV, the 04:xx UTC tick), else 'tick'. */

@@ -94,6 +94,8 @@ describe('business year to date', () => {
     expect(back('Example Card', 'Example Client')).toBe(400)
     expect(back('', '')).toBe(400)
     expect(back('Example Card', '')).toBe(400)
+    // A payment service or Unknown names no one payee, so client pay by the same service stays client pay.
+    for (const name of ['Zelle', 'Venmo', 'Cash App', 'Paypal', 'Unknown']) expect(back(name, name), name).toBe(400)
   })
 
   it('carries the unlinked mark onto the move', () => {
