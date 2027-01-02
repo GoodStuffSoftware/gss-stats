@@ -301,6 +301,18 @@ describe('Suggested rows: both categories, the picker and the default', () => {
     await wrapper!.findAll('[role="option"]').find((o) => o.text() === label)!.trigger('click')
   }
 
+  it('a business row offers business categories only and names the suggested line', async () => {
+    const work = match(1, { proposedCategoryId: 'sc-supplies', txn: { ...match(1).txn, accountPurpose: 'business' } })
+    routes['GET /api/budget/email/receipts?status=suggested'] = [{ body: { receipts: [receipt(1, [work])], nextCursor: null } }]
+    routes['GET /api/budget/meta'] = [{ body: META }]
+    const line = { id: 'sc-supplies', label: 'Supplies', color: null, sort: 900, parentId: null, taxLine: '22' }
+    wrapper = mount(ReceiptsReview as never, { attachTo: document.body, props: { categories: [...META.categories, line] } } as never) as unknown as VueWrapper
+    await flushPromises()
+    expect(wrapper.get('[data-testid="rr-cat-suggested"]').text()).toContain('Line 22 · Supplies')
+    await combo().trigger('click')
+    expect(optionTexts()).toEqual(['Keep current category', 'Line 22 · Supplies'])
+  })
+
   it('shows the current and the suggested category when they differ', async () => {
     await mountList([receipt(1, [bankHome()])])
     expect(byId('rr-cat-current').text()).toContain('Home')

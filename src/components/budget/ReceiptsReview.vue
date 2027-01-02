@@ -12,9 +12,9 @@ import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
 import ReceiptLightbox from './ReceiptLightbox.vue'
 import CategorySelect from './CategorySelect.vue'
-import { isBusinessCategory } from '../../lib/budget/business'
+import { isBusinessCategory, lineLabel } from '../../lib/budget/business'
 import { formatCents } from '../../lib/budget/money'
-import { receiptText } from '../../lib/budget/tableModel'
+import { categoryOptions, receiptText } from '../../lib/budget/tableModel'
 import { receiptLabel, type ReceiptView } from '../../lib/budget/receiptView'
 import {
   applyReceipts,
@@ -99,11 +99,17 @@ const amountLine = (r: ReceiptRow): string | null => {
   return diff === 0 ? 'Amount matches' : `Bank amount differs by ${formatCents(diff)}`
 }
 
-const categoryLabel = (id: string | null) => props.categories.find((c) => c.id === id)?.label ?? 'No category'
-// Receipts only match personal accounts, so the picker lists no business category (ADR 0015).
+const categoryLabel = (id: string | null) => {
+  const c = props.categories.find((x) => x.id === id)
+  return c ? lineLabel(c.label, c.taxLine) : 'No category'
+}
+// A row takes only its own purpose's categories (ADR 0015): a business row lists the Schedule C lines and what is under them.
 const categoryChoices = computed(() => props.categories.filter((c) => !isBusinessCategory(c.id)).sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label)).map((c) => ({ value: c.id, label: c.label })))
 /** The picker's choices for an unprotected row: Keep first, then every category. */
 const pickerOptions = computed(() => [{ value: KEEP, label: 'Keep current category' }, ...categoryChoices.value])
+const businessOptions = computed(() => [{ value: KEEP, label: 'Keep current category' },
+  ...categoryOptions(props.categories, undefined, 'business').filter((o) => isBusinessCategory(o.value))])
+const optionsFor = (r: ReceiptRow) => (bestOf(r)?.txn.accountPurpose === 'business' ? businessOptions.value : pickerOptions.value)
 /** Who set the bank row's category by hand ('manual' or 'person_edit'), or null when nothing a person set would be overwritten. */
 const protectedOf = (r: ReceiptRow): string | null => bestOf(r)?.categoryProtectedBy ?? null
 /** A person-set category is always KEEP (the server never changes it, so there is no picker); otherwise the pick, else the receipt's proposal (KEEP when it has none). */
@@ -506,7 +512,7 @@ const emptyText = computed(() =>
             <span v-if="protectedOf(row)" class="rr-sub rr-kept-note" data-testid="rr-kept-note">The category stays as you set it. You can change it on the transaction.</span>
             <template v-else>
               <span class="rr-cat-lab rr-apply-lab">Category to apply</span>
-              <CategorySelect :value="chosenFor(row)" :options="pickerOptions" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
+              <CategorySelect :value="chosenFor(row)" :options="optionsFor(row)" color="transparent" :label="label" :disabled="disabled || busy" @change="commit" />
             </template>
           </div>
         </template>

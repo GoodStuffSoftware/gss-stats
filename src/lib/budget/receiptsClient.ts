@@ -44,6 +44,8 @@ export interface ReceiptMatchTxn {
   accountLabel: string | null
   categoryId: string | null
   categorySource: string | null
+  /** Set on a business account's row only: it takes business categories (ADR 0015). */
+  accountPurpose?: 'business'
   needsReview: boolean
   updatedAt: string
 }
