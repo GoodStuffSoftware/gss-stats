@@ -22,19 +22,19 @@ export const NONE_COLOR = PALETTE[7]
 /** The folded "Other" slice: lighter than NONE_COLOR so the two never read as the same thing. */
 export const OTHER_COLOR = '#C9C3B8'
 
-/** Categories in colour order: household before business (ADR 0015), each by `sort`, then label. Business rows go
- * last so a household category added after the Schedule C lines keeps the palette slot it would have had. */
+/** Categories in colour order: household before business (ADR 0015), each by `sort`, then label. */
 export function sortedCategories(categories: readonly Category[]): Category[] {
   return [...categories].sort(
     (a, b) => Number(isBusinessCategory(a.id)) - Number(isBusinessCategory(b.id)) || a.sort - b.sort || a.label.localeCompare(b.label),
   )
 }
 
-/** A category's colour: its own `color`, else a slot of the palette by its position in the sorted list.
+/** A category's colour: its own `color`, else a slot of the palette by its position among the sorted categories of its
+ * own side, household or business (ADR 0015), so adding one on either side moves no colour on the other.
  * `null`, '' and the uncategorized key give NONE_COLOR; an id not in the list gets the first slot. */
 export function categoryColor(categories: readonly Category[], id: string | null | undefined): string {
   if (!id || id === UNCATEGORIZED) return NONE_COLOR
-  const sorted = sortedCategories(categories)
+  const sorted = sortedCategories(categories.filter((c) => isBusinessCategory(c.id) === isBusinessCategory(id)))
   const i = sorted.findIndex((c) => c.id === id)
   const own = i >= 0 ? sorted[i].color : null
   return own ?? paletteSlot(i < 0 ? 0 : i)

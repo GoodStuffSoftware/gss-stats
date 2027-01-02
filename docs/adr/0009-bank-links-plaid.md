@@ -289,8 +289,8 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   counting the personal synced reads and the history reads. An account marked Business in
   the last 24 hours is read whole at each run, so a large account finishes at the following hourly slots. The synced candidate
   read walks `idx_txn_recat_sync_acct (account_id, posted_date)` (migration 0018) for personal accounts only, so an uncategorized
-  business row costs that read nothing: it is filed when it arrives, by a rule, by Apply to similar or by hand. So uncategorized
-  and older business rows add no daily reads, and business rows posted in the last 45 days add 2 each. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
+  business row costs that read nothing: it is filed when it arrives, by a rule, by Apply to similar or by hand. So a business
+  row older than 45 days adds no daily reads, and one posted within them adds 2, categorized or not. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
   searches) is pinned before and after `ANALYZE`.
 - **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
   made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,
