@@ -24,8 +24,10 @@ import { ACTOR, AUTO_ROW_GUARD, ITEMS_SQL, nextStamp } from './store'
 export const reviewAutoApplyEnabled = (v: string | undefined | null): boolean => v === '1'
 /** Most settles one call makes. */
 export const MAX_SETTLES = 50
-/** Most candidates one call reads (the rest wait for the next call). */
+/** Most household candidates one call reads (the rest wait for the next call). */
 export const MAX_CANDIDATES = 200
+/** Business rows have their own share of the read, so they never take a household row's place. */
+export const MAX_BUSINESS_CANDIDATES = 50
 /** Posted-date windows of the two tiers (days back). */
 export const TICK_DAYS = 14
 export const DAILY_DAYS = 365
@@ -55,14 +57,17 @@ WHERE mr.review = 1 AND mr.active = 1`
 /**
  * Candidates: a review row (not pending, not manual) with ONE open suggested match, to an email receipt, rule 'exact', Strong, whole amount, that
  * is also the receipt's only open match, and no earlier settle or undo of the row (S1). ?1 posted-date floor, ?2 JSON txn ids or NULL, ?3 min
- * score, ?4 limit. idx_txn_review, then idx_match_txn; the receipt joins on its primary key. `business` = 1 marks a business account's row:
- * it settles on the receipt's Schedule C line only, never on household rules or history.
+ * score, ?4 household limit, ?5 business limit. idx_txn_review, then idx_match_txn; the receipt joins on its primary key. `business` = 1 marks a
+ * business account's row: it settles on the receipt's Schedule C line only, never on household rules or history. Each side is numbered on its
+ * own, newest first (rowid breaks a tie, the index's own order), and household rows come back first, so business rows take neither a household
+ * row's place in the read nor one of the call's settles.
  */
-export const RESOLVE_CANDIDATES_SQL = `SELECT t.id AS txn_id, t.account_id, t.amount_cents, t.kind, t.kind_source, t.category_id, t.category_source, t.rule_id, t.confidence,
+export const RESOLVE_CANDIDATES_SQL = `SELECT * FROM (SELECT t.id AS txn_id, t.account_id, t.amount_cents, t.kind, t.kind_source, t.category_id, t.category_source, t.rule_id, t.confidence,
        t.review_reason, t.updated_at, t.pending, t.needs_review, t.merchant_key, t.merchant_name,
        m.id AS match_id, m.receipt_id, m.score, m.rule AS match_rule, m.share_cents,
        r.merchant AS r_merchant, r.sender_domain AS r_sender_domain, r.source AS r_source,
-       t.account_id IN (SELECT id FROM accounts WHERE purpose = 'business') AS business
+       t.account_id IN (SELECT id FROM accounts WHERE purpose = 'business') AS business,
+       row_number() OVER (PARTITION BY t.account_id IN (SELECT id FROM accounts WHERE purpose = 'business') ORDER BY t.posted_date DESC, t.rowid DESC) AS rn
 FROM transactions t INDEXED BY idx_txn_review
 JOIN receipt_matches m ON m.txn_id = t.id AND m.status = 'suggested'
 JOIN receipts r ON r.id = m.receipt_id AND r.source = 'email' AND r.status IN ('unmatched','suggested')
@@ -73,8 +78,9 @@ WHERE t.needs_review = 1 AND t.pending = 0 AND t.posted_date >= ?1
   AND m.rule = 'exact' AND m.score >= ?3 AND m.share_cents = abs(t.amount_cents)
   AND NOT EXISTS (SELECT 1 FROM receipt_matches o WHERE o.txn_id = t.id AND o.status IN ('suggested','applied') AND o.id <> m.id)
   AND NOT EXISTS (SELECT 1 FROM receipt_matches o WHERE o.receipt_id = m.receipt_id AND o.status IN ('suggested','applied') AND o.id <> m.id)
-  AND NOT EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.txn_id = t.id)
-ORDER BY t.posted_date DESC LIMIT ?4`
+  AND NOT EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.txn_id = t.id))
+WHERE rn <= CASE business WHEN 1 THEN ?5 ELSE ?4 END
+ORDER BY business, rn`
 
 /**
  * The settle batch, one row. Every statement after the first is guarded by the row still carrying THIS settle's stamp and updated_by, so a
@@ -140,7 +146,7 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
   const days = opts.txnIds || opts.tier === 'daily' ? DAILY_DAYS : TICK_DAYS
   const since = addDays(now.toISOString().slice(0, 10), -days)
   const minScore = minScoreOf(env)
-  const cand = (await db.prepare(RESOLVE_CANDIDATES_SQL).bind(since, ids ? JSON.stringify(ids) : null, minScore, MAX_CANDIDATES).all<Row>()).results
+  const cand = (await db.prepare(RESOLVE_CANDIDATES_SQL).bind(since, ids ? JSON.stringify(ids) : null, minScore, MAX_CANDIDATES, MAX_BUSINESS_CANDIDATES).all<Row>()).results
   out.considered = cand.length
   if (cand.length === 0) return out
 

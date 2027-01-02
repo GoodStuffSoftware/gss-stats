@@ -5,6 +5,7 @@ import { RECAT_GUARD } from '../../banks/src/recategorize'
 import { handleScheduled } from '../src/index'
 import * as S from '../src/store'
 import * as Z from '../src/settle'
+import * as Main from './fixtures/settleMain'
 import { matchReceipts } from '../../../src/lib/budget/receiptMatch'
 
 const NOW = new Date('2026-12-05T10:00:00.000Z')
@@ -55,12 +56,16 @@ const count = (t: string, w = '1=1') => (db.get<{ n: number }>(`SELECT count(*) 
 const env = (over: Partial<Z.SettleEnv> = {}): Z.SettleEnv => ({ BUDGET_DB: db.d1, ...over })
 const run = (o: Z.SettleOptions = {}, e = env()) => Z.resolveReviewMatches(e, NOW, o)
 
-beforeEach(async () => {
-  db = await createBudgetDb()
-  seq = 0
+const baseline = () => {
   db.sqlite.prepare(`INSERT INTO merchant_rules (id, merchant_key, display_name, confidence, review, review_reason, source, created_at, created_by) VALUES (?, 'bigbox-orders', 'Bigbox', 50, 1, ?, 'edit', '2026-11-01T00:00:00.000Z', 'seed')`).run(RULE_ID, RULE_MSG)
   db.sqlite.prepare(`INSERT INTO email_connections (id, owner_email, google_sub, status, token_ct, token_iv, key_id, scopes, consent_version, consented_at, created_at, updated_at)
     VALUES (?, 'user-a@example.com', '1234567890', 'active', 'Y2lwaGVydGV4dA==', 'aXZpdml2aXZpaQ==', '0a1b2c3d', 'gmail.readonly', 3, '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`).run(CONN)
+}
+
+beforeEach(async () => {
+  db = await createBudgetDb()
+  seq = 0
+  baseline()
 })
 
 describe('a Strong review row settles', () => {
@@ -302,7 +307,7 @@ describe('business accounts', () => {
     await db.d1.prepare(S.AUTO_CATEGORY_SQL).bind('bu-supplies', '2026-12-05T10:00:01.000Z', home.txn, at, home.rcpt, at).run()
     expect(txnRow(home.txn).category_id).toBeNull()
     const biz = make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
-    const found = await db.d1.prepare(Z.RESOLVE_CANDIDATES_SQL).bind('2026-01-01', null, 90, 200).all<{ txn_id: string; business: number }>()
+    const found = await db.d1.prepare(Z.RESOLVE_CANDIDATES_SQL).bind('2026-01-01', null, 90, 200, 50).all<{ txn_id: string; business: number }>()
     expect(found.results.find((r) => r.txn_id === biz.txn)?.business).toBe(1)
   })
 
@@ -323,5 +328,117 @@ describe('business accounts', () => {
     db.statements.length = 0
     await run()
     expect(db.statements).toEqual([Z.RESOLVE_CANDIDATES_SQL])
+  })
+})
+
+// Business rows now share the one candidate read. Household rows must be written exactly as main wrote them (./fixtures/settleMain.ts).
+describe('household parity with the settle on main', () => {
+  const biz = (o: Mk = {}) => make({ ...o, txn: { account_id: 'biz', category_id: null, category_source: 'none', ...o.txn } })
+  const optIn = () => db.sqlite.prepare(`INSERT INTO receipt_settle_rules (rule_id, added_at, added_by) VALUES (?, '2026-12-05T00:00:00.000Z', 'seed')`).run(RULE_ID)
+  const personEdit = (txn: string) => db.sqlite.prepare(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, edited_at, edited_by) VALUES (?, 'other', 'dining', 'spend', 'spend', '2026-12-04T00:00:00.000Z', 'user-a@example.com')`).run(txn)
+
+  /** Everything the settle may write for a household row, ids left out so two builds compare. */
+  const written = (rows: Made[]) => rows.map((m) => {
+    const { id: _id, ...row } = txnRow(m.txn)
+    return {
+      row, match: matchStatus(m.match), receipt: rcptStatus(m.rcpt),
+      edits: db.all('SELECT old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by FROM category_edits WHERE txn_id = ? ORDER BY id', m.txn),
+      stash: db.all(`SELECT prev_category_id, prev_category_source, prev_rule_id, prev_confidence, prev_review_reason, new_category_id, category_basis, applied_stamp, applied_at
+        FROM receipt_review_applies WHERE txn_id = ?`, m.txn),
+      lookup: db.all('SELECT state FROM txn_email_lookups WHERE txn_id = ?', m.txn),
+    }
+  })
+
+  /** Build the same database twice; run main's settle on one and this one on the other, call by call. */
+  async function both(seed: () => { home: Made[]; work: Made[] }, calls: Z.SettleOptions[]) {
+    const once = async (settle: typeof Z.resolveReviewMatches) => {
+      db = await createBudgetDb()
+      seq = 0
+      baseline()
+      db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+      const { home, work } = seed()
+      const steps: Array<{ home: ReturnType<typeof written>; workSettled: number }> = []
+      for (const o of calls) {
+        await settle(env(), NOW, o)
+        steps.push({ home: written(home), workSettled: work.filter((w) => txnRow(w.txn).needs_review === 0).length })
+      }
+      return { steps, work, ids: home.map((h) => h.txn) }
+    }
+    const main = await once(Main.resolveReviewMatches)
+    const now = await once(Z.resolveReviewMatches)
+    return { main: main.steps, now: now.steps }
+  }
+  const settledHome = (step: { home: Array<{ match: string }> }) => step.home.filter((h) => h.match === 'applied').length
+
+  const mixed = () => {
+    optIn()
+    const home: Made[] = [
+      make(), // the receipt's hint
+      make({ txn: { category_id: 'dining' } }), // kept
+      make({ receipt: { merchant: 'Pinecone Books' } }), // seller rule
+      make({ receipt: { merchant: 'Birch Cafe' } }), // seller history
+      make({ txn: { review_reason: RULE_MSG, rule_id: RULE_ID, merchant_key: 'bigbox-orders' } }), // opted-in rule
+      make({ txn: { category_source: 'manual', category_id: 'groceries', merchant_key: 'other-shop', merchant_name: 'Other Shop' } }),
+      make({ txn: { kind_source: 'manual' } }),
+      make({ txn: { updated_by: 'user-a@example.com' } }),
+      make(), // latest edit is a person's, below
+      make({ items: [['A', 600, 'dining'], ['B', 634, 'groceries']] }),
+      make({ txn: { review_reason: 'possible_duplicate' } }),
+      make({ match: { score: 89 } }),
+    ]
+    personEdit(home[8].txn)
+    db.sqlite.prepare(`INSERT INTO merchant_rules (id, merchant_key, set_category_id, confidence, review, source, created_at, created_by) VALUES ('rpppppppppppppppp', 'pinecone-books', 'pets', 90, 0, 'edit', '2026-11-01T00:00:00.000Z', 'seed')`).run()
+    for (let i = 0; i < 3; i++) insertTxn(db, { merchant_key: 'birch-cafe', merchant_name: 'Birch Cafe', category_id: 'groceries', category_source: 'manual', posted_date: `2026-10-0${i + 1}` })
+    db.sqlite.prepare(`INSERT INTO txn_email_lookups (txn_id, connection_id, state, next_at, created_at, updated_at) VALUES (?, ?, 'pending', '2026-12-05T11:00:00.000Z', '2026-12-05T09:00:00.000Z', '2026-12-05T09:00:00.000Z')`).run(home[0].txn, CONN)
+    const work = [
+      biz(),
+      biz({ items: [['Widget', 1234, 'shopping']], receipt: { merchant: 'Birch Cafe' } }),
+      biz({ items: [['Widget', 1234, 'groceries']] }),
+      biz({ txn: { category_source: 'manual', category_id: 'sc-office' } }),
+    ]
+    return { home, work }
+  }
+
+  it('writes the same household rows, and leaves every manual or person edit alone', async () => {
+    const { main, now } = await both(mixed, [{}, {}])
+    expect(now.map((s) => s.home)).toEqual(main.map((s) => s.home))
+    expect(now[0].home.map((h) => h.row.category_id)).toEqual(['dining', 'dining', 'pets', 'groceries', 'dining', 'groceries', 'other', 'other', 'other', 'other', 'other', 'other'])
+    expect(settledHome(now[0])).toBe(5)
+    expect(now[0].workSettled).toBe(2)
+    expect(main[0].workSettled).toBe(0)
+  })
+
+  it('does the same through the txnIds path', async () => {
+    let all: string[] = []
+    const opts: Z.SettleOptions = { get txnIds() { return all } }
+    const seed = () => {
+      const m = mixed()
+      all = [...m.home, ...m.work].map((x) => x.txn)
+      return m
+    }
+    const { main, now } = await both(seed, [opts])
+    expect(now[0].home).toEqual(main[0].home)
+    expect(settledHome(now[0])).toBe(5)
+    expect(now[0].workSettled).toBe(2)
+  })
+
+  /** `h` household rows on one day (the cap then rests on the tie order) and `w` newer business rows. */
+  const crowd = (h: number, w: number) => () => ({
+    home: Array.from({ length: h }, () => make({ txn: { posted_date: '2026-12-01' } })),
+    work: Array.from({ length: w }, () => biz({ txn: { posted_date: '2026-12-03' } })),
+  })
+
+  it('newer business rows take no place in the household candidate cap, and have a share of their own', async () => {
+    const { main, now } = await both(crowd(Z.MAX_CANDIDATES + 10, Z.MAX_BUSINESS_CANDIDATES + 10), [{ maxSettles: 1000 }])
+    expect(now[0].home).toEqual(main[0].home)
+    expect(settledHome(now[0])).toBe(Z.MAX_CANDIDATES)
+    expect(now[0].workSettled).toBe(Z.MAX_BUSINESS_CANDIDATES)
+  })
+
+  it('newer business rows take none of the household settles a call allows', async () => {
+    const { main, now } = await both(crowd(Z.MAX_SETTLES + 10, 20), [{}, {}])
+    expect(now.map((s) => s.home)).toEqual(main.map((s) => s.home))
+    expect(now.map(settledHome)).toEqual([Z.MAX_SETTLES, Z.MAX_SETTLES + 10])
+    expect(now.map((s) => s.workSettled)).toEqual([0, 20])
   })
 })

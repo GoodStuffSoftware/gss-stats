@@ -48,6 +48,10 @@ all accounts.
    bound ([ADR 0009](0009-bank-links-plaid.md)).
 8. The synced re-categorize read skips business rows (migration 0018), so an uncategorized business row is filed when it
    arrives, by a rule, by Apply to similar or by hand.
+9. A receipt files a business row on the Schedule C line of its item hint only, never from household rules or seller
+   history. The Needs-review settle ([ADR 0013](0013-receipt-email-lookup.md)) reads both purposes in one query: up to 200
+   household rows come first, then up to 50 business rows of their own, so business rows take neither a household row's
+   place nor one of the 50 settles a call makes.
 
 ## Consequences
 
