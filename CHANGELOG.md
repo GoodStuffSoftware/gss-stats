@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.112.0] — 2027-01-02
+
 ### Changed
 
 - **Receipts on business purchases.** A receipt's category now lands on the matching Schedule C line.
