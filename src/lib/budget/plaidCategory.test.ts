@@ -1,9 +1,14 @@
 // Plaid's category as a Budget category hint (plaidCategory.ts): when it counts (confidence), what it may name (spending only), how a
 // Plaid name maps to a Budget label, and where it sits in the classifier's order (rules > history > Plaid > keyword map). Made-up data.
+import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { PFC_V1_DETAILED, PFC_V2_DETAILED } from './__fixtures__/pfcTaxonomy'
 import { classifyRow } from './classifyRow'
 import { buildHistory } from './history'
-import { PFC_CONFIDENCE, parsePfc, pfcCategoryName, resolvePfcCategory, type Pfc } from './plaidCategory'
+import {
+  PFC_BUSINESS_MAP, PFC_CONFIDENCE, parsePfc, pfcBusinessCategoryId, pfcCategoryName, pfcUsable, resolvePfcBusinessCategory, resolvePfcCategory,
+  resolvePfcFor, type Pfc,
+} from './plaidCategory'
 import type { Account, MerchantRule } from './types'
 
 const pfc = (detailed: string | null, primary: string | null = null, confidence: string | null = 'VERY_HIGH', version: string | null = 'v2'): Pfc => ({ primary, detailed, confidence, version })
@@ -92,6 +97,98 @@ describe('resolvePfcCategory: business categories', () => {
     expect(pfcCategoryName(travel)).toBe('Travel')
     expect(resolvePfcCategory(travel, [{ id: 'sc-travel', label: 'Travel' }])).toBeNull()
     expect(resolvePfcCategory(travel, [{ id: 'bu-travel', label: 'Travel' }, { id: 'sc-travel', label: 'Travel' }, { id: 'travel', label: 'Travel' }])).toBe('travel')
+  })
+})
+
+describe('business map', () => {
+  const primaryOf = (d: string): string => ['FOOD_AND_DRINK', 'GENERAL_SERVICES', 'GENERAL_MERCHANDISE', 'RENT_AND_UTILITIES', 'TRAVEL', 'TRANSPORTATION', 'BANK_FEES'].find((p) => d.startsWith(`${p}_`))!
+  const of = (d: string, confidence: string | null = 'VERY_HIGH') => pfc(d, primaryOf(d), confidence)
+
+  // The seeded Schedule C rows, read from the migration that makes them: transactions.category_id has a foreign key.
+  const seed = readFileSync('migrations/gss-budget/0018_business_categories.sql', 'utf8')
+  const insert = seed.slice(seed.indexOf('INSERT INTO categories (id, label, sort, tax_line)'))
+  const SEEDED = [...insert.slice(0, insert.indexOf(';')).matchAll(/\('(sc-[a-z-]+)',/g)].map((m) => m[1])
+  const LINES = SEEDED.map((id) => ({ id, label: id }))
+
+  const ROWS: Array<[string, string]> = [
+    ['GENERAL_SERVICES_ACCOUNTING_AND_FINANCIAL_PLANNING', 'sc-legal'], ['GENERAL_SERVICES_CONSULTING_AND_LEGAL', 'sc-legal'],
+    ['GENERAL_SERVICES_INSURANCE', 'sc-insurance'], ['GENERAL_SERVICES_POSTAGE_AND_SHIPPING', 'sc-office'], ['GENERAL_MERCHANDISE_OFFICE_SUPPLIES', 'sc-office'],
+    ['GENERAL_MERCHANDISE_ELECTRONICS', 'sc-supplies'], ['RENT_AND_UTILITIES_INTERNET_AND_CABLE', 'sc-utilities'], ['RENT_AND_UTILITIES_TELEPHONE', 'sc-utilities'],
+    ['RENT_AND_UTILITIES_GAS_AND_ELECTRICITY', 'sc-utilities'], ['TRAVEL_FLIGHTS', 'sc-travel'], ['TRAVEL_LODGING', 'sc-travel'], ['TRAVEL_RENTAL_CARS', 'sc-travel'],
+    ['TRANSPORTATION_TAXIS_AND_RIDE_SHARES', 'sc-travel'], ['FOOD_AND_DRINK_RESTAURANT', 'sc-meals'], ['TRANSPORTATION_GAS', 'sc-car'], ['TRANSPORTATION_PARKING', 'sc-car'],
+    ['TRANSPORTATION_TOLLS', 'sc-car'], ['BANK_FEES_INTEREST_CHARGE', 'sc-int-other'], ['BANK_FEES_CASH_ADVANCE', 'sc-int-other'], ['BANK_FEES_ATM_FEES', 'sc-other'],
+    ['BANK_FEES_FOREIGN_TRANSACTION_FEES', 'sc-other'], ['BANK_FEES_INSUFFICIENT_FUNDS', 'sc-other'], ['BANK_FEES_OVERDRAFT_FEES', 'sc-other'],
+    ['BANK_FEES_OTHER_BANK_FEES', 'sc-other'], ['BANK_FEES_LATE_FEES', 'sc-other'],
+  ]
+
+  it.each(ROWS)('%s -> %s', (d, id) => {
+    expect(pfcBusinessCategoryId(of(d))).toBe(id)
+  })
+  it('has exactly the 25 listed codes', () => {
+    expect(ROWS).toHaveLength(25)
+    expect(Object.keys(PFC_BUSINESS_MAP).sort()).toEqual(ROWS.map(([d]) => d).sort())
+  })
+  it('every mapped code is in the taxonomy list, v1 or v2', () => {
+    for (const d of Object.keys(PFC_BUSINESS_MAP)) expect(PFC_V1_DETAILED.includes(d) || PFC_V2_DETAILED.includes(d), d).toBe(true)
+    for (const d of ['BANK_FEES_LATE_FEES', 'BANK_FEES_CASH_ADVANCE']) {
+      expect(PFC_V2_DETAILED).toContain(d)
+      expect(PFC_V1_DETAILED).not.toContain(d)
+    }
+  })
+  it('every map value is a seeded sc- id, and no later migration archives or removes one', () => {
+    expect(SEEDED).toHaveLength(26)
+    for (const id of Object.values(PFC_BUSINESS_MAP)) expect(SEEDED, id).toContain(id)
+    const later = readdirSync('migrations/gss-budget').filter((f) => f.endsWith('.sql') && f > '0018_business_categories.sql')
+    for (const f of later) {
+      const sql = readFileSync(`migrations/gss-budget/${f}`, 'utf8').replace(/--.*$/gm, '')
+      expect(sql, f).not.toMatch(/(UPDATE|DELETE\s+FROM)\s+categories/i)
+    }
+  })
+  it('business map only at HIGH or VERY_HIGH', () => {
+    for (const c of ['VERY_HIGH', 'HIGH']) expect(pfcBusinessCategoryId(of('TRAVEL_LODGING', c))).toBe('sc-travel')
+    for (const c of ['MEDIUM', 'LOW', 'UNKNOWN', null]) expect(pfcBusinessCategoryId(of('TRAVEL_LODGING', c))).toBeNull()
+    expect(pfcBusinessCategoryId(null)).toBeNull()
+    expect(pfcBusinessCategoryId(undefined)).toBeNull()
+  })
+  it('interest and cash advance go to 16c, other bank fees to 27b', () => {
+    expect(pfcBusinessCategoryId(of('BANK_FEES_INTEREST_CHARGE'))).toBe('sc-int-other')
+    expect(pfcBusinessCategoryId(of('BANK_FEES_CASH_ADVANCE'))).toBe('sc-int-other')
+    expect(pfcBusinessCategoryId(of('BANK_FEES_OTHER_BANK_FEES'))).toBe('sc-other')
+  })
+  it('gives nothing for an unlisted code, a bare primary or a detailed name under another primary', () => {
+    expect(pfcBusinessCategoryId(of('FOOD_AND_DRINK_GROCERIES'))).toBeNull()
+    expect(pfcBusinessCategoryId(pfc(null, 'TRAVEL'))).toBeNull()
+    expect(pfcBusinessCategoryId(pfc('TRAVEL_FLIGHTS', 'FOOD_AND_DRINK'))).toBeNull()
+    expect(pfcBusinessCategoryId(pfc('TRAVEL_FLIGHTS', null))).toBe('sc-travel')
+    expect(pfcBusinessCategoryId(pfc('constructor', null))).toBeNull()
+  })
+  it.each([
+    ['INCOME_WAGES', 'INCOME'], ['TRANSFER_IN_DEPOSIT', 'TRANSFER_IN'], ['TRANSFER_OUT_SAVINGS', 'TRANSFER_OUT'],
+    ['LOAN_PAYMENTS_CREDIT_CARD_PAYMENT', 'LOAN_PAYMENTS'], ['LOAN_PAYMENTS_MORTGAGE_PAYMENT', 'LOAN_PAYMENTS'], ['LOAN_DISBURSEMENTS_PERSONAL', 'LOAN_DISBURSEMENTS'], ['OTHER_OTHER', 'OTHER'],
+  ])('%s never maps for business', (d, p) => {
+    expect(pfcBusinessCategoryId(pfc(d, p))).toBeNull()
+    expect(pfcUsable(pfc(d, p))).toBe(false)
+  })
+  it('resolvePfcBusinessCategory gives null for an archived or missing line, and never returns a household id', () => {
+    const lodging = of('TRAVEL_LODGING')
+    expect(resolvePfcBusinessCategory(lodging, LINES)).toBe('sc-travel')
+    expect(resolvePfcBusinessCategory(lodging, LINES.filter((c) => c.id !== 'sc-travel'))).toBeNull()
+    expect(resolvePfcBusinessCategory(lodging, [])).toBeNull()
+    expect(resolvePfcBusinessCategory(lodging, CATS)).toBeNull()
+    for (const [d] of ROWS) expect(resolvePfcBusinessCategory(of(d), [...CATS, ...LINES])).toMatch(/^sc-/)
+  })
+  it('resolvePfcFor keeps personal rows on the household map', () => {
+    const meal = of('FOOD_AND_DRINK_RESTAURANT')
+    const all = [...CATS, ...LINES]
+    expect(resolvePfcFor('personal', meal, all)).toBe('dining')
+    expect(resolvePfcFor('business', meal, all)).toBe('sc-meals')
+  })
+  it('pfcUsable is true when either map has something', () => {
+    expect(pfcUsable(of('GENERAL_SERVICES_CONSULTING_AND_LEGAL'))).toBe(true) // business only
+    expect(pfcCategoryName(of('GENERAL_SERVICES_CONSULTING_AND_LEGAL'))).toBeNull()
+    expect(pfcUsable(of('FOOD_AND_DRINK_GROCERIES'))).toBe(true) // household only
+    expect(pfcUsable(of('TRAVEL_LODGING', 'LOW'))).toBe(false)
+    expect(pfcUsable(null)).toBe(false)
   })
 })
 
