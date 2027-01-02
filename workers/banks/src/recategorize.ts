@@ -206,7 +206,7 @@ export const STMT_EVIDENCE_SQL = `SELECT 1 AS by_key, k.value AS v, ${ENDS('idx_
 
 // ---- the backlog walk's queries ------------------------------------------------------------------------------------------------------
 /** The first business account (by id) not finished, and its cursor (NULLs = not started). Finished accounts drop out before the LIMIT. */
-export const BACKLOG_CURSOR_SQL = `SELECT p.id AS account_id, s.posted_date, s.rid FROM accounts p LEFT JOIN recat_state s ON s.name = '${BACKLOG_PREFIX}' || p.id
+export const BACKLOG_CURSOR_SQL = `SELECT p.id AS account_id, s.posted_date, s.rid FROM accounts p INDEXED BY idx_accounts_purpose LEFT JOIN recat_state s ON s.name = '${BACKLOG_PREFIX}' || p.id
   WHERE p.purpose = 'business' AND s.posted_date IS NOT '${BACKLOG_DONE[0]}' ORDER BY p.id LIMIT 1`
 /** STMT_CURSOR_WRITE with the name bound (?1). */
 export const BACKLOG_CURSOR_WRITE = `INSERT INTO recat_state (name, posted_date, rid, updated_at) VALUES (?1, ?2, ?3, ?4)

@@ -8,7 +8,7 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ### Added
 
-- **Suggested business categories.** New business purchases are filed from your past business filings or the bank's own category.
+- **Suggested business categories.** New business purchases are filed from your past business filings or the bank's own category, and purchases already waiting get the same once.
 
 ### Fixed
 

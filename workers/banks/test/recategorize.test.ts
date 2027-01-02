@@ -15,7 +15,8 @@ import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import {
   CANDIDATES, MISFILED_DAYS, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL, STMT_CURSOR_WRITE,
   EVIDENCE, STMT_EVIDENCE_ENDS, STMT_EVIDENCE_SQL, STMT_KEY_LOOKUPS_MAX, STMT_MAX_QUERIES, STMT_NAME_LOOKUPS_MAX, STMT_RULES_MAX, STMT_RULES_SQL, STMT_ROWS_READ_MAX, STMT_START, STMT_WINDOW,
-  STMT_WINDOW_SQL, recategorize, recategorizeStatements, statementsDue, stmtRowsReadMax,
+  STMT_WINDOW_SQL, recategorize, recategorizeStatements,
+  BACKLOG_ACCOUNTS_MAX, BACKLOG_CURSOR_SQL, BACKLOG_DONE, BACKLOG_PREFIX, BACKLOG_ROWS_READ_MAX, BACKLOG_WALK_SQL, BACKLOG_WINDOW, backlogRowsReadMax, statementsDue, stmtRowsReadMax,
 } from '../src/recategorize'
 
 const NOW = new Date('2026-11-27T12:30:00Z')
@@ -319,8 +320,8 @@ describe('what it costs', () => {
   })
 
   it('RECAT_MAX_QUERIES is small next to the tick reserve: sync budget + this pass + the other steps stay inside the 1,000-query invocation', () => {
-    expect(RECAT_MAX_QUERIES).toBe(1 + 2 + 1 + 1 + RECAT_MAX_WRITES / RECAT_BATCH)
-    expect(RECAT_MAX_QUERIES).toBeLessThanOrEqual(10)
+    expect(RECAT_MAX_QUERIES).toBe(1 + 2 + 1 + 1 + 3 + RECAT_MAX_WRITES / RECAT_BATCH) // 3: the backlog walk
+    expect(RECAT_MAX_QUERIES).toBeLessThanOrEqual(13)
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThan(1000)
     expect(RECAT_BATCH).toBeLessThanOrEqual(100) // D1 batches this size comfortably; each statement has 10 params (limit 100)
   })
@@ -848,7 +849,7 @@ describe('the statement pass bound', () => {
     expect(stmtRowsReadMax()).toBe(STMT_ROWS_READ_MAX) // the worst case is computed from the caps
     expect(STMT_ROWS_READ_MAX * 24).toBe(88416) // rows a day: the statement pass runs only in the hourly slot (statementsDue, 24 runs)
     expect(STMT_ROWS_READ_MAX * 24 / 5_000_000).toBeLessThan(0.02) // 1.77% of the 5M daily read budget
-    expect([RECAT_READ_LIMIT, RECAT_BATCH, RECAT_MAX_WRITES, RECAT_MAX_QUERIES]).toEqual([2000, 100, 500, 10])
+    expect([RECAT_READ_LIMIT, RECAT_BATCH, RECAT_MAX_WRITES, RECAT_MAX_QUERIES]).toEqual([2000, 100, 500, 13])
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + STMT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThanOrEqual(1000)
   })
 
@@ -1203,6 +1204,8 @@ describe('business accounts', () => {
     const pessimisticRun = STMT_ROWS_READ_MAX + 360
     expect(pessimisticRun).toBe(4_044)
     expect(Math.floor((0.02 * 5_000_000 - 24 * pessimisticRun) / 2)).toBe(1_472)
+    // while the backlog walk runs, its daily bound comes out of the same 2%
+    expect(Math.floor((0.02 * 5_000_000 - 24 * pessimisticRun - BACKLOG_ROWS_READ_MAX) / 2)).toBe(1_164)
     expect(MISFILED_DAYS).toBe(45)
   })
 
@@ -1256,5 +1259,189 @@ describe('business accounts', () => {
     await recS()
     expect(row(business).category_id).toBeNull()
     expect(row(personal).category_id).toBeNull()
+  })
+})
+
+// ---- the one-time business backlog walk (migration 0019) --------------------------------------------------------------------------------
+describe('the business backlog walk', () => {
+  const SLOT = new Date('2026-12-06T10:50:00Z')
+  const walk = (budget = { used: 0 }, at = SLOT, env = PROD) => recategorize(db.d1, env, at, budget)
+  const cursors = () => db.all<{ name: string; posted_date: string; rid: number }>(`SELECT name, posted_date, rid FROM recat_state WHERE name <> 'statements' ORDER BY name`)
+  const done = (id: string) => ({ name: BACKLOG_PREFIX + id, posted_date: BACKLOG_DONE[0], rid: BACKLOG_DONE[1] })
+  const plaid = (id: string, primary: string, detailed: string) => run(`UPDATE bank_txns SET pfc_primary = ?, pfc_detailed = ?, pfc_confidence = 'HIGH', pfc_version = 'v2' WHERE txn_id = ?`, primary, detailed, id)
+  const internet = (id: string) => plaid(id, 'RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_INTERNET_AND_CABLE')
+  const waiting = (over: Over = {}, bank: { role?: string; state?: string; account?: string } = {}) => bankRow('ACME HOSTING', { account_id: 'crd', posted_date: '2026-08-01', ...over }, { account: BA_CRD, ...bank })
+  const many = (n: number, over: Over = {}, account = BA_CRD) => { run('BEGIN'); const ids = Array.from({ length: n }, () => waiting(over, { account })); run('COMMIT'); return ids }
+  const logs = () => vi.mocked(console.log).mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>).filter((l) => l.event === 'recategorize_backlog')
+  beforeEach(() => {
+    run(`UPDATE bank_items SET environment = 'production' WHERE id = ?`, ITEM)
+    run(`UPDATE accounts SET purpose = 'business' WHERE id = 'crd'`)
+    run(`INSERT INTO categories (id, label, sort) VALUES ('bu-web-hosting', 'Web hosting', 200)`)
+  })
+
+  it('files an old business row from its Plaid code at the daily slot, and marks the account done', async () => {
+    const id = waiting()
+    internet(id)
+    const budget = { used: 0 }
+    expect(await walk(budget)).toBe(1)
+    expect(row(id)).toMatchObject({ category_id: 'sc-utilities', category_source: 'auto', confidence: 50, needs_review: 0, review_reason: null })
+    expect(cursors()).toEqual([done('crd')])
+    expect(budget.used).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
+    expect(logs()).toEqual([{ event: 'recategorize_backlog', window: 1, eligible: 1, done: 1 }])
+  })
+
+  it('business filings beat the Plaid code', async () => {
+    evidence('ACME HOSTING', 'bu-web-hosting', 'manual', 2)
+    run(`UPDATE transactions SET account_id = 'crd' WHERE category_id = 'bu-web-hosting'`)
+    const id = waiting()
+    internet(id)
+    await walk()
+    expect(row(id).category_id).toBe('bu-web-hosting')
+  })
+
+  it('never puts a household category on a business row', async () => {
+    evidence('ACME HOSTING', 'shopping', 'manual', 5)
+    addRule('rule-hom-00000001', keyOf('ACME HOSTING').key, { category: 'fuel' })
+    const id = waiting()
+    plaid(id, 'FOOD_AND_DRINK', 'FOOD_AND_DRINK_GROCERIES')
+    await walk()
+    expect(row(id)).toMatchObject({ category_id: null, needs_review: 1 })
+  })
+
+  it('never changes a manual or person-touched row', async () => {
+    const ids = [
+      waiting({ category_id: 'shopping', category_source: 'manual' }),
+      waiting({ category_source: 'manual' }),
+      waiting({ updated_by: 'owner@example.com' }),
+      waiting({ note: 'kept' }),
+      waiting(),
+      waiting({ kind_source: 'manual' }),
+    ]
+    run(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by) VALUES (?, NULL, 'shopping', 'spend', 'spend', NULL, ?, 'owner@example.com')`, ids[4], OLD)
+    ids.forEach(internet)
+    const before = snap(ids)
+    await walk()
+    expect(snap(ids)).toEqual(before)
+    expect(cursors()).toEqual([done('crd')])
+  })
+
+  it('never runs outside the daily slot or in a sandbox Worker', async () => {
+    const id = waiting()
+    internet(id)
+    await walk({ used: 0 }, new Date('2026-12-06T12:05:00Z'))
+    await walk({ used: 0 }, SLOT, 'sandbox')
+    expect(row(id).category_id).toBeNull()
+    expect(cursors()).toEqual([])
+    expect(db.statements).not.toContain(BACKLOG_CURSOR_SQL)
+  })
+
+  it('walks 50 rows a day, moves its cursor past rows it cannot file, and stops when done', async () => {
+    const ids = many(120) // no Plaid code and no history: nothing can be filed
+    await walk()
+    expect(cursors()).toEqual([expect.objectContaining({ name: BACKLOG_PREFIX + 'crd', posted_date: '2026-08-01' })])
+    const first = cursors()[0]!.rid
+    await walk()
+    expect(cursors()[0]!.rid).toBe(first - BACKLOG_WINDOW)
+    await walk()
+    expect(cursors()).toEqual([done('crd')])
+    expect(logs().map((l) => [l.window, l.done])).toEqual([[50, 0], [50, 0], [20, 1]])
+    const before = db.statements.length
+    await walk()
+    expect(db.statements.slice(before)).toEqual([CANDIDATES, BACKLOG_CURSOR_SQL])
+    expect(ids.map((id) => row(id).category_id).filter(Boolean)).toEqual([])
+  })
+
+  it('resumes below its cursor, across days of posting', async () => {
+    const newer = waiting({ posted_date: '2026-09-01' })
+    const older = waiting({ posted_date: '2026-07-01' })
+    ;[newer, older].forEach(internet)
+    const rid = db.get<{ rid: number }>('SELECT rowid AS rid FROM transactions WHERE id = ?', newer)!.rid
+    run(`INSERT INTO recat_state (name, posted_date, rid, updated_at) VALUES (?, '2026-09-01', ?, ?)`, BACKLOG_PREFIX + 'crd', rid, OLD)
+    await walk()
+    expect(row(newer).category_id).toBeNull()
+    expect(row(older).category_id).toBe('sc-utilities')
+  })
+
+  it('does not walk rows synced after the account was done', async () => {
+    waiting()
+    await walk()
+    const late = waiting({ posted_date: '2026-06-01' })
+    internet(late)
+    await walk()
+    expect(row(late).category_id).toBeNull()
+  })
+
+  it('walks one account a day, and reaches the sixth and seventh business accounts', async () => {
+    const accounts = ['biz1', 'biz2', 'biz3', 'biz4', 'biz5', 'biz6']
+    for (const a of accounts) run(`INSERT INTO accounts (id, label, kind, purpose) VALUES (?, ?, 'checking', 'business')`, a, a)
+    const ids = [...accounts, 'crd'].map((a) => { const id = waiting({ account_id: a }); internet(id); return id })
+    for (let day = 0; day < 7; day++) await walk()
+    expect(ids.map((id) => row(id).category_id)).toEqual(Array(7).fill('sc-utilities'))
+    expect(cursors()).toEqual([...accounts, 'crd'].map(done))
+    const before = db.statements.length
+    await walk()
+    expect(db.statements.slice(before)).toEqual([CANDIDATES, BACKLOG_CURSOR_SQL])
+  })
+
+  it('files its rows even when the synced candidates alone would fill the write cap', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    run('BEGIN')
+    for (let i = 0; i < RECAT_MAX_WRITES + 5; i++) bankRow(ZEBRA)
+    run('COMMIT')
+    const id = waiting()
+    internet(id)
+    const budget = { used: 0 }
+    expect(await walk(budget)).toBe(RECAT_MAX_WRITES)
+    expect(row(id).category_id).toBe('sc-utilities')
+    expect(budget.used).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
+  })
+
+  it('without migration 0019 it logs state_check, keeps no cursor, and the synced part still runs', async () => {
+    run('DROP TABLE recat_state')
+    ;(db.sqlite as any).exec(readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url).href), 'utf8'))
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const home = bankRow(ZEBRA)
+    const id = waiting()
+    internet(id)
+    await expect(walk()).resolves.toBe(2)
+    expect(row(home).category_id).toBe('shopping')
+    expect(cursors()).toEqual([])
+    expect(logs()).toEqual([expect.objectContaining({ code: 'state_check' })])
+  })
+
+  it('a missing recat_state table logs no_state and the synced part still runs', async () => {
+    run('DROP TABLE recat_state')
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const home = bankRow(ZEBRA)
+    await expect(walk()).resolves.toBe(1)
+    expect(row(home).category_id).toBe('shopping')
+    expect(logs()).toEqual([{ event: 'recategorize_backlog', code: 'no_state' }])
+  })
+
+  it('its caps and rows-read bound are pinned', () => {
+    expect({ BACKLOG_WINDOW, BACKLOG_ACCOUNTS_MAX, BACKLOG_PREFIX, BACKLOG_DONE, BACKLOG_ROWS_READ_MAX })
+      .toEqual({ BACKLOG_WINDOW: 50, BACKLOG_ACCOUNTS_MAX: 5, BACKLOG_PREFIX: 'business_backlog:', BACKLOG_DONE: ['0000-00-00', 1], BACKLOG_ROWS_READ_MAX: 616 })
+    expect(backlogRowsReadMax()).toBe(BACKLOG_ROWS_READ_MAX)
+  })
+
+  it('reads by index: the window walks idx_txn_recat_sync_acct with no scan of transactions, before and after ANALYZE', () => {
+    const plan = (sql: string, ...p: unknown[]): string[] => (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`) as any).all(...p).map((r: { detail: string }) => r.detail)
+    const check = (label: string): void => {
+      const w = plan(BACKLOG_WALK_SQL, STMT_START[0], STMT_START[1], 'crd', PROD).join('\n')
+      expect(w, `${label}: ${w}`).toContain('SEARCH t USING INDEX idx_txn_recat_sync_acct (account_id=? AND posted_date=? AND rowid<?)')
+      expect(w, label).toContain('SEARCH t USING INDEX idx_txn_recat_sync_acct (account_id=? AND posted_date<?)')
+      expect(w, label).toContain('SEARCH t USING INTEGER PRIMARY KEY (rowid=?)')
+      expect(w, label).not.toMatch(/SCAN (t|b|m|e|transactions|bank_txns|receipt_matches|category_edits)\b/)
+      expect(plan(BACKLOG_CURSOR_SQL), label).toEqual([
+        expect.stringMatching(/^SEARCH p USING INDEX idx_accounts_purpose \(purpose=\?\)/),
+        'SEARCH s USING INDEX sqlite_autoindex_recat_state_1 (name=?) LEFT-JOIN',
+        'USE TEMP B-TREE FOR ORDER BY',
+      ])
+    }
+    check('empty')
+    many(300)
+    check('rows')
+    ;(db.sqlite as any).exec('ANALYZE')
+    check('after ANALYZE')
   })
 })

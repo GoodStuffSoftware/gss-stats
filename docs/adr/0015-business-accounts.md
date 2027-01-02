@@ -42,7 +42,8 @@ all accounts.
 - Business accounts are visible to every Budget person until a business allowlist is added.
 
 Built so far: the purpose column, the owner's control, the household and Assets reads, purpose-partitioned categorizing, and
-business categories (migration 0018), and suggested business categories from Plaid's category. The Business page is not
+business categories (migration 0018), and suggested business categories from Plaid's category, and a one-time walk that files the business purchases already
+waiting (migration 0019). The Business page is not
 built yet.
 
 ## Rollback
