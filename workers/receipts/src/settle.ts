@@ -10,9 +10,9 @@
 //  - D1 read budget: one candidate read (idx_txn_review, then idx_match_txn), one receipts read, one items read, and the rules and history
 //    reads only when a candidate needs them. At most MAX_SETTLES settles per call; stops at the caller's deadline.
 //  - No private data in logs: counts and fixed codes only.
-import { SETTLE_MIN_SCORE, SETTLE_REASONS, NEVER_SETTLE_REASONS, chooseSettleCategory, isSettleEligible, sellerIdentity, type OptInRules, type SettleCandidate } from '../../../src/lib/budget/receiptResolve'
-import { BUSINESS_CAT_SQL, purposeFits } from '../../../src/lib/budget/business'
-import { AUTO_MIN_SCORE, type ReceiptItem } from '../../../src/lib/budget/receiptMatch'
+import { HINT_MIN_SHARE, SETTLE_MIN_SCORE, SETTLE_REASONS, NEVER_SETTLE_REASONS, chooseSettleCategory, isSettleEligible, sellerIdentity, type OptInRules, type SettleCandidate, type SettleChoice } from '../../../src/lib/budget/receiptResolve'
+import { BUSINESS_CAT_SQL, businessHint, purposeFits } from '../../../src/lib/budget/business'
+import { AUTO_MIN_SCORE, hintShare, type ReceiptItem } from '../../../src/lib/budget/receiptMatch'
 import { HISTORY_SQL, RULES_SQL, historyArgs, historyFromRows, rulesOf } from '../../../src/lib/budget/historyRead'
 import { addDays } from '../../../src/lib/budget/dates'
 import { emptyHistory, type History } from '../../../src/lib/budget/history'
@@ -74,6 +74,9 @@ WHERE t.needs_review = 1 AND t.pending = 0 AND t.posted_date >= ?1
   AND NOT EXISTS (SELECT 1 FROM receipt_matches o WHERE o.receipt_id = m.receipt_id AND o.status IN ('suggested','applied') AND o.id <> m.id)
   AND NOT EXISTS (SELECT 1 FROM receipt_review_applies u WHERE u.txn_id = t.id)
 ORDER BY t.posted_date DESC LIMIT ?4`
+
+/** The same candidates on business accounts: they settle on the receipt's Schedule C line only, never on household rules or history. */
+export const BUSINESS_CANDIDATES_SQL = RESOLVE_CANDIDATES_SQL.replace('t.account_id NOT IN (', 't.account_id IN (')
 
 /**
  * The settle batch, one row. Every statement after the first is guarded by the row still carrying THIS settle's stamp and updated_by, so a
@@ -139,7 +142,11 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
   const days = opts.txnIds || opts.tier === 'daily' ? DAILY_DAYS : TICK_DAYS
   const since = addDays(now.toISOString().slice(0, 10), -days)
   const minScore = minScoreOf(env)
-  const cand = (await db.prepare(RESOLVE_CANDIDATES_SQL).bind(since, ids ? JSON.stringify(ids) : null, minScore, MAX_CANDIDATES).all<Row>()).results
+  const read = async (sql: string): Promise<Row[]> => (await db.prepare(sql).bind(since, ids ? JSON.stringify(ids) : null, minScore, MAX_CANDIDATES).all<Row>()).results
+  const household = await read(RESOLVE_CANDIDATES_SQL)
+  const business = await read(BUSINESS_CANDIDATES_SQL)
+  const businessTxns = new Set(business.map((c) => s(c.txn_id)))
+  const cand = [...household, ...business]
   out.considered = cand.length
   if (cand.length === 0) return out
 
@@ -175,7 +182,7 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
 
   // Rules, categories and seller history, once, and only now that something needs them.
   const categoryIds = new Set((await db.prepare(`SELECT id FROM categories WHERE archived = 0`).all<{ id: string }>()).results.map((r) => r.id))
-  // Candidates are personal rows (RESOLVE_CANDIDATES_SQL), so only personal rules reach the chooser.
+  // Only household rows reach the chooser, so only personal rules do.
   const rules: MerchantRule[] = rulesOf((await db.prepare(RULES_SQL).all<Row>()).results).filter((r) => purposeFits(r.setCategoryId, 'personal'))
   let history: History = emptyHistory()
   const args = historyArgs(eligible.map((c) => sn(c.r_merchant)).filter((x) => sellerIdentity(x) !== null), rules)
@@ -184,9 +191,12 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
   const maxSettles = opts.maxSettles ?? MAX_SETTLES
   for (const c of eligible) {
     if (out.settled >= maxSettles || (opts.deadlineMs !== undefined && Date.now() >= opts.deadlineMs)) { out.capped = true; break }
-    const choice = chooseSettleCategory({
-      accountId: s(c.account_id), amountCents: Number(c.amount_cents), sellerName: sn(c.r_merchant), currentCategoryId: sn(c.category_id), items: itemsBy.get(s(c.receipt_id)) ?? [],
-    }, { rules, history, categoryIds })
+    const items = itemsBy.get(s(c.receipt_id)) ?? []
+    const choice = businessTxns.has(s(c.txn_id))
+      ? businessChoice(items, sn(c.category_id), categoryIds)
+      : chooseSettleCategory({
+        accountId: s(c.account_id), amountCents: Number(c.amount_cents), sellerName: sn(c.r_merchant), currentCategoryId: sn(c.category_id), items,
+      }, { rules, history, categoryIds })
     if (!choice) continue
     const stamp = nextStamp(s(c.updated_at), now.getTime())
     const txn = s(c.txn_id)
@@ -204,6 +214,13 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
   }
   if (out.settled > 0) log('settled', { settled: out.settled })
   return out
+}
+
+/** A business row's settle: the line of the receipt's dominant item hint, for a clear basket only. */
+function businessChoice(items: readonly ReceiptItem[], current: string | null, categoryIds: ReadonlySet<string>): SettleChoice | null {
+  const { hint, share } = hintShare(items)
+  const line = share >= HINT_MIN_SHARE ? businessHint(hint) : null
+  return line && categoryIds.has(line) ? { categoryId: line, basis: line === current ? 'kept' : 'receipt_hint' } : null
 }
 
 /** Which tier this tick runs: 'daily' the first tick of each UTC day (KV `settle/day`; without KV, the 04:xx UTC tick), else 'tick'. */

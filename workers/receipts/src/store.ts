@@ -11,7 +11,7 @@
 //  - Row ids written here are opaque; gmail_msg_id is the dedupe key and is never returned to a caller outside the Worker.
 
 import { addDays } from '../../../src/lib/budget/dates'
-import { BUSINESS_CAT_SQL } from '../../../src/lib/budget/business'
+import { BUSINESS_CAT_SQL, businessHint } from '../../../src/lib/budget/business'
 import {
   AUTO_MIN_SCORE,
   NO_REF_REPEAT_DAYS,
@@ -623,6 +623,8 @@ WHERE t.id = ?3 AND t.updated_at = ?4 AND t.category_id IS NULL AND ${AUTO_ROW_G
   AND EXISTS (SELECT 1 FROM receipt_matches m WHERE m.receipt_id = ?5 AND m.txn_id = ?3 AND m.status = 'applied' AND m.decided_at = ?6 AND m.decided_by = '${ACTOR}')`
 export const AUTO_AUDIT_SQL = `INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by)
 SELECT t.id, NULL, ?1, t.kind, t.kind, NULL, ?2, '${ACTOR}' FROM transactions t WHERE t.id = ?3 AND t.updated_at = ?2 AND t.updated_by = '${ACTOR}'`
+/** The audit of the business-line write, which runs after the household pair: only when the row holds that line. */
+export const AUTO_LINE_AUDIT_SQL = `${AUTO_AUDIT_SQL} AND t.category_id = ?1`
 export const AUTO_RECEIPT_SQL = `UPDATE receipts SET status = 'applied', updated_at = ?3, updated_by = '${ACTOR}'
 WHERE id = ?1 AND source = 'email' AND status IN ('unmatched','suggested')
   AND EXISTS (SELECT 1 FROM receipt_matches m WHERE m.receipt_id = ?1 AND m.txn_id = ?2 AND m.status = 'applied' AND m.decided_at = ?3 AND m.decided_by = '${ACTOR}')`
@@ -650,6 +652,14 @@ export async function autoApplyMatches(db: Db, proposals: readonly MatchProposal
         db.prepare(AUTO_CATEGORY_SQL).bind(p.proposedCategoryId, rowStamp, part.txnId, part.txnUpdatedAt, part.receiptId, linkAt),
         db.prepare(AUTO_AUDIT_SQL).bind(p.proposedCategoryId, rowStamp, part.txnId),
       )
+      // The purpose guard in AUTO_CATEGORY_SQL lets only one of the two writes land: the hint on a household row, its line on a business row.
+      const line = businessHint(p.proposedCategoryId)
+      if (line) {
+        stmts.push(
+          db.prepare(AUTO_CATEGORY_SQL).bind(line, rowStamp, part.txnId, part.txnUpdatedAt, part.receiptId, linkAt),
+          db.prepare(AUTO_LINE_AUDIT_SQL).bind(line, rowStamp, part.txnId),
+        )
+      }
     }
     stmts.push(db.prepare(AUTO_RECEIPT_SQL).bind(part.receiptId, part.txnId, linkAt))
     try {

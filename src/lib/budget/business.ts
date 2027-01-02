@@ -19,3 +19,14 @@ export const ON_LINE_LABEL = 'Filed on the line itself'
 /** No category fits either purpose. */
 export const purposeFits = (categoryId: string | null, purpose: AccountPurpose): boolean =>
   categoryId === null || isBusinessCategory(categoryId) === (purpose === 'business')
+
+/** The Schedule C line a receipt's household category hint lands on when the bank row is business. Other hints have none. */
+export const HINT_TO_LINE: Readonly<Record<string, string>> = {
+  shopping: 'sc-supplies', subscriptions: 'sc-other', travel: 'sc-travel', dining: 'sc-meals', fuel: 'sc-car',
+  utilities: 'sc-utilities', insurance: 'sc-insurance', fees: 'sc-other',
+}
+export const businessHint = (id: string | null | undefined): string | null => (id && Object.hasOwn(HINT_TO_LINE, id) ? HINT_TO_LINE[id] : null)
+
+/** A receipt's category as it applies to a row of `purpose`: on a business row a household hint becomes its line, or nothing. */
+export const receiptCategory = (id: string | null, purpose: AccountPurpose): string | null =>
+  purpose === 'business' && !isBusinessCategory(id) ? businessHint(id) : id

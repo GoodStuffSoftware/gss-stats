@@ -7,7 +7,7 @@
 // test (personEditSql) of the rule engine, and never moves a manual or person-edited row (it links the receipt only).
 
 import { nextStamp, EDITS_FROM_JSON_SQL, personEditSql, badRequest } from './budgetDb'
-import { purposeFits } from '../../src/lib/budget/business'
+import { purposeFits, receiptCategory } from '../../src/lib/budget/business'
 
 export const MAX_APPLY = 50
 export const MAX_LIST = 100
@@ -66,7 +66,7 @@ export const PHOTOS_SQL = `SELECT ${LIST_COLUMNS} FROM receipts r WHERE r.upload
 export const HAS_UPLOADS_SQL = `SELECT EXISTS (SELECT 1 FROM receipts WHERE uploader_email = ?1 AND source = 'upload') AS has_uploads`
 
 export const LIST_MATCHES_SQL = `SELECT m.id, m.receipt_id, m.txn_id, m.group_key, m.rule, m.share_cents, m.score, m.status, m.proposed_category_id,
-  t.posted_date, t.amount_cents, t.merchant_name, t.category_id, t.category_source, t.needs_review, t.updated_at, a.label AS account_label,
+  t.posted_date, t.amount_cents, t.merchant_name, t.category_id, t.category_source, t.needs_review, t.updated_at, a.label AS account_label, a.purpose AS account_purpose,
   ${personEditSql('t')} AS person_edit,
   EXISTS (SELECT 1 FROM receipt_matches o WHERE o.txn_id = m.txn_id AND o.status = 'applied' AND o.id <> m.id) AS linked_other,
   (m.status = 'applied' AND m.decided_by = 'script:receipts'
@@ -152,11 +152,12 @@ async function hydrateReceipts(db: D1Database, rows: Row[]): Promise<unknown[]> 
     const protectedBy = m.category_source === 'manual' ? 'manual' : Number(m.person_edit) === 1 ? 'person_edit' : null
     const out = {
       matchId: Number(m.id), txnId: String(m.txn_id), groupKey: String(m.group_key), rule: String(m.rule), shareCents: Number(m.share_cents),
-      score: Number(m.score), status: String(m.status), proposedCategoryId: s(m.proposed_category_id),
+      score: Number(m.score), status: String(m.status), proposedCategoryId: receiptCategory(s(m.proposed_category_id), m.account_purpose === 'business' ? 'business' : 'personal'),
       linkedOther: Number(m.linked_other) === 1, categoryProtectedBy: protectedBy, auto: Number(m.auto) === 1,
       txn: {
         postedDate: String(m.posted_date), amountCents: Number(m.amount_cents), merchantName: String(m.merchant_name), accountLabel: String(m.account_label),
         categoryId: s(m.category_id), categorySource: String(m.category_source), needsReview: Number(m.needs_review) === 1, updatedAt: String(m.updated_at),
+        ...(m.account_purpose === 'business' ? { accountPurpose: 'business' } : {}),
       },
     }
     const k = String(m.receipt_id)
@@ -285,10 +286,17 @@ export async function applyReceipts(
 
   // One category read for the whole request: every category an item could write (an upper bound, before the skip checks);
   // an item that is skipped never trips the check, only a planned one does.
+  // On a business row the receipt's own suggestion is filed as its Schedule C line; a category a person picked instead is left as picked.
+  const purposeOf = (r: Row): 'business' | 'personal' => (r.purpose === 'business' ? 'business' : 'personal')
+  const catOf = (item: ApplyItem, r: Row | undefined): string | null => {
+    const proposed = r ? s(r.proposed_category_id) : null
+    const c = item.categoryId === undefined ? proposed : item.categoryId
+    return r && c === proposed ? receiptCategory(c, purposeOf(r)) : c
+  }
   const wantedCats = new Set<string>()
   for (const item of items) {
     const r = by.get(item.matchId)
-    const c = item.categoryId === undefined ? (r ? s(r.proposed_category_id) : null) : item.categoryId
+    const c = catOf(item, r)
     if (c !== null && c !== '' && c !== 'uncategorized') wantedCats.add(c)
   }
   const validCategory = await categoryChecker([...wantedCats])
@@ -308,10 +316,10 @@ export async function applyReceipts(
     const rHeld = receiptTaken.get(String(r.receipt_id))
     if (rHeld !== undefined && !(rTag !== 'one' && rHeld === rTag)) { skip(item.matchId, 'conflict'); continue }
     const kept = r.category_source === 'manual' ? 'manual' : Number(r.person_edit) === 1 ? 'person_edit' : null
-    let cat: string | null = item.categoryId === undefined ? s(r.proposed_category_id) : item.categoryId
+    let cat = catOf(item, r)
     if (cat === '' || cat === 'uncategorized') cat = null
     // A receipt never gives a row the other purpose's category; the link is still made.
-    if (kept || cat === s(r.category_id) || !purposeFits(cat, r.purpose === 'business' ? 'business' : 'personal')) cat = null
+    if (kept || cat === s(r.category_id) || !purposeFits(cat, purposeOf(r))) cat = null
     if (cat !== null) validCategory(cat)
     txnTaken.add(String(r.txn_id))
     receiptTaken.set(String(r.receipt_id), rTag)

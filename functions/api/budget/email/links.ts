@@ -23,6 +23,7 @@
 // owner (ADR 0008 decision 5): so `gmailMsgId`, `imageUrl` and `originalUrl` are always the caller's to see. At most
 // MAX_SUGGESTIONS per transaction, best score first. One more keyed read (idx_match_txn), no per-row request.
 
+import { lineLabel, receiptCategory } from '../../../../src/lib/budget/business'
 import { budgetJson, type BudgetEnv } from '../../../_lib/budgetAccess'
 import { badRequest, defineRoute, readJsonObject } from '../../../_lib/budgetDb'
 import { imageUrlFor, originalUrlFor } from '../../../_lib/receiptsDb'
@@ -54,6 +55,7 @@ export const LINKS_SQL = `SELECT m.txn_id AS txn_id, r.merchant AS merchant, coa
  WHERE (? = 1 OR coalesce(c.owner_email, r.uploader_email) = ?)`
 
 export const MAX_SUGGESTIONS = 5
+export const LINE_LABELS_SQL = 'SELECT id, label, tax_line FROM categories WHERE id IN (SELECT value FROM json_each(?))'
 
 export const SUGGESTIONS_SQL = `SELECT m.txn_id AS txn_id, m.id AS match_id, m.rule AS rule, m.score AS score, m.proposed_category_id AS proposed_category_id,
        pk.label AS proposed_label, r.merchant AS merchant, coalesce(r.receipt_date, r.email_date) AS date,
@@ -61,7 +63,8 @@ export const SUGGESTIONS_SQL = `SELECT m.txn_id AS txn_id, m.id AS match_id, m.r
        r.card_last4 AS card_last4, r.gmail_msg_id AS gmail_msg_id, 1 AS mine,
        r.id AS receipt_id, r.source AS source, (r.image_key IS NOT NULL) AS has_image,
        i.seq AS seq, i.description AS description, i.quantity AS quantity, i.amount_cents AS amount_cents,
-       i.category_hint AS category_id, k.label AS category_label
+       i.category_hint AS category_id, k.label AS category_label,
+       (SELECT a.purpose FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = m.txn_id) AS account_purpose
   FROM json_each(?) j
   JOIN receipt_matches m ON m.txn_id = j.value AND m.status = 'suggested'
   JOIN receipts r ON r.id = m.receipt_id AND r.status = 'suggested'
@@ -99,6 +102,18 @@ interface SuggestionRow extends LinkRow {
   score: number
   proposed_category_id: string | null
   proposed_label: string | null
+  account_purpose: string | null
+}
+
+/** Business rows only: the suggestion names the Schedule C line the receipt would file on (one read, none for household rows). */
+async function mapBusinessSuggestions(db: D1Database, rows: SuggestionRow[]): Promise<void> {
+  const business = rows.filter((r) => r.account_purpose === 'business' && r.proposed_category_id !== null)
+  if (business.length === 0) return
+  for (const r of business) r.proposed_category_id = receiptCategory(r.proposed_category_id, 'business')
+  const ids = [...new Set(business.map((r) => r.proposed_category_id).filter((x): x is string => x !== null))]
+  const lines = ids.length ? (await db.prepare(LINE_LABELS_SQL).bind(JSON.stringify(ids)).all<{ id: string; label: string; tax_line: string | null }>()).results : []
+  const labels = new Map(lines.map((l) => [l.id, lineLabel(l.label, l.tax_line)]))
+  for (const r of business) r.proposed_label = r.proposed_category_id === null ? null : (labels.get(r.proposed_category_id) ?? null)
 }
 
 export interface ReceiptLinkItem {
@@ -207,6 +222,7 @@ export const onRequest = defineRoute({
     const suggestions: Record<string, ReceiptSuggestion[]> = {}
     if (unlinked.length > 0) {
       const sug = await env.BUDGET_DB!.prepare(SUGGESTIONS_SQL).bind(JSON.stringify(unlinked), email).all<SuggestionRow>()
+      await mapBusinessSuggestions(env.BUDGET_DB!, sug.results)
       const byMatch = new Map<number, { s: ReceiptSuggestion; txn: string; order: number[] }>()
       for (const r of sug.results) {
         let entry = byMatch.get(r.match_id)
