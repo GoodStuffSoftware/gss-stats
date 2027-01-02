@@ -812,12 +812,13 @@ describe('Budget pages: Overview and Loans', () => {
         orig.replace(s, t, url)
         stack[at] = here()
       })
+      const landings: Array<Promise<void>> = [] // the popstates go() has queued and the test has not waited for
       vi.spyOn(history, 'go').mockImplementation((n = 0) => {
         const to = Math.max(0, Math.min(stack.length - 1, at + n))
         if (to === at) return
         at = to
         const e = stack[at]
-        setTimeout(async () => {
+        landings.push(new Promise((landed) => setTimeout(async () => {
           orig.replace(e.state, '', e.url)
           // like a browser's own dispatch: the reactive flush (a microtask checkpoint) runs between two listeners
           for (const fn of [...popListeners]) {
@@ -825,12 +826,18 @@ describe('Budget pages: Overview and Loans', () => {
             await Promise.resolve()
             await nextTick()
           }
-        }, 0)
+          landed()
+        }, 0)))
       })
       return {
         go: async (n: number) => {
           history.go(n)
-          await new Promise((r) => setTimeout(r, 20)) // the popstate, a bounce go() and its landing all settle
+          // No fixed wait: on a busy machine a 20 ms timer can fire before what the popstate defers. Wait for the popstate,
+          // then for a zero timer queued behind its deferred work (drillHistory's later()), and again for a bounce go().
+          do {
+            await landings.shift()
+            await new Promise((r) => setTimeout(r, 0))
+          } while (landings.length)
           await nextTick()
         },
         /** A reload: the entry the user is on keeps its state and address; the page and this section start over. */
