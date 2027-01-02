@@ -206,6 +206,47 @@ describe('inserts', () => {
   })
 })
 
+describe('business rows: Plaid category to a Schedule C line', () => {
+  beforeEach(async () => {
+    await seedWorld()
+    run(`UPDATE accounts SET purpose = 'business' WHERE id = 'crd'`)
+  })
+  const pfc = (primary: string, detailed: string) => ({ personal_finance_category: { primary, detailed, confidence_level: 'HIGH', version: 'v2' } })
+  const onCard = (id: string, over: Record<string, unknown>) => ptxn(id, { account_id: 'acc-crd', name: 'ACME HOSTING', ...over })
+  const categoryReads = () => db.statements.filter((s) => s === SQL.categories).length
+  const filed = (plaidId: string) => one('SELECT category_id, category_source, needs_review FROM transactions WHERE id = ?', txnOf(plaidId)!)!
+
+  it('a new business row gets its line from Plaid', async () => {
+    await sync(page({ added: [onCard('plaid-a', pfc('RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_INTERNET_AND_CABLE'))] }))
+    expect(filed('plaid-a')).toEqual({ category_id: 'sc-utilities', category_source: 'auto', needs_review: 0 })
+  })
+
+  it('a new business row with a household-only code stays uncategorized in review', async () => {
+    await sync(page({ added: [onCard('plaid-a', pfc('FOOD_AND_DRINK', 'FOOD_AND_DRINK_GROCERIES'))] }))
+    expect(filed('plaid-a')).toEqual({ category_id: null, category_source: 'none', needs_review: 1 })
+  })
+
+  it('the categories read opens for a business-only code', async () => {
+    await sync(page({ added: [onCard('plaid-a', pfc('GENERAL_SERVICES', 'GENERAL_SERVICES_CONSULTING_AND_LEGAL'))] }))
+    expect(categoryReads()).toBe(1)
+    expect(filed('plaid-a').category_id).toBe('sc-legal')
+  })
+
+  it('a personal row with the same code keeps the household map', async () => {
+    const meal = pfc('FOOD_AND_DRINK', 'FOOD_AND_DRINK_RESTAURANT')
+    await sync(page({ added: [ptxn('plaid-a', { name: 'ACME HOSTING', ...meal }), onCard('plaid-b', { amount: 20, ...meal })] }))
+    expect(filed('plaid-a').category_id).toBe('dining')
+    expect(filed('plaid-b').category_id).toBe('sc-meals')
+    expect(categoryReads()).toBe(1)
+  })
+
+  it('an archived line gives nothing', async () => {
+    run(`UPDATE categories SET archived = 1 WHERE id = 'sc-utilities'`)
+    await sync(page({ added: [onCard('plaid-a', pfc('RENT_AND_UTILITIES', 'RENT_AND_UTILITIES_TELEPHONE'))] }))
+    expect(filed('plaid-a')).toEqual({ category_id: null, category_source: 'none', needs_review: 1 })
+  })
+})
+
 describe('an investment-only link: an empty answer is a good sync', () => {
   beforeEach(async () => {
     await seedWorld()

@@ -12,7 +12,7 @@ import { dedupeKey } from '../../../src/lib/budget/dedupe'
 import { pairTransfers } from '../../../src/lib/budget/pairing'
 import { emptyHistory, type History } from '../../../src/lib/budget/history'
 import { HISTORY_SQL, RULES_SQL, historyArgs, historyFromRows, rulesOf } from '../../../src/lib/budget/historyRead'
-import { pfcCategoryName, resolvePfcCategory, type Pfc } from '../../../src/lib/budget/plaidCategory'
+import { pfcUsable, resolvePfcFor, type Pfc } from '../../../src/lib/budget/plaidCategory'
 import { sameDayKey } from '../../../src/lib/budget/review'
 import { pairUpdateSql } from '../../../src/lib/budget/sqlFile'
 import { log } from './log'
@@ -128,7 +128,7 @@ export const SQL = {
   rules: RULES_SQL,
   mapped: (n: number) => `SELECT b.plaid_txn_id, b.bank_account_id, b.txn_id, b.role, b.state, t.updated_at, t.posted_date, t.txn_date,
     t.amount_cents, t.description, t.pending, t.bank_ref, b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version FROM bank_txns b JOIN transactions t ON t.id = b.txn_id WHERE b.plaid_txn_id IN (${marks(n)})`,
-  // The category names Plaid's category resolves against (plaidCategory.ts resolvePfcCategory); read only when a row needs it.
+  // The categories Plaid's category resolves against (plaidCategory.ts resolvePfcFor); read only when a row needs it.
   categories: `SELECT id, label FROM categories WHERE archived = 0`,
   candidates: `SELECT t.id, t.posted_date, t.amount_cents FROM transactions t WHERE t.account_id = ?1
     AND t.posted_date BETWEEN date(?2,'-3 days') AND date(?2,'+3 days') AND NOT EXISTS (SELECT 1 FROM bank_txns b WHERE b.txn_id = t.id)`,
@@ -250,7 +250,7 @@ export async function loadState(db: D1Database, itemId: string, norm: Normalized
   queries += h.queries
   // The categories Plaid's category resolves against: one read, and only when a new row has a category worth resolving.
   let categories: State['categories'] = []
-  if (fresh.some((t) => pfcCategoryName(t.pfc) !== null)) {
+  if (fresh.some((t) => pfcUsable(t.pfc))) {
     const c = await db.prepare(SQL.categories).all<Row>()
     queries++
     categories = (c.results ?? []).map((x) => ({ id: s(x.id), label: s(x.label) }))
@@ -327,7 +327,7 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
     const id = await dedupeKey({ accountId: acct.accountId, postedDate: t.postedDate, amountCents: t.amountCents, clean: '', occurrence: 0, bankRef: t.bankRef })
     const { n, mk, cat, confidence, flags } = classifyRow(
       { description: t.description, amountCents: t.amountCents, postedDate: t.postedDate, merchantHint: t.merchantName },
-      budget, st.budgetAccounts, st.rules, seenSameDay, { history: budget.purpose === 'business' ? st.businessHistory : st.history, plaidCategoryId: resolvePfcCategory(t.pfc, st.categories) })
+      budget, st.budgetAccounts, st.rules, seenSameDay, { history: budget.purpose === 'business' ? st.businessHistory : st.history, plaidCategoryId: resolvePfcFor(budget.purpose ?? 'personal', t.pfc, st.categories) })
     seenSameDay.add(sameDayKey(acct.accountId, t.postedDate, t.amountCents))
     const row: NewRow = {
       id, accountId: acct.accountId, bankAccountId: acct.id, plaidTxnId: t.plaidTxnId, bankRef: t.bankRef, ...fieldsOf(t),
