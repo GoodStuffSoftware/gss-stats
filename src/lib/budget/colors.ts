@@ -2,6 +2,7 @@
 // category in the table, so the two always agree. Colours are resolved hex strings (a canvas cannot read the
 // site's CSS variables). The theme does not change them; the pie only swaps its slice border per theme.
 import { PALETTE } from '../charts'
+import { isBusinessCategory } from './business'
 import { UNCATEGORIZED, type Category } from './types'
 
 /** More hues than the chart palette has, so a list of sixteen categories never repeats a colour: each is
@@ -21,9 +22,12 @@ export const NONE_COLOR = PALETTE[7]
 /** The folded "Other" slice: lighter than NONE_COLOR so the two never read as the same thing. */
 export const OTHER_COLOR = '#C9C3B8'
 
-/** Categories as the table lists them: by `sort`, then label. */
+/** Categories in colour order: household before business (ADR 0015), each by `sort`, then label. Business rows go
+ * last so a household category added after the Schedule C lines keeps the palette slot it would have had. */
 export function sortedCategories(categories: readonly Category[]): Category[] {
-  return [...categories].sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label))
+  return [...categories].sort(
+    (a, b) => Number(isBusinessCategory(a.id)) - Number(isBusinessCategory(b.id)) || a.sort - b.sort || a.label.localeCompare(b.label),
+  )
 }
 
 /** A category's colour: its own `color`, else a slot of the palette by its position in the sorted list.

@@ -33,6 +33,12 @@ describe('categoryColor', () => {
     expect(colors).not.toContain(NONE_COLOR)
     expect(colors).not.toContain(OTHER_COLOR)
   })
+  it('business categories take slots after every household one, so a household category added later keeps its colour', () => {
+    const before = [...CATS, cat('u-pets', 40)]
+    const after = [...CATS, cat('sc-office', 35), cat('bu-web', 36), cat('u-pets', 50)]
+    for (const c of before) expect(categoryColor(after, c.id)).toBe(categoryColor(before, c.id))
+    expect(sortedCategories(after).map((c) => c.id)).toEqual(['groceries', 'fuel', 'dining', 'u-pets', 'sc-office', 'bu-web'])
+  })
   it('the palette has the 11 site colours plus 5 more, no two the same', () => {
     expect(CATEGORY_PALETTE).toHaveLength(16)
     expect(new Set(CATEGORY_PALETTE.map((c) => c.toLowerCase())).size).toBe(16)
