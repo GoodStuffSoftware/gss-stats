@@ -480,8 +480,11 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   // history.state (0, the one a section normally opens on, carries none).
   let visit = visitOf(globalThis.history?.state)
   let visits = visit
-  const leftVisits = new Map<number, { base: number; drillBlock: number; debtBlock: number }>()
-  const leaveVisit = () => void leftVisits.set(visit, { base: drill?.base ?? 0, drillBlock, debtBlock })
+  const leftVisits = new Map<number, { base: number; drillBlock: number; debtBlock: number; groupBy: GroupBy }>()
+  const leaveVisit = () => void leftVisits.set(visit, { base: drill?.base ?? 0, drillBlock, debtBlock, groupBy: state.groupBy })
+  const ownEntry = (st: unknown) => !!drill && readMark(st)?.s === drill.session
+  /** An entry of this session from another visit (also of the same pie page, with other pages between): syncPage's to land. */
+  const otherVisit = (st: unknown) => ownEntry(st) && visitOf(st) !== visit
   const tracked = (onPush: () => void): HistoryLike => ({
     get state() {
       return globalThis.history.state
@@ -516,7 +519,7 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
     // OTHER pie page is syncPage's: it takes that entry's own path.
     const onPop = (e: PopStateEvent) => {
       const search = globalThis.location?.search ?? ''
-      d.popped(e.state, budgetSectionOpen(search) && budgetPageOf(search) === pathPage)
+      d.popped(e.state, budgetSectionOpen(search) && budgetPageOf(search) === pathPage && !otherVisit(e.state))
     }
     // The open loan: one level, own mark key, active on the Loans page only.
     const l = createDrillHistory<LoanStep>({
@@ -613,20 +616,27 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
    * own state (one entry per page change, so this never pushes). */
   function syncPage(entryState: unknown) {
     const page = budgetPageOf(globalThis.location?.search ?? '')
-    if (page === state.page) return
+    if (page === state.page && !(isPiePage(page) && otherVisit(entryState))) return
     let swapped: { base?: number } | null = null
     pageSwitching = true
     try {
       state.page = page
-      if (isPiePage(page) && page !== pathPage) {
+      if (isPiePage(page) && (page !== pathPage || otherVisit(entryState))) {
         leaveVisit()
         visit = visitOf(entryState)
+        visits = Math.max(visits, visit)
         const kept = leftVisits.get(visit)
         drillBlock = kept?.drillBlock ?? -1
         debtBlock = kept?.debtBlock ?? -1
         pathPage = page
-        state.path = readSteps(entryState, parseDrillSteps) ?? []
-        swapped = { base: kept?.base }
+        let steps = readSteps(entryState, parseDrillSteps) ?? []
+        // Group by is shared: a second level picked under the other grouping (a store, or an account) is dropped, as
+        // setGroupBy drops it, and nothing behind this entry is then gone back through.
+        const first = steps.findIndex((x) => x.key !== FOLD_STEP_KEY) + 1 || 1
+        const cut = ownEntry(entryState) && !!kept && kept.groupBy !== state.groupBy && steps.length > first
+        if (cut) steps = steps.slice(0, first)
+        state.path = steps
+        swapped = { base: cut ? undefined : kept?.base }
       }
       const kept = page === 'loans' ? readSteps(entryState, parseLoanSteps, LOAN_MARK_KEY)?.[0] : undefined
       loanFrom.value = kept?.from ?? null
