@@ -137,16 +137,19 @@ async function readContext(target: 'remote' | 'local', readDb: ReadDb, seeds: Im
   for (const r of seedRules) if (!edit.has(r.id)) planning.set(r.id, r)
 
   let history = emptyHistory()
+  let businessHistory = emptyHistory()
   const args = historyArgs(texts, [...planning.values()])
   if (args) {
     let sql: string
     try { sql = historySqlLiteral(args.keys, args.names) } catch { throw new Error('too many merchants for one context read: split the requests folder') }
     try {
-      history = historyFromRows(checked(await readDb(target, sql), HISTORY_COLUMNS))
+      const evidence = checked(await readDb(target, sql), HISTORY_COLUMNS)
+      history = historyFromRows(evidence)
+      businessHistory = historyFromRows(evidence, 'business')
       reads++
     } catch { throw new Error(FAILED) }
   }
-  return { ctx: { accounts: [], rules: dbRules, pairCandidates: [], existingIds: new Set(), history }, reads, ruleCount: dbRules.length, merchants: history.byKey.size }
+  return { ctx: { accounts: [], rules: dbRules, pairCandidates: [], existingIds: new Set(), history, businessHistory }, reads, ruleCount: dbRules.length, merchants: history.byKey.size }
 }
 
 export async function run(argv: readonly string[], log: (line: string) => void = console.log, deps: Deps = { readDb: wranglerRead }): Promise<RunSummary> {

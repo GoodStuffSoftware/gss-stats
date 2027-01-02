@@ -70,7 +70,7 @@ async function viaDecide(desc: string, cents: number): Promise<Answer> {
   }
   const st: State = {
     now: NOW, accounts: new Map([['acc-chk', { id: 'b00000000000000a1', plaidAccountId: 'acc-chk', accountId: 'chk', sync: 'on', syncFrom: null }]]),
-    budgetAccounts: w.accounts, rules: w.rules, mapped: new Map(), candidates: new Map(), removedFacts: new Map(), history: w.history, categories: [], queries: 0,
+    budgetAccounts: w.accounts, rules: w.rules, mapped: new Map(), candidates: new Map(), removedFacts: new Map(), history: w.history, businessHistory: historyFromRows([], 'business'), categories: [], queries: 0,
   }
   const plan = await decide({ added: [txn], modified: [], removed: [], skipped: 0 }, st)
   expect(plan.inserts).toHaveLength(1)

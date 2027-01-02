@@ -17,6 +17,7 @@ import type {
   MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
+import { purposeFits } from '../../src/lib/budget/business'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
@@ -626,6 +627,7 @@ export function nextStamp(prev: string | null, now: number = Date.now()): string
 const SETTLED_BY_RULE: ReadonlySet<string> = new Set(['ambiguous_store', 'amount_out_of_band', 'low_confidence', 'rule'])
 
 interface ApplyRow {
+  purpose: string | null
   id: string
   account_id: string
   merchant_key: string
@@ -676,7 +678,7 @@ export const personEditSql = (alias = 'transactions'): string =>
   `(instr(${alias}.updated_by, '@') > 0 AND COALESCE((SELECT e.rule_id IS NOT NULL FROM category_edits e WHERE e.txn_id = ${alias}.id ORDER BY e.edited_at DESC, e.id DESC LIMIT 1), 0) = 0)`
 
 const APPLY_COLUMNS = 'id, account_id, merchant_key, store_no, amount_cents, kind, kind_source, category_id, category_source, rule_id, debt_account_id, confidence, needs_review, review_reason, updated_at, '
-  + `${personEditSql()} AS person_edit`
+  + `${personEditSql()} AS person_edit, (SELECT purpose FROM accounts WHERE id = transactions.account_id) AS purpose`
 
 /**
  * The rows a rule re-apply reads: a merchant's whole history, on purpose. A rule says what a merchant IS,
@@ -710,13 +712,16 @@ export async function applyRules(db: D1Database, merchantKeys: string[] | null, 
 
   const changes: Change[] = []
   for (const r of rows) {
+    // A rule of the other purpose never reaches a row (a household rule leaves a business row alone).
+    const purpose = r.purpose === 'business' ? 'business' : 'personal'
+    const fitRules = rules.filter((x) => purposeFits(x.setCategoryId, purpose))
     const res = categorize(
       { accountId: r.account_id, merchantKey: r.merchant_key, storeNo: r.store_no, amountCents: Number(r.amount_cents),
         current: { kind: r.kind, kindSource: r.kind_source, categoryId: r.category_id, categorySource: r.category_source, ruleId: r.rule_id,
           debtAccountId: r.debt_account_id, confidence: Number(r.confidence) } },
-      rules,
+      fitRules,
       { kind: r.kind, kindSource: r.kind_source === 'hint' ? 'hint' : 'auto', kindConfidence: Number(r.confidence),
-        categoryId: r.category_source === 'auto' ? r.category_id : null },
+        categoryId: r.category_source === 'auto' && purposeFits(r.category_id, purpose) ? r.category_id : null },
     )
     if (!res.rule || (!res.rule.setCategoryId && !res.rule.setKind)) continue
     const sameFields = res.kind === r.kind && res.kindSource === r.kind_source && res.categoryId === r.category_id
@@ -799,6 +804,7 @@ LEFT JOIN transactions t
   ON t.merchant_key = src.merchant_key AND src.merchant_key <> '' AND t.id <> src.id
  AND ((src.kind IN (${SPENDING_SQL}) AND t.kind IN (${SPENDING_SQL})) OR (src.kind NOT IN (${SPENDING_SQL}) AND t.kind = src.kind))
  AND t.category_id IS NOT src.category_id
+ AND (SELECT a.purpose FROM accounts a WHERE a.id = t.account_id) IS (SELECT a.purpose FROM accounts a JOIN transactions s ON s.account_id = a.id WHERE s.id = ?1)
 ORDER BY t.posted_date DESC, t.id DESC
 LIMIT ${MAX_SIMILAR + 1}`
 
@@ -838,7 +844,8 @@ FROM json_each(?1) j JOIN transactions t ON t.id = json_extract(j.value, '$.id')
 WHERE t.id <> ?3 AND t.merchant_key <> '' AND t.merchant_key = (SELECT merchant_key FROM transactions WHERE id = ?3)
   AND ((SELECT kind FROM transactions WHERE id = ?3) IN (${SPENDING_SQL}) AND t.kind IN (${SPENDING_SQL})
    OR (SELECT kind FROM transactions WHERE id = ?3) NOT IN (${SPENDING_SQL}) AND t.kind = (SELECT kind FROM transactions WHERE id = ?3))
-  AND t.category_id IS NOT ?2`
+  AND t.category_id IS NOT ?2
+  AND (SELECT a.purpose FROM accounts a WHERE a.id = t.account_id) IS (SELECT a.purpose FROM accounts a JOIN transactions s ON s.account_id = a.id WHERE s.id = ?3)`
 
 /** Same category semantics as PATCH (manual, rule cleared, review settled). The guards (same merchant, same kind group as SIMILAR_SQL, not already in the target category) are re-checked here so a stale or crafted client list cannot recategorize other merchants' rows, a transfer with a spending category, or rewrite a row already there as manual. */
 const SIMILAR_UPDATE_SQL = `WITH ch AS (SELECT json_extract(value, '$.id') AS id, json_extract(value, '$.prev') AS prev, json_extract(value, '$.stamp') AS stamp FROM json_each(?1))
@@ -848,7 +855,8 @@ FROM ch WHERE transactions.id = ch.id AND transactions.updated_at = ch.prev AND 
   AND transactions.merchant_key = (SELECT merchant_key FROM transactions WHERE id = ?3)
   AND ((SELECT kind FROM transactions WHERE id = ?3) IN (${SPENDING_SQL}) AND transactions.kind IN (${SPENDING_SQL})
    OR (SELECT kind FROM transactions WHERE id = ?3) NOT IN (${SPENDING_SQL}) AND transactions.kind = (SELECT kind FROM transactions WHERE id = ?3))
-  AND transactions.category_id IS NOT ?2`
+  AND transactions.category_id IS NOT ?2
+  AND (SELECT a.purpose FROM accounts a WHERE a.id = transactions.account_id) IS (SELECT a.purpose FROM accounts a JOIN transactions s ON s.account_id = a.id WHERE s.id = ?3)`
 
 export interface SimilarItem { id: string; expectedUpdatedAt: string }
 

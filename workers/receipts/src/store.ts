@@ -11,6 +11,7 @@
 //  - Row ids written here are opaque; gmail_msg_id is the dedupe key and is never returned to a caller outside the Worker.
 
 import { addDays } from '../../../src/lib/budget/dates'
+import { BUSINESS_CAT_SQL } from '../../../src/lib/budget/business'
 import {
   AUTO_MIN_SCORE,
   NO_REF_REPEAT_DAYS,
@@ -618,6 +619,7 @@ WHERE receipt_id = ?2 AND txn_id = ?3 AND status = 'suggested'
 /** ?1 category, ?2 new stamp, ?3 txn, ?4 prev updated_at, ?5 receipt, ?6 link stamp. Only a row with no category; never the note. */
 export const AUTO_CATEGORY_SQL = `UPDATE transactions AS t SET category_id = ?1, category_source = 'auto', updated_by = '${ACTOR}', updated_at = ?2
 WHERE t.id = ?3 AND t.updated_at = ?4 AND t.category_id IS NULL AND ${AUTO_ROW_GUARD}
+  AND NOT (t.account_id IN (SELECT id FROM accounts WHERE purpose = 'business') AND NOT ${BUSINESS_CAT_SQL('?1')})
   AND EXISTS (SELECT 1 FROM receipt_matches m WHERE m.receipt_id = ?5 AND m.txn_id = ?3 AND m.status = 'applied' AND m.decided_at = ?6 AND m.decided_by = '${ACTOR}')`
 export const AUTO_AUDIT_SQL = `INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by)
 SELECT t.id, NULL, ?1, t.kind, t.kind, NULL, ?2, '${ACTOR}' FROM transactions t WHERE t.id = ?3 AND t.updated_at = ?2 AND t.updated_by = '${ACTOR}'`

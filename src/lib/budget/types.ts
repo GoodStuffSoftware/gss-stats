@@ -65,7 +65,9 @@ export interface PairCandidate { id: string; accountId: string; postedDate: IsoD
 export interface PlanContext { accounts: Account[]; rules: MerchantRule[]; pairCandidates: PairCandidate[]
   existingIds?: ReadonlySet<string>
   /** Earlier person- or rule-made categories (history.ts), so a statement row is categorized the way a synced row is. Optional: none = rules only. */
-  history?: import('./history').History }
+  history?: import('./history').History
+  /** The same evidence from business accounts, for a seed account marked business. */
+  businessHistory?: import('./history').History | null }
 export interface ImportPlan { importId: string; sourceLabel: string; createdBy: string; createdAt: string; rowsIn: number
   people: Person[]; accounts: Account[]; categories: Category[]; rules: MerchantRule[]
   statements: StatementFacts[]; txns: TxnInsert[]; pairs: Array<[string, string]> }
