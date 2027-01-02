@@ -132,8 +132,10 @@ describe('GET /api/budget/business', () => {
       built.lines.sql, built.receipts.sql, built.moves.sql,
       'SELECT id, label, tax_line FROM categories ORDER BY sort, id',
     ])
-    // the lines read is the Business pie's own statement
-    expect(built.lines.sql).toBe(buildSummary({ from: '2026-01-01', to: '2026-12-31', person: 'all', purpose: 'business' }, '[]').main.sql)
+    // the lines read is the Business pie's own statement, held to the account index
+    const pie = buildSummary({ from: '2026-01-01', to: '2026-12-31', person: 'all', purpose: 'business' }, '[]').main.sql
+    expect(built.lines.sql).toBe(pie.replace('t.kind IN', '+t.kind IN'))
+    expect(built.lines.sql).not.toBe(pie)
   })
 
   it('the three reads are index-backed: the account or date index, and key lookups for the pair', () => {

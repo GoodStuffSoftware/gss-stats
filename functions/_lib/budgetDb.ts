@@ -653,6 +653,8 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
 
 // ---------- business year to date (ADR 0015) -------------------------------------------------------
 
+const onAccountIndex = (b: Built): Built => ({ sql: b.sql.replace('t.kind IN', '+t.kind IN'), params: b.params })
+
 /** `year` (required, 2000 to this year) and `person`. */
 export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year: number; person: string } {
   const v = sp.get('year') ?? ''
@@ -664,13 +666,13 @@ export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year:
 /**
  * The three transactions reads behind one /business answer, all over the business account ids (`idsJson`). `lines` is the
  * Business pie's own statement, so the table and the pie agree over the same range. `moves` takes every transfer of the range
- * (the totals cover all of them); the pair is a primary key lookup. `+t.kind` keeps that read on the account index, so it
- * never walks the household's transfers.
+ * (the totals cover all of them); the pair is a primary key lookup. The `+` on `kind` in all three keeps a year's read on
+ * the account index (business rows only), not the kind index, which would walk the household's rows of the year too.
  */
 export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): { lines: Built; receipts: Built; moves: Built } {
   const params = [from, to, idsJson]
   return {
-    lines: buildSummary({ from, to, person: 'all', purpose: 'business' }, idsJson, false).main,
+    lines: onAccountIndex(buildSummary({ from, to, person: 'all', purpose: 'business' }, idsJson, false).main),
     receipts: {
       sql: `SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM transactions WHERE +kind = 'income' AND posted_date BETWEEN ? AND ? AND ${IN_ACCOUNTS}`,
       params,
