@@ -2,8 +2,9 @@
 //
 // POST /api/budget/categories: make a category (the picker's `Add category "<text>"`).
 // Body (CategoryCreateRequest): `name`, and for a business category `parentId` (an unarchived Schedule C line, 'sc-'; else 400):
-// that one gets a 'bu-' id, and a name matches only the other categories under the same line. Without `parentId` a name matches
-// household categories only, never a business one of the same label. The name is trimmed, 1-40 characters, no control characters, and not one
+// that one gets a 'bu-' id, and a name matches every business category (the lines and every line's children), so no name is
+// used twice in the business set. Without `parentId` a name matches household categories only, never a business one of the
+// same label, so a name can be used once in each set. The name is trimmed, 1-40 characters, no control characters, and not one
 // of the picker's own choices (Uncategorized, Transfer, Income, Not spending; Exclude stays reserved); else 400.
 // A name that matches a visible category, ignoring case, is NOT an error: the answer is 200 with that category and
 // `created: false` (the caller applies it the same way; two adds of one name at the very same moment can still make
@@ -40,7 +41,7 @@ export const onRequest = defineRoute({
     if (parent !== null && !(typeof parent === 'string' && parent.startsWith('sc-') && results.some((r) => r.id === parent && Number(r.archived) === 0))) {
       throw badRequest('parent: not a Schedule C line')
     }
-    const inScope = (r: Record<string, unknown>): boolean => (parent === null ? !isBusinessCategory(String(r.id)) : r.parent_id === parent)
+    const inScope = (r: Record<string, unknown>): boolean => isBusinessCategory(String(r.id)) === (parent !== null)
     const same = results.find((r) => Number(r.archived) === 0 && inScope(r) && categoryNameKey(String(r.label)) === key)
     if (same) {
       const res: CategoryCreateResponse = { category: mapCategory(same), created: false }

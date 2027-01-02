@@ -2,6 +2,8 @@
 export interface SelectOption {
   value: string
   label: string
+  /** The name without the decoration `label` carries (a business category's line number or line name). */
+  name?: string
   /** Options sharing a group render under one <optgroup>. Ungrouped options come first. */
   group?: string
   disabled?: boolean

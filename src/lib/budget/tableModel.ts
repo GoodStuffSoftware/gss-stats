@@ -66,8 +66,8 @@ export function categoryOptions(categories: Category[], row?: Txn, purpose: Acco
   const choice = (c: Category) => ({ value: c.id, label: c.label })
   const listed: SelectOption[] = purpose === 'business'
     ? cats.filter((c) => c.id.startsWith('sc-')).flatMap((line) => [
-        { value: line.id, label: lineLabel(line) },
-        ...cats.filter((c) => c.parentId === line.id).map((c) => ({ value: c.id, label: `${line.label} › ${c.label}` })),
+        { value: line.id, label: lineLabel(line), name: line.label },
+        ...cats.filter((c) => c.parentId === line.id).map((c) => ({ value: c.id, label: `${line.label} › ${c.label}`, name: c.label })),
       ])
     : cats.filter((c) => !isBusinessCategory(c.id)).map(choice)
   const current = cats.find((c) => c.id === row?.categoryId)

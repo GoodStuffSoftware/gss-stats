@@ -249,9 +249,27 @@ describe('business categories (a child under a Schedule C line)', () => {
     const res = await post({ name: 'Web hosting', parentId: 'sc-advertising' })
     expect(res.status).toBe(201)
     expect((await json<CategoryCreateResponse>(res)).category).toMatchObject({ id: 'bu-web-hosting', label: 'Web hosting', parentId: 'sc-advertising', taxLine: null })
-    // the same name under the same line is that category; under another line it is a new one
     expect(await made({ name: 'web HOSTING', parentId: 'sc-advertising' })).toMatchObject({ created: false, category: { id: 'bu-web-hosting' } })
-    expect(await made({ name: 'Web hosting', parentId: 'sc-office' })).toMatchObject({ created: true, category: { id: 'bu-web-hosting-2', parentId: 'sc-office' } })
+  })
+
+  it('a name is used once in the whole business set: under any line it answers the category that has it', async () => {
+    await post({ name: 'Web hosting', parentId: 'sc-advertising' })
+    const before = cats()
+    for (const [name, parentId, id] of [
+      ['web hosting', 'sc-office', 'bu-web-hosting'], // another line's child
+      ['Advertising', 'sc-advertising', 'sc-advertising'], // its own line
+      ['TRAVEL', 'sc-office', 'sc-travel'], // another line
+    ]) {
+      expect(await made({ name, parentId }), name).toMatchObject({ created: false, category: { id } })
+    }
+    expect(cats()).toEqual(before)
+  })
+
+  it('the same name may be used once for the household and once for the business', async () => {
+    expect(await made({ name: 'Groceries', parentId: 'sc-office' })).toMatchObject({ created: true, category: { id: 'bu-groceries' } })
+    expect(await made({ name: 'Groceries' })).toMatchObject({ created: false, category: { id: 'groceries' } })
+    await post({ name: 'Domains', parentId: 'sc-office' })
+    expect(await made({ name: 'Domains' })).toMatchObject({ created: true, category: { id: 'u-domains' } })
   })
 
   it('a bu- parent is refused', async () => {

@@ -60,7 +60,8 @@ const tooLong = computed(() => props.allowAdd && trimmed.value.length > CATEGORY
 const canAdd = computed(() => {
   if (!props.allowAdd || !trimmed.value || !nameCheck.value.ok) return false
   const key = categoryNameKey(trimmed.value)
-  return !listed.value.some((o) => categoryNameKey(o.label) === key)
+  // A business name is taken when any business category has it, whatever its line; a household one may share it.
+  return !listed.value.some((o) => (!business.value || isBusinessCategory(o.value)) && categoryNameKey(o.name ?? o.label) === key)
 })
 
 const lines = computed(() => props.options.filter((o) => o.value.startsWith('sc-')))

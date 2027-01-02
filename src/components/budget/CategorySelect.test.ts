@@ -245,6 +245,27 @@ describe('CategorySelect purpose', () => {
     expect(categoryLabels()).toEqual(['Line 8 · Advertising', 'Advertising › Web hosting', 'Line 18 · Office expense', 'Shopping'])
   })
 
+  it('business add compares the names themselves, not the line decoration, across every line', async () => {
+    business('')
+    await input().trigger('click')
+    for (const taken of ['web hosting', 'ADVERTISING', 'Office expense']) {
+      await type(taken)
+      expect(labels().some((l) => l.startsWith('Add category')), taken).toBe(false)
+    }
+  })
+
+  it('a household name can still be added to the business, and a business name to the household', async () => {
+    business('shopping') // the row's household category is listed, and does not take the name
+    await input().trigger('click')
+    await type('Shopping')
+    expect(labels()).toContain('Add category "Shopping"')
+    w!.unmount()
+    make({ options: [...OPTIONS, ...categoryOptions(CATEGORIES, businessRow(null), 'business').slice(0, 3)] })
+    await input().trigger('click')
+    await type('Web hosting')
+    expect(labels()).toContain('Add category "Web hosting"')
+  })
+
   it('business add sends parentId', async () => {
     business('')
     await input().trigger('click')

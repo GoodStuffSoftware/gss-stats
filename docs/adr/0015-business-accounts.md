@@ -19,7 +19,8 @@ all accounts.
    business balances in a separate Business group. A row's purpose is its account's, so changing an account rewrites no row.
 3. Business categories have two levels in the `categories` table (migration 0018): a parent is a federal Schedule C expense
    line of the 2026 form (26 lines, `sc-` ids, seeded, with `tax_line`), a child is a person's finer category (`bu-` ids, `parent_id` set). The id prefix
-   is the purpose. No state names or rates.
+   is the purpose. A name is unique, ignoring case, across all the business categories and across all the household ones;
+   one of each may share it. No state names or rates.
 4. Automatic categorizing is partitioned by purpose: history evidence comes only from accounts of the row's purpose, a rule
    whose category is the other purpose does not match, and an automatic category of the wrong purpose becomes Needs review.
    A manual category is never changed by a re-import, a sync, the hourly pass or a receipt.
