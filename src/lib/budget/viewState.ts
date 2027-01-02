@@ -481,7 +481,16 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   let visit = visitOf(globalThis.history?.state)
   let visits = visit
   const leftVisits = new Map<number, { base: number; drillBlock: number; debtBlock: number; groupBy: GroupBy }>()
-  const leaveVisit = () => void leftVisits.set(visit, { base: drill?.base ?? 0, drillBlock, debtBlock, groupBy: state.groupBy })
+  // The drill each pie page was last left with, for going back to it by the menu.
+  const lastPaths = new Map<PiePage, { path: DrillStep[]; groupBy: GroupBy }>()
+  const leaveVisit = () => {
+    leftVisits.set(visit, { base: drill?.base ?? 0, drillBlock, debtBlock, groupBy: state.groupBy })
+    lastPaths.set(pathPage, { path: state.path.map((x) => ({ ...x })), groupBy: state.groupBy })
+  }
+  // Group by is shared: a second level picked under the other grouping (a store, or an account) is dropped, as
+  // setGroupBy drops it.
+  const fitGroupBy = (steps: DrillStep[], groupBy: GroupBy) =>
+    groupBy === state.groupBy ? steps : steps.slice(0, steps.findIndex((x) => x.key !== FOLD_STEP_KEY) + 1 || 1)
   const ownEntry = (st: unknown) => !!drill && readMark(st)?.s === drill.session
   /** An entry of this session from another visit (also of the same pie page, with other pages between): syncPage's to land. */
   const otherVisit = (st: unknown) => ownEntry(st) && visitOf(st) !== visit
@@ -630,11 +639,10 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
         debtBlock = kept?.debtBlock ?? -1
         pathPage = page
         let steps = readSteps(entryState, parseDrillSteps) ?? []
-        // Group by is shared: a second level picked under the other grouping (a store, or an account) is dropped, as
-        // setGroupBy drops it, and nothing behind this entry is then gone back through.
-        const first = steps.findIndex((x) => x.key !== FOLD_STEP_KEY) + 1 || 1
-        const cut = ownEntry(entryState) && !!kept && kept.groupBy !== state.groupBy && steps.length > first
-        if (cut) steps = steps.slice(0, first)
+        // After a Group by cut, nothing behind this entry is gone back through.
+        const fitted = ownEntry(entryState) && kept ? fitGroupBy(steps, kept.groupBy) : steps
+        const cut = fitted.length < steps.length
+        steps = fitted
         state.path = steps
         swapped = { base: cut ? undefined : kept?.base }
       }
@@ -681,7 +689,8 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
       state.loan = open
       if (swap) {
         pathPage = page as PiePage
-        state.path = []
+        const last = lastPaths.get(pathPage)
+        state.path = last ? fitGroupBy(last.path, last.groupBy) : []
       }
     } finally {
       pageSwitching = false
