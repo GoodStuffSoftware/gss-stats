@@ -52,6 +52,11 @@ all accounts.
    history. The Needs-review settle ([ADR 0013](0013-receipt-email-lookup.md)) reads both purposes in one query: up to 200
    household rows come first, then up to 50 business rows of their own, so business rows take neither a household row's
    place nor one of the 50 settles a call makes.
+   That read uses `idx_txn_review` and keyed lookups, with no table scan (`EXPLAIN QUERY PLAN` on a local D1). It visits every
+   review row of its window: 14 days on the hourly call, 365 days on the first call of a day and on a mail run's call, at
+   about 12 rows read each. With N14 and N365 review rows in those windows, a day of 23 hourly, one daily and two mail-run
+   calls reads at most 12 x (23 N14 + 3 N365) rows. At 500 and 5,000 that is 318,000, 6.4% of the 5 million a day limit (an
+   estimate from the plan, not a measured count).
 
 ## Consequences
 
