@@ -275,18 +275,18 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   overridden is not said, a rule still files, the log counts it) and pins EDGE-N with a made-up rule whose display name is
   double-spaced (the folded form agrees, the double-spaced form files nothing, a keyword is not said, the row's own key evidence and an own-key
   rule still decide).
-- **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 3,684 rows read a run
+- **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 5,916 rows read a run
   (`STMT_ROWS_READ_MAX`, computed from the caps by `stmtRowsReadMax`: index entry 1, table row 1, an empty probe 1): cursor 2, window 281,
-  accounts 101, rules 802, evidence 12 x 63 per key lookup (1 + 2 x 31, covering) and 12 x 125 per name lookup (twice that, in case the
-  expression index needs the table row), cursor write 2, batch 240. 24 runs a day is 88,416 rows, 1.77% of the 5M daily budget. The plan
-  shows the name index is covering too (`SEARCH x USING COVERING INDEX idx_txn_evid_name (<expr>=? AND category_id>?)`, the key one the same
-  with `merchant_key`), so a run is realistically about 2,940 rows (70,560 a day, 1.41%); counting the table rows the window and the guarded
-  UPDATEs touch and the evidence-index writes for rule-filed rows, the pessimistic figure is 4,004 (96,096 a day, 1.92%). Every cap is a
+  accounts 101, rules 802, evidence 12 x 187 per key lookup and per name lookup (1 + 2 x 31 x 3: each entry reads its index entry, its table row
+  for the account and the account for its purpose), cursor write 2, batch 240. 24 runs a day is 141,984 rows, 2.84% of the 5M daily budget.
+  The evidence indexes are no longer covering since the purpose rule, so a run reads about what the bound says; counting the table rows the
+  window and the guarded UPDATEs touch and the evidence-index writes for rule-filed rows, the pessimistic figure is 6,236 (149,664 a day,
+  2.99%). The synced read also walks every row of a business account to find household categories to take back. Every cap is a
   constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence searches) is pinned
   before and after `ANALYZE`.
 - **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
   made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,
-  and the plan is the pinned one (four `SEARCH x USING COVERING INDEX idx_txn_evid_*`, no sort, no scan of `transactions`). Local D1 reports no
+  and the plan was the pinned one of that time (four `SEARCH x USING COVERING INDEX idx_txn_evid_*`, no sort, no scan of `transactions`). Local D1 reports no
   `meta.rows_read` (only a duration), so the figure above is the cap arithmetic, not a counted read; the first production runs log
   `rows_read` in `recategorize_statements`, which is where to check it.
 - **One write cap.** The synced part and the statement part share `RECAT_MAX_WRITES` (500): each adds its batches to `budget.written` as
