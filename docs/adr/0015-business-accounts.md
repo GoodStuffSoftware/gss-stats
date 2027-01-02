@@ -29,7 +29,10 @@ all accounts.
    payment paired between the two purposes counts the same way. A debt account is never business, so a debt payment from a
    business account is a draw, as is a card or loan payment from one with no linked other side. An outside transfer into a
    business account with no linked other side is a contribution, marked in the list; re-kinded Income it counts as gross
-   receipts. Gross receipts leave out rows switched off.
+   receipts. A payment that bounces or is refunded comes off the draw or contribution it reverses, marked returned. A loan
+   advance or overdraft move into a business account is in no bucket: it is borrowing or bank cover, not a transfer the
+   owner made or money the business earned. Gross receipts, draws and contributions leave out rows
+   switched off.
 6. A Business page shows business spending by month (drill pie by Schedule C line, then category, then purchase), the
    transactions table, year-to-date totals per Schedule C line and draws and contributions, built from the existing pie,
    table and range parts. Tax figures carry "An estimate, not tax advice." The page uses facts-only wording (ADR 0012

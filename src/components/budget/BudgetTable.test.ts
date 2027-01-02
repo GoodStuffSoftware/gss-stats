@@ -515,7 +515,7 @@ describe('BudgetTable review reason and "Looks right"', () => {
     expect(r.find('.bt-reason').exists()).toBe(false)
     expect(r.find('.bt-confirm').exists()).toBe(false)
     expect(comboValue(w, 't1')).toBe('Dining')
-    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0, postedDate: expect.any(String) }]])
+    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0, figures: false, postedDate: expect.any(String) }]])
   })
 
   it('confirm on a row that is not spending saves its kind', async () => {

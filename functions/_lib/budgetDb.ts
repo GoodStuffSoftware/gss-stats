@@ -655,11 +655,17 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
 
 const onAccountIndex = (b: Built): Built => ({ sql: b.sql.replace('t.kind IN', '+t.kind IN'), params: b.params })
 
+const PAYMENT_SQL = "'card_payment','loan_payment','debt_payment'"
+/** A payment that came back (bounced or refunded), so it reverses the payment's usual direction. On a business checking or
+ *  savings account a payment goes out, so money in is a return (unless a household checking or savings account sent it); on a
+ *  debt account a payment comes in, so money out is a return. */
+const RETURNED_SQL = `(t.kind IN (${PAYMENT_SQL}) AND ((a.is_debt = 0 AND t.amount_cents > 0 AND (p.id IS NULL OR pa.is_debt = 1)) OR (a.is_debt = 1 AND t.amount_cents < 0)))`
+
 /** `year` (required, 2000 to this year, or the next: a browser east of UTC reaches January first) and `person`. */
 export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year: number; person: string } {
   const v = sp.get('year') ?? ''
   const year = Number(v)
-  if (!/^\d{4}$/.test(v) || year < 2000 || year > Number(today.slice(0, 4)) + 1) throw badRequest('year: expected a year from 2000 to this one (YYYY)')
+  if (!/^\d{4}$/.test(v) || year < 2000 || year > Number(today.slice(0, 4)) + 1) throw badRequest('year: expected a year from 2000 to next year (YYYY)')
   return { year, person: parsePerson(sp) }
 }
 
@@ -678,7 +684,7 @@ export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): 
       params,
     },
     moves: {
-      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, (p.id IS NULL AND ((t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) OR (t.kind = 'transfer_external' AND t.amount_cents > 0))) AS unlinked FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN ('card_payment','loan_payment') AND (pa.purpose = 'personal' OR (p.id IS NULL AND t.amount_cents < 0))) OR (+t.kind = 'debt_payment' AND t.amount_cents < 0 AND COALESCE(pa.purpose, 'personal') = 'personal')) AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
+      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, (p.id IS NULL AND ((t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) OR (t.kind = 'transfer_external' AND t.amount_cents > 0))) AS unlinked, ${RETURNED_SQL} AS returned FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN (${PAYMENT_SQL}) AND COALESCE(pa.purpose, 'personal') = 'personal' AND NOT (a.is_debt = 1 AND p.id IS NULL AND t.amount_cents > 0))) AND t.included = 1 AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
       params,
     },
   }
@@ -700,7 +706,7 @@ export async function runBusinessYear(db: D1Database, q: { year: number; person:
     grossReceiptsCents: Number((receipts.results[0] as Row | undefined)?.cents ?? 0),
     moveRows: moves.results.map((r) => ({
       id: str(r.id), date: str(r.posted_date), amountCents: Number(r.amount_cents), label: str(r.label), accountId: str(r.account_id),
-      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose), unlinked: Number(r.unlinked) === 1,
+      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose), unlinked: Number(r.unlinked) === 1, returned: Number(r.returned) === 1,
     })),
   })
 }

@@ -55,6 +55,10 @@ function edited(date?: IsoDate) {
 onBeforeUnmount(() => clearTimeout(timer))
 defineExpose({ edited })
 
+// A line with no rows and $0 is left off; Gross receipts and Total expenses always show.
+const shownLines = computed(() => (data.value?.lines ?? []).filter((l) => l.count !== 0 || l.netCents !== 0))
+const someHidden = computed(() => shownLines.value.length < (data.value?.lines.length ?? 0))
+
 interface LineRow { key: string; line: string; category: string; amount: string; count: string; strong: boolean }
 const lineRows = computed<LineRow[]>(() => {
   const d = data.value
@@ -63,7 +67,7 @@ const lineRows = computed<LineRow[]>(() => {
     ({ key, line, category, amount: formatAmount(cents), count: count === null ? '' : String(count), strong })
   return [
     row('receipts', '1', 'Gross receipts', d.grossReceiptsCents, null, true),
-    ...d.lines.map((l) => row(l.id, l.taxLine ?? '', l.label, l.netCents, l.count)),
+    ...shownLines.value.map((l) => row(l.id, l.taxLine ?? '', l.label, l.netCents, l.count)),
     row('total', '', 'Total expenses', d.totalCents, d.lines.reduce((s, l) => s + l.count, 0), true),
   ]
 })
@@ -81,7 +85,7 @@ const moveRows = computed<MoveRow[]>(() => {
   return (data.value?.moves ?? []).map((m) => ({
     id: m.id, date: formatDate(m.date, thisYear.value), account: names.get(m.accountId) ?? m.accountId,
     description: m.label,
-    type: m.unlinked ? `${TYPE_LABELS[m.type]}, ${m.amountCents < 0 ? 'to' : 'from'} an account not linked` : TYPE_LABELS[m.type], amount: formatAmount(m.amountCents),
+    type: m.returned ? `${TYPE_LABELS[m.type]} returned` : m.unlinked ? `${TYPE_LABELS[m.type]}, ${m.amountCents < 0 ? 'to' : 'from'} an account not linked` : TYPE_LABELS[m.type], amount: formatAmount(m.amountCents),
   }))
 })
 const MOVE_COLUMNS: EditableColumn<MoveRow>[] = [
@@ -113,6 +117,7 @@ const MOVE_COLUMNS: EditableColumn<MoveRow>[] = [
     <div v-else class="by-cols">
       <section class="by-col" aria-label="Year to date by Schedule C line" data-testid="year-lines">
         <p class="by-cap" data-testid="year-note">{{ data.note }}</p>
+        <p v-if="someHidden" class="by-cap" data-testid="year-hidden">Lines with no spending are hidden.</p>
         <EditableTable :columns="LINE_COLUMNS" :rows="lineRows" row-key="key" label="Year to date by Schedule C line" card-labels>
           <template #cell-category="{ row }"><strong v-if="row.strong">{{ row.category }}</strong><template v-else>{{ row.category }}</template></template>
           <template #cell-amount="{ row }"><strong v-if="row.strong">{{ row.amount }}</strong><template v-else>{{ row.amount }}</template></template>

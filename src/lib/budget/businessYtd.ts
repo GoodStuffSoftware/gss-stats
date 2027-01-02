@@ -17,15 +17,15 @@ export function yearRange(year: number, today: IsoDate): { from: IsoDate; to: Is
 }
 
 /** A transfer on a business account: to or from another business account (its pair is there), else money out of the business
- *  (a draw) or into it (a contribution). An unpaired transfer counts as one of the
- *  last two. A payment reaches this only when its pair is on a household account, or when it is money out with no pair
- *  (the read leaves the others out). */
-export const moveType = (amountCents: number, pairPurpose: string | null): BusinessMoveType =>
-  pairPurpose === 'business' ? 'between_business' : amountCents < 0 ? 'draw' : 'contribution'
+ *  (a draw) or into it (a contribution). An unpaired transfer counts as one of the last two. A payment reaches this only when
+ *  its pair is on a household account or it has none (the read leaves the others out). A `returned` payment belongs to the
+ *  side it reverses: money back in is a draw (a negative one), money back out is a contribution. */
+export const moveType = (amountCents: number, pairPurpose: string | null, returned = false): BusinessMoveType =>
+  pairPurpose === 'business' ? 'between_business' : (amountCents < 0) !== returned ? 'draw' : 'contribution'
 
 export interface YearLineRow { key: string | null; netCents: number; count: number }
 export interface YearCategory { id: string; label: string; taxLine: string | null }
-export interface YearMoveRow { id: string; date: IsoDate; amountCents: number; label: string; accountId: string; pairAccountId: string | null; pairPurpose: string | null; unlinked: boolean }
+export interface YearMoveRow { id: string; date: IsoDate; amountCents: number; label: string; accountId: string; pairAccountId: string | null; pairPurpose: string | null; unlinked: boolean; returned: boolean }
 
 /**
  * Every Schedule C line in the order the categories are given, zero when none; then any category that is not a line but holds
@@ -54,9 +54,10 @@ export function shapeBusinessYear(input: {
   const lines = yearLines(input.lineRows, input.categories)
   const moves: BusinessMove[] = input.moveRows.map((r) => ({
     id: r.id, date: r.date, accountId: r.accountId, pairAccountId: r.pairAccountId, label: r.label, amountCents: r.amountCents,
-    type: moveType(r.amountCents, r.pairPurpose), unlinked: r.unlinked,
+    type: moveType(r.amountCents, r.pairPurpose, r.returned), unlinked: r.unlinked, returned: r.returned,
   }))
-  const total = (type: BusinessMoveType) => moves.reduce((s, m) => (m.type === type ? s + Math.abs(m.amountCents) : s), 0)
+  // Draws are money out, contributions money in; a returned payment has the other sign, so it comes off its total.
+  const total = (type: 'draw' | 'contribution') => moves.reduce((s, m) => (m.type === type ? s + (type === 'draw' ? -m.amountCents : m.amountCents) : s), 0)
   return {
     year: input.year, from: input.from, to: input.to, note: ESTIMATE_NOTE,
     lines, totalCents: lines.reduce((s, l) => s + l.netCents, 0), grossReceiptsCents: input.grossReceiptsCents,

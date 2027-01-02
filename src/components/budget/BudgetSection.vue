@@ -377,7 +377,7 @@ onBeforeUnmount(() => {
 // ── Table / edits ─────────────────────────────────────────────────────────────────────────────────────────
 const yearEl = ref<InstanceType<typeof BusinessYear> | null>(null)
 function onEdited(e: BudgetEditedEvent) {
-  yearEl.value?.edited(e.postedDate)
+  if (e.figures !== false) yearEl.value?.edited(e.postedDate)
   refreshKey.value++
 }
 /** A category made in the table: every list, dot and pie slice reads `meta.categories`, so it goes in there. */

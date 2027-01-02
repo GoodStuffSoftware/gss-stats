@@ -41,13 +41,14 @@ const YEAR: BusinessYearResponse = {
   ],
   totalCents: 4500, grossReceiptsCents: 90000,
   moves: [
-    { id: 'm1', date: '2026-11-03', accountId: 'acct-biz', pairAccountId: 'acct-home', label: 'Move', amountCents: -50000, type: 'draw', unlinked: false },
-    { id: 'm2', date: '2026-10-02', accountId: 'acct-biz', pairAccountId: null, label: 'Move', amountCents: 25000, type: 'contribution', unlinked: false },
+    { id: 'm1', date: '2026-11-03', accountId: 'acct-biz', pairAccountId: 'acct-home', label: 'Move', amountCents: -50000, type: 'draw', unlinked: false, returned: false },
+    { id: 'm2', date: '2026-10-02', accountId: 'acct-biz', pairAccountId: null, label: 'Move', amountCents: 25000, type: 'contribution', unlinked: false, returned: false },
   ],
   movesCount: 2, drawsCents: 50000, contributionsCents: 25000,
 }
 let yearAnswer: BusinessYearResponse
 let fetchMock: ReturnType<typeof vi.fn>
+let tableRow: Record<string, unknown>
 /** The toolbar blocks the server holds, by the `scope` of the prefs route ('' = household). */
 let savedToolbars: Record<string, TxnViewPrefs>
 const ROW = {
@@ -82,6 +83,7 @@ beforeEach(() => {
   localStorage.clear()
   savedToolbars = {}
   yearAnswer = YEAR
+  tableRow = ROW
   fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input, 'http://x')
     if (u.pathname === '/api/budget/prefs') {
@@ -98,7 +100,11 @@ beforeEach(() => {
     }
     if (u.pathname === '/api/budget/business') return json({ ...yearAnswer, year: Number(u.searchParams.get('year')) })
     if (u.pathname === '/api/budget/debts') return json({ debts: [] })
-    if (u.pathname === '/api/budget/transactions') return json({ rows: [ROW], nextCursor: null })
+    if (u.pathname === '/api/budget/transactions') return json({ rows: [tableRow], nextCursor: null })
+    if (u.pathname === '/api/budget/transactions/t1' && init?.method === 'PATCH') {
+      const { expectedUpdatedAt: _sent, ...changes } = JSON.parse(String(init.body)) as Record<string, unknown>
+      return json({ txn: { ...tableRow, ...changes, needsReview: false, reviewReason: null } })
+    }
     throw new Error(`unmocked ${input}`)
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -179,7 +185,9 @@ describe('Business page', () => {
     const year = w.findComponent(BusinessYear)
     expect(year.get('[data-testid="year-note"]').text()).toBe('An estimate, not tax advice.')
     const lines = year.get('[data-testid="year-lines"]').text()
-    for (const text of ['Gross receipts', '$900.00', 'Advertising', 'Office expense', 'Uncategorized', 'Total expenses', '$45.00']) expect(lines).toContain(text)
+    for (const text of ['Gross receipts', '$900.00', 'Advertising', 'Uncategorized', 'Total expenses', '$45.00']) expect(lines).toContain(text)
+    expect(lines).not.toContain('Office expense') // $0 and no rows
+    expect(lines).toContain('Lines with no spending are hidden.')
     expect(year.get('[data-testid="fact-draws"]').text()).toBe('$500.00')
     expect(year.get('[data-testid="fact-contributions"]').text()).toBe('$250.00')
     const moves = year.get('[data-testid="year-moves"]').text()
@@ -204,7 +212,52 @@ describe('Business page', () => {
     expect(moves).toContain('Example Client')
   })
 
-  it('the year is read again only for an edit dated in it, once for a burst; a note never', async () => {
+  it('a line that nets to $0 but has rows stays; with nothing hidden there is no note', async () => {
+    yearAnswer = { ...YEAR, lines: [{ ...YEAR.lines[1], netCents: 0, count: 2 }] }
+    const w = await mountAt()
+    const lines = w.findComponent(BusinessYear).get('[data-testid="year-lines"]').text()
+    expect(lines).toContain('Office expense')
+    expect(lines).not.toContain('are hidden')
+  })
+
+  it('a returned payment is marked as returned', async () => {
+    yearAnswer = { ...YEAR, moves: [{ ...YEAR.moves[0], amountCents: 50000, returned: true, unlinked: true }, { ...YEAR.moves[1], amountCents: -25000, returned: true }] }
+    const w = await mountAt()
+    const moves = w.findComponent(BusinessYear).get('[data-testid="year-moves"]').text()
+    for (const text of ['Owner draw returned', 'Contribution returned']) expect(moves).toContain(text)
+    expect(moves).not.toContain('not linked')
+  })
+
+  const patched = () => fetchMock.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PATCH').map((c) => JSON.parse(String((c[1] as RequestInit).body)) as Record<string, unknown>)
+  const settleYear = async () => {
+    await new Promise((r) => setTimeout(r, 1100))
+    await settle()
+  }
+
+  it('confirming a row rereads the pie but not the year', async () => {
+    tableRow = { ...ROW, needsReview: true, reviewReason: 'low_confidence' }
+    const w = await mountAt()
+    const [year, pie] = [asked('/api/budget/business').length, asked('/api/budget/summary').length]
+    await w.get('[data-testid="review-confirm"]').trigger('click')
+    await settleYear()
+    expect(patched()).toEqual([expect.objectContaining({ categoryId: 'bu-flyers' })])
+    expect(asked('/api/budget/summary').length).toBeGreaterThan(pie)
+    expect(asked('/api/budget/business').length).toBe(year)
+  }, 15_000)
+
+  it('editing a note does not reread the year', async () => {
+    const w = await mountAt()
+    const year = asked('/api/budget/business').length
+    const row = () => w.get('[data-row-key="t1"]')
+    await row().get('button.et-text-btn').trigger('keydown', { key: 'Enter' })
+    await row().get('textarea.et-input').setValue('Made-up note')
+    await row().get('textarea.et-input').trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await settleYear()
+    expect(patched()).toEqual([expect.objectContaining({ note: 'Made-up note' })])
+    expect(asked('/api/budget/business').length).toBe(year)
+  }, 15_000)
+
+  it('the year is read again only for an edit dated in it, once for a burst', async () => {
     const w = await mountAt()
     const reads = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/budget/business')).length
     const table = w.findComponent(BudgetTable)

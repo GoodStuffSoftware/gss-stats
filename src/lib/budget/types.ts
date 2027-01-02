@@ -109,10 +109,12 @@ export interface BusinessLine { id: string; label: string; taxLine: string | nul
 export type BusinessMoveType = 'draw' | 'contribution' | 'between_business'
 /** A transfer on a business account, or a debt, card or loan payment from it or between it and a household account;
  *  `amountCents` is the business row's (negative = out of it). `unlinked`: a card or loan payment, or money transferred in
- *  from outside, whose other account is not known. */
+ *  from outside, whose other account is not known. `returned`: a payment that came back; it comes off its draw or
+ *  contribution total. */
 export interface BusinessMove { id: string; date: IsoDate; accountId: string; pairAccountId: string | null; label: string
-  amountCents: Cents; type: BusinessMoveType; unlinked: boolean }
-/** GET /api/budget/business?year=&person=. `drawsCents` and `contributionsCents` are positive and cover every move, also past the
+  amountCents: Cents; type: BusinessMoveType; unlinked: boolean; returned: boolean }
+/** GET /api/budget/business?year=&person=. `drawsCents` and `contributionsCents` are net of returns (below zero when more came
+ *  back than went) and cover every move, also past the
  *  ones listed (`movesCount` > `moves.length`). `note` goes with every tax figure. */
 export interface BusinessYearResponse { year: number; from: IsoDate; to: IsoDate; note: string
   lines: BusinessLine[]; totalCents: Cents
@@ -212,7 +214,9 @@ export interface BudgetTableProps { query: TxnQuery; categories: Category[]; acc
    *  BudgetSection remounts the table on a page change. */
   prefsScope?: 'household' | 'business' }
 /** `postedDate`: the one row an edit changed; absent when it may have changed more. */
-export interface BudgetEditedEvent { txnId: string; ruleApplied: boolean; reapplied: number; postedDate?: IsoDate }
+export interface BudgetEditedEvent { txnId: string; ruleApplied: boolean; reapplied: number; postedDate?: IsoDate
+  /** False: no category, kind or included switch changed (a plain confirm), so no total moved. */
+  figures?: boolean }
 
 // Bank links (ADR 0009). Owned by the lead like the rest of this file.
 export type BankItemStatus = 'active' | 'needs_reconnect' | 'pending_disconnect' | 'revoked' | 'removed'

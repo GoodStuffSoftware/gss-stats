@@ -470,7 +470,8 @@ export function createTxnTable(
       const offer = patch.categoryId != null && !!res.txn.merchantKey && res.txn.ruleSafe === true
       if (offer) setState(id, { ...rowState[id], action: { id: 'rule', label: `Use for all ${res.txn.merchantName || res.txn.merchantKey}` } })
       status.value = `Saved. ${res.txn.merchantName || 'Row'} is now ${categoryLabel(cats, res.txn)}.`
-      onEdited({ txnId: id, ruleApplied: false, reapplied: 0, postedDate: res.txn.postedDate })
+      const same = res.txn.categoryId === before.categoryId && res.txn.kind === before.kind && (res.txn.included !== false) === (before.included !== false)
+      onEdited({ txnId: id, ruleApplied: false, reapplied: 0, postedDate: res.txn.postedDate, ...(same ? { figures: false } : {}) })
       if (!confirm && patch.categoryId !== undefined) void offerSimilar(id, patch.categoryId)
     } catch (e) {
       const j = indexOf(id)
@@ -669,7 +670,7 @@ export function createTxnTable(
       const msg = n === 0 ? 'Rule saved. No other rows needed changing.' : `Rule saved. ${n} other ${n === 1 ? 'row' : 'rows'} changed.`
       setState(id, { ...rowState[id], action: undefined, message: msg, error: undefined })
       status.value = msg
-      onEdited({ txnId: id, ruleApplied: true, reapplied: n })
+      onEdited({ txnId: id, ruleApplied: true, reapplied: n, ...(n > 0 ? {} : { figures: false }) })
     } catch (e) {
       const msg = e instanceof BudgetApiError ? `Couldn’t save the rule (${e.status}).` : NETWORK_MESSAGE
       setState(id, { ...rowState[id], error: msg, action: { ...offer, busy: false } })
