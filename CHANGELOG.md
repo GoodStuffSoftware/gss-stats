@@ -6,6 +6,14 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.105.3] — 2027-01-01
+
+### Changed
+- **Lower daily ceiling for email lookups** — the related-email search now stops at $0.10 a day; the backlog has cleared.
+
+### Fixed
+- **Email lookups retry on the planned day** — a purchase's second and third email search no longer sometimes runs a day late.
+
 ## [0.105.2] — 2026-12-20
 
 ### Changed

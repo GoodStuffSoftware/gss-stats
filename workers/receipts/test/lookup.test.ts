@@ -218,7 +218,7 @@ describe('per row flow', () => {
     const txn = mkTxn()
     const f = fake([])
     await runLookupPass(f.ctx)
-    expect(lookupRow(txn)).toMatchObject({ state: 'pending', tries: 1, next_at: '2026-12-06T10:00:00.000Z' })
+    expect(lookupRow(txn)).toMatchObject({ state: 'pending', tries: 1, next_at: '2026-12-06T00:00:00.000Z' })
     now += 2 * 86_400_000
     await runLookupPass(f.ctx)
     expect(lookupRow(txn)).toMatchObject({ state: 'pending', tries: 2 })
@@ -227,6 +227,25 @@ describe('per row flow', () => {
     expect(lookupRow(txn)).toMatchObject({ state: 'none', tries: 3 })
     await runLookupPass(f.ctx)
     expect(f.lists).toHaveLength(3)
+  })
+
+  it('retries are due by UTC day: a read a few seconds earlier than the claim does not slip a day', async () => {
+    const first = mkTxn()
+    const second = mkTxn()
+    db.sqlite.prepare(`INSERT INTO txn_email_lookups (txn_id, connection_id, state, tries, next_at, created_at, updated_at) VALUES (?, ?, 'pending', 1, '2026-12-05T00:00:00.000Z', 'x', 'x')`).run(second, CONN)
+    const f = fake([])
+    now = Date.parse('2026-12-05T11:24:15.000Z')
+    await runLookupPass(f.ctx)
+    expect(lookupRow(first)).toMatchObject({ tries: 1 })
+    expect(lookupRow(second)).toMatchObject({ tries: 2 })
+    const dueAt = async (iso: string): Promise<string[]> => {
+      now = Date.parse(iso)
+      return (await discoverDue(f.ctx, 10)).map((r) => r.id)
+    }
+    expect(await dueAt('2026-12-05T23:59:59.999Z')).toEqual([])
+    expect(await dueAt('2026-12-06T11:23:55.000Z')).toEqual([first])
+    expect(await dueAt('2026-12-06T23:59:59.999Z')).toEqual([first])
+    expect((await dueAt('2026-12-07T11:23:55.000Z')).sort()).toEqual([first, second].sort())
   })
 
   it('a transient error gives the try back and adds a strike', async () => {

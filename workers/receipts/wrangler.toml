@@ -89,7 +89,7 @@ RECEIPTS_REVIEW_AUTO_APPLY = "1" # kill switch: "1" settles Needs-review rows th
 # Related-email lookup (src/lookup.ts): a purchase waiting on review gets a search of the owner's mail within 3 days of its date (consent v3+).
 # Mike approved the backlog spend (2026-12-04): "yes, it should clear the backlog and it shouldent cost 1$ a day after we clear the backlog".
 RECEIPTS_LOOKUP = "1" # kill switch: "1" runs the lookup pass after the history pass on cron runs; anything else = off
-LOOKUP_DAILY_USD = "1.00" # hard daily spend ceiling across all connections (fresh and backlog)
+LOOKUP_DAILY_USD = "0.10" # hard daily spend ceiling across all connections (fresh and backlog); lowered from 1.00: the backlog has cleared and the steady cost is about $0.003 a day
 LOOKUP_DAILY_CAP = "120" # model calls per connection per UTC day
 LOOKUP_FRESH_RESERVE = "30" # of that cap, calls kept for fresh rows so a backlog cannot starve them
 LOOKUP_ROWS_PER_RUN = "30" # rows searched per connection per run (one mail run a day)

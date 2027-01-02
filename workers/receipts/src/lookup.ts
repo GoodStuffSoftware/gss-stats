@@ -171,9 +171,11 @@ const TRANSIENT = new Set(['rate_limited', 'server_error', 'network_error'])
 const API_CODES = new Set(['api_limited', 'api_unavailable', 'api_rejected'])
 const codeOf = (e: unknown): string => (e instanceof GmailError ? e.code : 'ingest_error')
 
-/** Next try per the plan: try 2 one day after the first, try 3 three days after the first (approximated: 1 day, then 2 more). */
+/** Next try per the plan: try 2 one day after the first, try 3 three days after the first (approximated: 1 day, then 2 more).
+ *  Due at 00:00 UTC of that day: mail is read once a day, so a time of day would slip a day when the next read starts a few seconds earlier. */
 function nextAt(now: Date, triesAfterClaim: number): string {
-  return new Date(now.getTime() + (triesAfterClaim === 1 ? 1 : triesAfterClaim === 2 ? 2 : 1) * DAY_MS).toISOString()
+  const days = triesAfterClaim === 2 ? 2 : 1
+  return `${isoDay(new Date(now.getTime() + days * DAY_MS))}T00:00:00.000Z`
 }
 
 /** The backlog tier's marker, one KV value per connection: the backlog (365 days) runs at most once per UTC day, plus again while `more`. */

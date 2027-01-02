@@ -62,9 +62,9 @@ Mike's +-3 day rule governs the lookup only. The platform-sender scan and the ma
 
 ## Costs
 
-Live model: Haiku 5.5 at $0.10 in / $0.50 out per MTok (`LOOKUP_USD_PER_MTOK_IN` and `_OUT`). Caps: $1.00 a day and 120
-calls per mailbox per day; the backlog is about $3. After the backlog clears, `LOOKUP_DAILY_USD` is lowered to fit the
-measured daily volume (a var change, no code). Read the spend with one count query over `receipt_lookup_spend`
+Live model: Haiku 5.5 at $0.10 in / $0.50 out per MTok (`LOOKUP_USD_PER_MTOK_IN` and `_OUT`). Caps: $0.10 a day and 120
+calls per mailbox per day. The ceiling was $1.00 while the backlog (about $3) cleared; the steady cost is about $0.003
+a day (a var change, no code). Read the spend with one count query over `receipt_lookup_spend`
 (backlog tier = the backlog, fresh tier = the daily cost).
 
 ## Deviations recorded by the stage writers
