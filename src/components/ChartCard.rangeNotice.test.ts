@@ -3,7 +3,7 @@
 // The range notice inside a chart card: when /api/stats cut the date range to what the data
 // source can serve, the card says so under the chart (runtime only; nothing is saved). Uses a
 // geo stat widget, which needs neither the site tree nor a canvas.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import ChartCard from './ChartCard.vue'
 import type { GlobalFilters, StatsResponse, Widget } from '../types'
@@ -68,6 +68,16 @@ async function mountCard() {
 // Braces: a returned function would be run by vitest as a cleanup hook (it would call the mock).
 beforeEach(() => {
   fetchStatsMock.mockReset()
+})
+
+// Dates in a past year are shown with the year, so the clock is held inside the fixtures' year. Only
+// Date is faked: flushPromises needs the real timers.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-15T12:00:00'))
+})
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('ChartCard — range notice', () => {
