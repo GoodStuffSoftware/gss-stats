@@ -6,6 +6,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Apply to similar and business purchases.** A merchant you buy from for both home and business can still get a rule when each side has its own categories.
+
 ## [0.107.0] — 2027-01-01
 
 ### Changed

@@ -331,7 +331,6 @@ describe('POST: household and business categories do not mix', () => {
 
   it('a rule from a business row is scoped to its account, beside the household rule', async () => {
     addBusiness()
-    // two categories only: the mixed-merchant check counts a merchant's categories across both purposes
     const src = shop({ category_id: 'fuel', category_source: 'manual' })
     const a = shop({ category_id: 'gifts' })
     expect((await post({ sourceId: src, categoryId: 'fuel', items: [item(a)], makeRule: true })).status).toBe(200)
@@ -341,5 +340,34 @@ describe('POST: household and business categories do not mix', () => {
     expect(rules().map((r) => [r.account_id, r.set_category_id])).toEqual([[null, 'fuel'], ['biz-a', 'sc-office']])
     expect(row(more)).toMatchObject({ category_id: 'sc-office' })
     expect(new Set(rules().map((r) => r.id)).size).toBe(2)
+  })
+
+  it('counts a merchant\'s categories within the source row\'s purpose only, so a rule can be made from either side', async () => {
+    addBusiness()
+    const home = shop({ category_id: 'fuel', category_source: 'manual' })
+    const homeOther = shop({ category_id: 'gifts' })
+    const biz = shop({ account_id: 'biz-a', category_id: 'sc-office', category_source: 'manual' })
+    const bizOther = shop({ account_id: 'biz-a', category_id: null, category_source: 'none' })
+    // four categories across both purposes, two on each side
+    for (const [sourceId, categoryId, other] of [[home, 'fuel', homeOther], [biz, 'sc-office', bizOther]]) {
+      expect(await json<SimilarResponse>(await get(sourceId))).toMatchObject({ mixed: false, ruleOffer: { allowed: true } })
+      expect((await post({ sourceId, categoryId, items: [item(other)], makeRule: true })).status).toBe(200)
+    }
+    expect(rules().map((r) => [r.account_id, r.set_category_id])).toEqual([[null, 'fuel'], ['biz-a', 'sc-office']])
+  })
+
+  it('still refuses a rule when one purpose alone is mixed', async () => {
+    addBusiness()
+    const home = shop({ category_id: 'fuel', category_source: 'manual' })
+    const biz = shop({ account_id: 'biz-a', category_id: 'sc-office', category_source: 'manual' })
+    const a = shop({ account_id: 'biz-a', category_id: 'sc-travel' })
+    shop({ account_id: 'biz-a', category_id: 'sc-supplies' })
+    expect(await json<SimilarResponse>(await get(biz))).toMatchObject({ mixedReasons: ['many_categories'], ruleOffer: { allowed: false } })
+    const res = await post({ sourceId: biz, categoryId: 'sc-office', items: [item(a)], makeRule: true })
+    expect(res.status).toBe(409)
+    expect((await json(res)).error).toBe('rule_unsafe')
+    expect(row(a).category_id).toBe('sc-travel')
+    expect(rules()).toEqual([])
+    expect((await json<SimilarResponse>(await get(home))).mixed).toBe(false)
   })
 })

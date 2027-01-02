@@ -814,11 +814,13 @@ FROM ch WHERE transactions.id = ch.id AND transactions.updated_at = ch.prev`
 /**
  * One statement for GET /transactions/similar: the source row, the merchant's category/name spread (spending rows) and the
  * candidates, newest first. Candidates: same merchant_key (never ''), same kind group, any date, not already in the source's
- * category. idx_txn_merchant (merchant_key, posted_date) serves the join and the order; idx_edits_txn serves the EXISTS.
+ * category. The category count (k.cats) reads only rows of the source's purpose: household and business categories never mix,
+ * so one of each is not a mixed merchant. idx_txn_merchant (merchant_key, posted_date) serves the join and the order; idx_edits_txn serves the EXISTS.
  * LIMIT is MAX_SIMILAR + 1 so a 301st row says "truncated". person_set: a manual category a person may have chosen.
  */
 export const SIMILAR_SQL = `WITH src AS (SELECT id, merchant_key, kind, amount_cents, category_id FROM transactions WHERE id = ?1),
-k AS (SELECT COUNT(DISTINCT COALESCE(t.category_id, '')) AS cats, COUNT(DISTINCT t.merchant_name) AS names
+k AS (SELECT COUNT(DISTINCT CASE WHEN t.account_id IN (SELECT a.id FROM accounts a WHERE a.purpose IS (SELECT p.purpose FROM accounts p JOIN transactions s ON s.account_id = p.id WHERE s.id = ?1))
+          THEN COALESCE(t.category_id, '') END) AS cats, COUNT(DISTINCT t.merchant_name) AS names
       FROM transactions t, src WHERE t.merchant_key = src.merchant_key AND src.merchant_key <> '' AND t.kind IN (${SPENDING_SQL}))
 SELECT src.id AS src_id, src.merchant_key AS src_key, src.kind AS src_kind, src.amount_cents AS src_amount, src.category_id AS src_cat, k.cats, k.names,
        t.id, t.posted_date, t.amount_cents, t.merchant_name, t.description, t.account_id, t.kind, t.category_id, t.category_source, t.updated_at, t.note,
