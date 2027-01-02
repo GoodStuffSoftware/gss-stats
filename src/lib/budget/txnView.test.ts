@@ -9,8 +9,8 @@ const acct = (id: string, label: string, personId: string | null): Account =>
   ({ id, label, kind: 'checking', personId, last4: null, isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null }) as Account
 const accounts = [acct('a1', 'Checking A', 'pa'), acct('a2', 'Card B', 'pb'), acct('a3', 'Joint', null)]
 const categories: Category[] = [
-  { id: 'groceries', label: 'Groceries', color: null, sort: 1 },
-  { id: 'fun', label: 'Fun', color: null, sort: 2 },
+  { id: 'groceries', label: 'Groceries', color: null, sort: 1, parentId: null, taxLine: null },
+  { id: 'fun', label: 'Fun', color: null, sort: 2, parentId: null, taxLine: null },
 ]
 const ctx = { categories, accounts }
 let n = 0

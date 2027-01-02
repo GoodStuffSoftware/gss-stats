@@ -9,8 +9,8 @@ import Crumbs from '../nav/Crumbs.vue'
 import SpendingPanel from './SpendingPanel.vue'
 
 const CATS: Category[] = [
-  { id: 'groceries', label: 'Groceries', color: null, sort: 10 },
-  { id: 'fuel', label: 'Fuel', color: null, sort: 20 },
+  { id: 'groceries', label: 'Groceries', color: null, sort: 10, parentId: null, taxLine: null },
+  { id: 'fuel', label: 'Fuel', color: null, sort: 20, parentId: null, taxLine: null },
 ]
 const CATEGORY_LEVEL: SummaryResponse = {
   level: 'category',

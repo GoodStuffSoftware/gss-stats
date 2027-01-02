@@ -147,7 +147,7 @@ describe('the SQL against the real migration (local SQLite)', () => {
   })
 
   it('refuses a seed category whose id is in the range reserved for categories made in the app', () => {
-    const bad = { ...full, categories: [...full.categories, { id: 'u-hobbies', label: 'Hobbies', color: null, sort: 5 }] }
+    const bad = { ...full, categories: [...full.categories, { id: 'u-hobbies', label: 'Hobbies', color: null, sort: 5, parentId: null, taxLine: null }] }
     expect(() => renderPlanSql(bad)).toThrow(/reserved/)
   })
 

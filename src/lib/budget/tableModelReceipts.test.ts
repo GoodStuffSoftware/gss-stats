@@ -7,8 +7,8 @@ import type { BudgetEditedEvent, Category, Txn, TxnQuery } from './types'
 import { receiptHeadline, receiptItemsLine, singleReceiptView } from './receiptView'
 
 const CATS: Category[] = [
-  { id: 'groceries', label: 'Groceries', color: null, sort: 10 },
-  { id: 'fuel', label: 'Fuel', color: null, sort: 20 },
+  { id: 'groceries', label: 'Groceries', color: null, sort: 10, parentId: null, taxLine: null },
+  { id: 'fuel', label: 'Fuel', color: null, sort: 20, parentId: null, taxLine: null },
 ]
 const Q: TxnQuery = { from: '2026-10-01', to: '2026-10-31', person: 'all', scope: 'spending' }
 const T1 = 'a'.repeat(32)

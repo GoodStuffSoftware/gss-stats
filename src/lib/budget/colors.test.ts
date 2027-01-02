@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CATEGORY_PALETTE, categoryColor, lighten, NONE_COLOR, OTHER_COLOR, shadeOf, sortedCategories, tint } from './colors'
 import { UNCATEGORIZED, type Category } from './types'
 
-const cat = (id: string, sort: number, color: string | null = null, label = id): Category => ({ id, label, color, sort })
+const cat = (id: string, sort: number, color: string | null = null, label = id): Category => ({ id, label, color, sort, parentId: null, taxLine: null})
 const CATS = [cat('fuel', 20), cat('groceries', 10), cat('dining', 30, '#112233')]
 
 describe('categoryColor', () => {

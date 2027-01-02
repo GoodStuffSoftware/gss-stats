@@ -189,7 +189,7 @@ describe('TxnToolbar merchant and category combo boxes', () => {
   function mountCombos(extra: Record<string, unknown> = {}) {
     wrapper = mount(TxnToolbar, {
       attachTo: document.body,
-      props: { modelValue: defaultTxnViewPrefs(), rows: [], categories: [{ id: 'groceries', label: 'Groceries', color: null, sort: 1 }, { id: 'rent', label: 'Rent', color: null, sort: 2 }], accounts: [], people: [], shown: 0, facets, ...extra },
+      props: { modelValue: defaultTxnViewPrefs(), rows: [], categories: [{ id: 'groceries', label: 'Groceries', color: null, sort: 1, parentId: null, taxLine: null }, { id: 'rent', label: 'Rent', color: null, sort: 2, parentId: null, taxLine: null }], accounts: [], people: [], shown: 0, facets, ...extra },
     })
     return wrapper
   }

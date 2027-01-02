@@ -28,7 +28,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const META: MetaResponse = {
   people: [{ id: 'p1', label: 'Person One' }, { id: 'p2', label: 'Person Two' }],
   accounts: [{ id: 'acct-1', label: 'Card A', kind: 'card', personId: 'p1', last4: '0001', isDebt: true, inSpending: true, creditLimitCents: 500000, aprBp: 1999, purpose: 'personal' }],
-  categories: [{ id: 'groceries', label: 'Groceries', color: null, sort: 10 }],
+  categories: [{ id: 'groceries', label: 'Groceries', color: null, sort: 10, parentId: null, taxLine: null }],
   range: { min: '2026-01-02', max: '2026-11-18' },
 }
 const SUMMARY: SummaryResponse = {

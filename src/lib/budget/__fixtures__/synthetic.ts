@@ -23,7 +23,7 @@ export const ACCOUNTS: Account[] = [
   acct('store-card', 'Store card (payments only)', 'external_debt', '0007', { isDebt: true, inSpending: false }),
 ]
 
-export const EXTRA_CATEGORIES: Category[] = [{ id: 'pets', label: 'Pets', color: '#a1b2c3', sort: 125 }]
+export const EXTRA_CATEGORIES: Category[] = [{ id: 'pets', label: 'Pets', color: '#a1b2c3', sort: 125, parentId: null, taxLine: null }]
 
 type SeedRule = NonNullable<ImportSeed['rules']>[number]
 const rule = (r: Partial<SeedRule> & { merchantKey: string }): SeedRule => ({

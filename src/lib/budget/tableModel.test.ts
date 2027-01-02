@@ -9,9 +9,9 @@ import { BudgetApiError } from './clientEdit'
 import type { Account, BudgetEditedEvent, Category, SimilarApply, SimilarResponse, SimilarRow, Txn, TxnQuery } from './types'
 
 const CATS: Category[] = [
-  { id: 'groceries', label: 'Groceries', color: null, sort: 10 },
-  { id: 'fuel', label: 'Fuel', color: '#112233', sort: 20 },
-  { id: 'other', label: 'Other', color: null, sort: 990 },
+  { id: 'groceries', label: 'Groceries', color: null, sort: 10, parentId: null, taxLine: null },
+  { id: 'fuel', label: 'Fuel', color: '#112233', sort: 20, parentId: null, taxLine: null },
+  { id: 'other', label: 'Other', color: null, sort: 990, parentId: null, taxLine: null },
 ]
 const ACCOUNTS: Account[] = [{ id: 'a1', label: 'Checking A', kind: 'checking', personId: null, last4: '0001', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' }]
 const Q: TxnQuery = { from: '2026-10-01', to: '2026-10-31', person: 'all', scope: 'spending' }

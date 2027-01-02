@@ -25,8 +25,8 @@ afterEach(() => {
 })
 
 const categories: Category[] = [
-  { id: 'home', label: 'Home Projects', color: null, sort: 1 },
-  { id: 'fun', label: 'Fun', color: null, sort: 2 },
+  { id: 'home', label: 'Home Projects', color: null, sort: 1, parentId: null, taxLine: null },
+  { id: 'fun', label: 'Fun', color: null, sort: 2, parentId: null, taxLine: null },
 ]
 const row = (o: Partial<SimilarRow> & { id: string }): SimilarRow => ({
   postedDate: '2026-01-05', amountCents: -2399, merchantName: 'Acme Hardware', description: 'ACME', accountId: 'a1', kind: 'spending',

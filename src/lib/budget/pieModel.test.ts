@@ -5,8 +5,8 @@ import { rowDotColor } from './tableModel'
 import { UNCATEGORIZED, type Category, type DebtSlice, type SummaryResponse, type Txn } from './types'
 
 const CATS: Category[] = [
-  { id: 'groceries', label: 'Groceries', color: null, sort: 10 },
-  { id: 'fuel', label: 'Fuel', color: null, sort: 20 },
+  { id: 'groceries', label: 'Groceries', color: null, sort: 10, parentId: null, taxLine: null },
+  { id: 'fuel', label: 'Fuel', color: null, sort: 20, parentId: null, taxLine: null },
 ]
 const sum = (level: SummaryResponse['level'], slices: Array<[string, number, number?]>): SummaryResponse => ({
   level,
