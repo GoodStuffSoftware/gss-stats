@@ -57,6 +57,34 @@ describe('business year to date', () => {
     expect(y.drawsCents).toBe(-400)
   })
 
+  it('a refund or income row reverses a draw, never a contribution, and counts nowhere on its own', () => {
+    const row = (n: number, date: string, amountCents: number, kind: string, extra: Partial<YearMoveRow> = {}): YearMoveRow =>
+      ({ ...move(n, amountCents, null), date, kind, ...extra })
+    const y = shape([
+      row(1, '2026-03-01', -400, 'loan_payment'), row(2, '2026-03-03', 400, 'refund'),
+      row(3, '2026-04-01', -600, 'debt_payment'), row(4, '2026-04-03', 600, 'income'),
+      row(5, '2026-04-04', 600, 'income'), // the payment is already reversed
+      row(6, '2026-05-01', 900, 'card_payment', { pairAccountId: 'card', pairPurpose: 'personal' }),
+      row(7, '2026-05-02', -900, 'refund'), // not a return of a contribution
+      row(8, '2026-06-01', 70, 'refund'), // nothing to reverse
+    ])
+    expect(y.moves.map((m) => [m.id, m.type, m.returned])).toEqual([
+      ['1', 'draw', false], ['2', 'draw', true], ['3', 'draw', false], ['4', 'draw', true], ['6', 'contribution', false],
+    ])
+    expect([y.drawsCents, y.contributionsCents]).toEqual([0, 900])
+  })
+
+  it('a return counts 30 days after its payment and not 31, for every kind of money back', () => {
+    for (const kind of ['loan_advance', 'card_payment', 'refund', 'income']) {
+      const back = (date: string) => shape([
+        { ...move(1, -400, null), date: '2026-03-01', kind: 'loan_payment' },
+        { ...move(2, 400, null), date, kind },
+      ])
+      expect([back('2026-03-31').drawsCents, back('2026-03-31').movesCount], kind).toEqual([0, 2])
+      expect([back('2026-04-01').drawsCents, back('2026-04-01').movesCount], kind).toEqual([400, 1])
+    }
+  })
+
   it('carries the unlinked mark onto the move', () => {
     const y = shape([{ ...move(1, -250, null), unlinked: true }, move(2, -100, 'personal')])
     expect(y.moves.map((m) => [m.type, m.unlinked])).toEqual([['draw', true], ['draw', false]])

@@ -30,10 +30,13 @@ all accounts.
    business account is a draw, as is a card or loan payment from one with no linked other side. An outside transfer into a
    business account with no linked other side is a contribution, marked in the list; re-kinded Income it counts as gross
    receipts. A payment of the same amount going back the other way on the same account
-   within 30 days (a bounce or a refund) comes off the draw or contribution it reverses, marked returned. Otherwise a loan
+   within 30 days (a bounce or a refund) comes off the draw or contribution it reverses, marked returned. The money back
+   may be stored as a payment or loan advance, or, for a draw, as a refund or income; a refund or income row still counts
+   in expenses or gross receipts as its kind. The 30 days reach into the year before, so a January return of a December
+   payment comes off the new year's draws, which can then be below zero. Otherwise a loan
    advance or overdraft move into a business account is in no bucket: it is borrowing or bank cover, not a transfer the
    owner made or money the business earned. Gross receipts, draws and contributions leave out rows
-   switched off. Only payments are matched, so a transfer contribution that is sent back stays both a contribution and a
+   switched off. Transfers are never matched, so a transfer contribution that is sent back stays both a contribution and a
    draw, as gross flows, and a card refund with no matching payment and no household account behind it is not listed.
 6. A Business page shows business spending by month (drill pie by Schedule C line, then category, then purchase), the
    transactions table, year-to-date totals per Schedule C line and draws and contributions, built from the existing pie,

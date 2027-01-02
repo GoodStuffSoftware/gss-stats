@@ -656,8 +656,9 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
 const onAccountIndex = (b: Built): Built => ({ sql: b.sql.replace('t.kind IN', '+t.kind IN'), params: b.params })
 
 /** The kinds a debt, card or loan payment, or its return, arrives as (src/lib/budget/kind.ts: money in from an own loan, line
- *  or outside debt is `loan_advance`). Which rows count is decided by shapeBusinessYear. */
-const PAYMENT_SQL = "'card_payment','loan_payment','debt_payment','loan_advance'"
+ *  or outside debt is `loan_advance`; money back with no own account named is `refund` or `income`). Which rows count is
+ *  decided by shapeBusinessYear. */
+const PAYMENT_SQL = "'card_payment','loan_payment','debt_payment','loan_advance','refund','income'"
 
 /** `year` (required, 2000 to this year, or the next: a browser east of UTC reaches January first) and `person`. */
 export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year: number; person: string } {
@@ -669,9 +670,11 @@ export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year:
 
 /**
  * The three transactions reads behind one /business answer, all over the business account ids (`idsJson`). `lines` is the
- * Business pie's own statement, so the table and the pie agree over the same range. `moves` takes every transfer of the range
- * (the totals cover all of them); the pair is a primary key lookup. The `+` on `kind` in all three keeps a year's read on
- * the account index (business rows only), not the kind index, which would walk the household's rows of the year too.
+ * Business pie's own statement, so the table and the pie agree over the same range. `moves` takes the transfers, payments and
+ * money back from RETURN_WINDOW_DAYS before the range to its end; shapeBusinessYear keeps the ones in the range, so a January
+ * return of a December payment comes off the new year's draws. The pair is a primary key lookup. The `+` on `kind` in all
+ * three keeps a year's read on the account index (business rows only), not the kind index, which would walk the household's
+ * rows of the year too.
  */
 export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): { lines: Built; receipts: Built; moves: Built } {
   const params = [from, to, idsJson]

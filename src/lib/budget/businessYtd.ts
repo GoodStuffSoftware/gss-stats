@@ -26,13 +26,15 @@ export const RETURN_WINDOW_DAYS = 30
 export const returnLookbackFrom = (from: IsoDate): IsoDate => new Date(Date.parse(from) - RETURN_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10)
 
 const TRANSFER_KINDS: readonly string[] = ['transfer', 'transfer_external']
+/** Money back that the classifier does not call a payment. It can only reverse a draw; on its own it is in no bucket. */
+const MONEY_BACK_KINDS: readonly string[] = ['refund', 'income']
 
 /**
- * The rows that count, each with its type. A transfer always counts. A payment row (the read gives only those with a household
- * or no other side) that reverses an earlier one (same account, opposite amount, within RETURN_WINDOW_DAYS, no other debt
- * named) is a return: it takes that row's type, so it comes off that total, and each payment is reversed once. Otherwise money
- * out is a draw, a card or loan payment in from a household account is a contribution, and anything else (a loan advance,
- * money in with no source) is in no bucket.
+ * The rows that count, each with its type. A transfer always counts. A row (the read gives only those with a household or no
+ * other side) that reverses an earlier payment (same account, opposite amount, within RETURN_WINDOW_DAYS, no other debt
+ * named) is a return: it takes that row's type, so it comes off that total, and each payment is reversed once. A refund or
+ * income row can be the return of a draw only. Otherwise money out is a draw, a card or loan payment in from a household
+ * account is a contribution, and anything else (a loan advance, a refund, income, money in with no source) is in no bucket.
  */
 export function typedMoves(rows: readonly YearMoveRow[]): Array<YearMoveRow & { type: BusinessMoveType; returned: boolean }> {
   const typed = new Map<string, { type: BusinessMoveType; returned: boolean }>()
@@ -45,14 +47,15 @@ export function typedMoves(rows: readonly YearMoveRow[]): Array<YearMoveRow & { 
       continue
     }
     const since = returnLookbackFrom(r.date)
+    const moneyBack = MONEY_BACK_KINDS.includes(r.kind)
     const i = open.findLastIndex((o) => o.accountId === r.accountId && o.amountCents === -r.amountCents && o.date >= since &&
-      (other(o) === null || other(r) === null || other(o) === other(r)))
+      (!moneyBack || o.type === 'draw') && (other(o) === null || other(r) === null || other(o) === other(r)))
     if (i >= 0) {
       typed.set(r.id, { type: open[i].type, returned: true })
       open.splice(i, 1)
       continue
     }
-    const isPayment = r.kind !== 'loan_advance'
+    const isPayment = !moneyBack && r.kind !== 'loan_advance'
     const fromHome = (r.kind === 'card_payment' || r.kind === 'loan_payment') && r.pairPurpose === 'personal'
     if (!isPayment || (r.amountCents > 0 && !fromHome)) continue
     const type = moveType(r.amountCents, r.pairPurpose)
@@ -90,7 +93,7 @@ export function shapeBusinessYear(input: {
   lineRows: readonly YearLineRow[]
   categories: readonly YearCategory[]
   grossReceiptsCents: number
-  /** Transfer and payment rows of the business accounts from returnLookbackFrom(from) on (see typedMoves), newest first. */
+  /** Transfer, payment and money-back rows of the business accounts from returnLookbackFrom(from) on (see typedMoves), newest first. */
   moveRows: readonly YearMoveRow[]
 }): BusinessYearResponse {
   const lines = yearLines(input.lineRows, input.categories)

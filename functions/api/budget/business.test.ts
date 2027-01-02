@@ -164,7 +164,34 @@ describe('GET /api/budget/business', () => {
     expect(await months()).toEqual(before)
   })
 
-  it('a payment that comes back comes off draws, whichever kind the money back has', async () => {
+  it('a payment returned as a refund or income comes off draws, and keeps counting as its kind', async () => {
+    const pay = (cents: number, kind: 'loan_payment' | 'refund' | 'income', date: string): string => biz(cents, { kind, merchant_name: 'Payment', posted_date: date })
+    const first = pay(-5_000, 'loan_payment', '2026-11-01')
+    const asRefund = pay(5_000, 'refund', '2026-11-03')
+    const second = pay(-6_000, 'loan_payment', '2026-11-04')
+    const asIncome = pay(6_000, 'income', '2026-11-06')
+    pay(777, 'income', '2026-11-07') // a customer: no payment to reverse
+    const y = await read()
+    expect(y.moves.map((m) => [m.id, m.type, m.returned])).toEqual([
+      [asIncome, 'draw', true], [second, 'draw', false], [asRefund, 'draw', true], [first, 'draw', false],
+    ])
+    expect([y.drawsCents, y.totalCents, y.grossReceiptsCents]).toEqual([0, -5_000, 6_777])
+  })
+
+  it('a January return finds a December payment up to 30 days before it, not 31', async () => {
+    const row = (cents: number, kind: 'loan_payment' | 'loan_advance' | 'income', date: string): string => biz(cents, { kind, merchant_name: 'Payment', posted_date: date })
+    row(-2_000, 'loan_payment', '2025-12-02')
+    const back30 = row(2_000, 'loan_advance', '2026-01-01')
+    row(-3_000, 'loan_payment', '2025-12-03')
+    const incomeBack30 = row(3_000, 'income', '2026-01-02')
+    row(-4_000, 'loan_payment', '2025-12-03')
+    row(4_000, 'loan_advance', '2026-01-03') // 31 days after
+    const y = await read()
+    expect(y.moves.map((m) => [m.id, m.type, m.returned])).toEqual([[incomeBack30, 'draw', true], [back30, 'draw', true]])
+    expect(y.drawsCents).toBe(-5_000)
+  })
+
+  it('a payment that comes back as a payment or a loan advance comes off what it reverses', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, is_debt, purpose) VALUES
       ('home-card', 'Example Card', 'card', 'pa', '0008', 22, 1, 'personal')`)
     const pay = (account: string, cents: number, kind: 'card_payment' | 'loan_payment' | 'debt_payment' | 'loan_advance', date: string): string =>

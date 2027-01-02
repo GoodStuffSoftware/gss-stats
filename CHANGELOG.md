@@ -6,6 +6,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Returned payments stored as refunds or income.** A returned payment now comes off owner draws on the Business page when it arrives as a refund or income.
+
 ## [0.111.0] — 2027-01-02
 
 ### Added
