@@ -176,6 +176,11 @@ function assertIndexed(plan: string[]): void {
 
 describe('every query shape is index-backed (EXPLAIN QUERY PLAN)', () => {
   const BIZ = { ...RANGE, person: 'all', purpose: 'business' as const }
+  it('the household statements are unchanged: no join, and a line id is a plain match', () => {
+    const where = "kind IN ('spend','refund','fee') AND included = 1 AND posted_date BETWEEN ? AND ? AND account_id IN (SELECT value FROM json_each(?))"
+    expect(buildSummary({ ...RANGE, person: 'all' }, ALL).main.sql).toBe(`SELECT category_id AS key, -SUM(amount_cents) AS net, COUNT(*) AS n FROM transactions WHERE ${where} GROUP BY category_id`)
+    expect(buildSummary({ ...RANGE, person: 'all', category: 'sc-advertising' }, ALL).main.sql).toContain(`WHERE category_id = ? AND ${where}`)
+  })
   it.each<[string, SummaryQuery]>([
     ['line level', BIZ],
     ['under a line', { ...BIZ, category: 'sc-advertising' }],
