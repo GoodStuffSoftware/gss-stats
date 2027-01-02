@@ -1,6 +1,8 @@
 // Remembering the Transactions toolbar (lib/budget/txnView.ts) per signed-in login:
 //   - a localStorage cache keyed by a hash of the login (lib/loginStorage.ts), read for the first paint;
 //   - the server copy (GET and PUT /api/budget/prefs, one JSON blob per login in KV), which wins once it has loaded;
+//   - the Business page keeps a toolbar block of its own (`PrefsScope`), so a filter picked on one page never narrows the
+//     other's list: household and business rows share no category, and few accounts;
 //   - `createPrefsSaver`: a debounced PUT that only sends a real change (generic: the toolbar block and the saved view
 //     block, lib/budget/savedView.ts, each have their own saver, GET reads both from the same route).
 // Nothing here ever touches the URL.
@@ -13,8 +15,13 @@ export const PREFS_SAVE_DELAY_MS = 1500
 /** The saved view (Show choice and drill location) waits a little longer: it changes in bursts while someone drills. */
 export const VIEW_SAVE_DELAY_MS = 2000
 
-export function readCachedPrefs(email: string | null | undefined): TxnViewPrefs | null {
-  const text = readLoginItem(TXN_PREFS_PREFIX, email)
+/** Which toolbar block: the household list's or the Business page's. The two never mix. */
+export type PrefsScope = 'household' | 'business'
+const cachePrefix = (scope: PrefsScope): string => (scope === 'business' ? `${TXN_PREFS_PREFIX}-business` : TXN_PREFS_PREFIX)
+const prefsUrl = (scope: PrefsScope): string => (scope === 'business' ? '/api/budget/prefs?scope=business' : '/api/budget/prefs')
+
+export function readCachedPrefs(email: string | null | undefined, scope: PrefsScope = 'household'): TxnViewPrefs | null {
+  const text = readLoginItem(cachePrefix(scope), email)
   if (!text) return null
   try {
     return parseTxnViewPrefs(JSON.parse(text))
@@ -22,14 +29,14 @@ export function readCachedPrefs(email: string | null | undefined): TxnViewPrefs 
     return null
   }
 }
-export function writeCachedPrefs(email: string | null | undefined, prefs: TxnViewPrefs): void {
-  writeLoginItem(TXN_PREFS_PREFIX, email, JSON.stringify(prefs))
+export function writeCachedPrefs(email: string | null | undefined, prefs: TxnViewPrefs, scope: PrefsScope = 'household'): void {
+  writeLoginItem(cachePrefix(scope), email, JSON.stringify(prefs))
 }
 
 /** The saved toolbar state, or null (nothing saved yet, or the server did not answer: the cache stands). Never throws. */
-export async function fetchServerPrefs(fetchImpl: typeof fetch = fetch): Promise<TxnViewPrefs | null> {
+export async function fetchServerPrefs(fetchImpl: typeof fetch = fetch, scope: PrefsScope = 'household'): Promise<TxnViewPrefs | null> {
   try {
-    const res = await fetchImpl('/api/budget/prefs', { cache: 'no-store', headers: { Accept: 'application/json' } })
+    const res = await fetchImpl(prefsUrl(scope), { cache: 'no-store', headers: { Accept: 'application/json' } })
     if (!res.ok) return null
     const body = (await res.json()) as { txnView?: unknown } | null
     return body?.txnView ? parseTxnViewPrefs(body.txnView) : null
@@ -39,9 +46,9 @@ export async function fetchServerPrefs(fetchImpl: typeof fetch = fetch): Promise
 }
 
 /** PUTs the toolbar state. Resolves true when the server kept it. Never throws. */
-export async function putServerPrefs(prefs: TxnViewPrefs, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+export async function putServerPrefs(prefs: TxnViewPrefs, fetchImpl: typeof fetch = fetch, scope: PrefsScope = 'household'): Promise<boolean> {
   try {
-    const res = await fetchImpl('/api/budget/prefs', {
+    const res = await fetchImpl(prefsUrl(scope), {
       method: 'PUT',
       keepalive: true,
       cache: 'no-store',

@@ -3,10 +3,10 @@
 import { describe, expect, it } from 'vitest'
 import { authGate, createSessionCookie, readAuthConfig, type ViewerStore } from '../../_lib/auth'
 import type { BudgetData, BudgetEnv } from '../../_lib/budgetAccess'
-import { savedViewBytes, type SavedView } from '../../../src/lib/budget/savedView'
+import { defaultSavedView, savedViewBytes, type SavedView } from '../../../src/lib/budget/savedView'
 import { defaultTxnViewPrefs } from '../../../src/lib/budget/txnView'
 import { onRequest as middleware } from './_middleware'
-import { onRequest as prefs, prefsKey, PREFS_MAX_BYTES, viewKey } from './prefs'
+import { businessPrefsKey, onRequest as prefs, prefsKey, PREFS_MAX_BYTES, viewKey } from './prefs'
 
 const ORIGIN = 'https://stats.goodstuff.software'
 const LISTED = 'listed@example.com'
@@ -31,7 +31,7 @@ function env(store: unknown): BudgetEnv {
   }
 }
 
-async function call(e: BudgetEnv, who: string | null, method: string, body?: string): Promise<Response> {
+async function call(e: BudgetEnv, who: string | null, method: string, body?: string, query = ''): Promise<Response> {
   const headers = new Headers()
   if (who) {
     const r = readAuthConfig(e)
@@ -40,7 +40,7 @@ async function call(e: BudgetEnv, who: string | null, method: string, body?: str
   }
   if (method !== 'GET') headers.set('Origin', ORIGIN)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
-  const request = new Request(`${ORIGIN}/api/budget/prefs`, { method, headers, body })
+  const request = new Request(`${ORIGIN}/api/budget/prefs${query}`, { method, headers, body })
   const data: BudgetData = {}
   const ctx = { request, env: e, data, next: async () => prefs({ request, env: e, data, params: {} } as never) }
   return authGate(request, e, () => Promise.resolve(middleware(ctx as never)) as Promise<Response>)
@@ -298,6 +298,35 @@ describe('/api/budget/prefs view block', () => {
       expect((await call(e, UNLISTED, 'PUT', body)).status).toBe(403)
       expect((await call(e, null, 'PUT', body)).status).toBe(401)
     }
+    expect(m.size).toBe(0)
+  })
+})
+
+describe('/api/budget/prefs Business page block', () => {
+  const biz = { txnView: { ...defaultTxnViewPrefs(), categories: ['sc-office'] } }
+  const SCOPE = '?scope=business'
+
+  it('is kept apart from the household block, in both directions', async () => {
+    const { store, m } = kv()
+    const e = env(store)
+    expect((await call(e, LISTED, 'PUT', JSON.stringify(good))).status).toBe(200)
+    expect(await (await call(e, LISTED, 'GET', undefined, SCOPE)).json()).toEqual({})
+    expect((await call(e, LISTED, 'PUT', JSON.stringify(biz), SCOPE)).status).toBe(200)
+    expect(await (await call(e, LISTED, 'GET', undefined, SCOPE)).json()).toEqual(biz)
+    expect(await (await call(e, LISTED, 'GET')).json()).toEqual(good)
+    expect([...m.keys()].sort()).toEqual([await businessPrefsKey(LISTED), await prefsKey(LISTED)].sort())
+    expect(await businessPrefsKey(LISTED)).toMatch(/^budget:prefs-business:[0-9a-f]{64}$/)
+    expect(await (await call(e, OTHER, 'GET', undefined, SCOPE)).json()).toEqual({})
+  })
+
+  it('refuses a view block and any other scope, writing nothing; off the list is 403', async () => {
+    const { store, m } = kv()
+    const e = env(store)
+    const view = { view: { ...defaultSavedView() } }
+    expect((await call(e, LISTED, 'PUT', JSON.stringify(view), SCOPE)).status).toBe(400)
+    expect((await call(e, LISTED, 'PUT', JSON.stringify(biz), '?scope=household')).status).toBe(400)
+    expect((await call(e, LISTED, 'GET', undefined, '?scope=')).status).toBe(400)
+    expect((await call(e, UNLISTED, 'PUT', JSON.stringify(biz), SCOPE)).status).toBe(403)
     expect(m.size).toBe(0)
   })
 })

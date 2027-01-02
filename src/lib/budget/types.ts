@@ -191,7 +191,10 @@ export interface BudgetTableProps { query: TxnQuery; categories: Category[]; acc
   canEdit: boolean; refreshKey: number; highlightId?: string | null
   /** For the search/filter/sort toolbar above the table (all optional: without them the toolbar still works, it just
    *  has no person choices and no saved state): the people, the signed-in login (the key of its saved toolbar), the period. */
-  people?: Person[]; accountEmail?: string; bounds?: { from: IsoDate; to: IsoDate } }
+  people?: Person[]; accountEmail?: string; bounds?: { from: IsoDate; to: IsoDate }
+  /** Which saved toolbar this table reads and writes (default household). Fixed for the life of the component:
+   *  BudgetSection remounts the table on a page change. */
+  prefsScope?: 'household' | 'business' }
 export interface BudgetEditedEvent { txnId: string; ruleApplied: boolean; reapplied: number }
 
 // Bank links (ADR 0009). Owned by the lead like the rest of this file.

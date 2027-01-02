@@ -141,11 +141,13 @@ function heldLine(row: Txn): { text: string; error: boolean } | null {
 
 // The search / filter / sort toolbar above the table: it narrows and orders the rows loaded here (never the pies), and is
 // remembered per login: a localStorage copy for the first paint, the server copy (GET/PUT /api/budget/prefs) once loaded.
-const viewPrefs = ref<TxnViewPrefs>(readCachedPrefs(props.accountEmail) ?? defaultTxnViewPrefs())
+// The Business page keeps its own block: read once, so a page change never sends one page's filters to the other's.
+const prefsScope = props.prefsScope ?? 'household'
+const viewPrefs = ref<TxnViewPrefs>(readCachedPrefs(props.accountEmail, prefsScope) ?? defaultTxnViewPrefs())
 const viewRows = computed(() => applyTxnView(rows.value, viewPrefs.value, { categories: props.categories, accounts: props.accounts }))
 const SAVE_FAILED = 'Your filters could not be saved to your account. They stay on this device and will be saved again on your next change.'
 const TOO_MANY = 'That is too many filter choices to remember. Remove some first.'
-const saver = createPrefsSaver(putServerPrefs, undefined, undefined, (ok) => {
+const saver = createPrefsSaver((p) => putServerPrefs(p, undefined, prefsScope), undefined, undefined, (ok) => {
   if (!ok) status.value = SAVE_FAILED
   else if (status.value === SAVE_FAILED) status.value = ''
 })
@@ -158,7 +160,7 @@ function onPrefs(raw: TxnViewPrefs) {
   }
   userEdited = true
   viewPrefs.value = p
-  writeCachedPrefs(props.accountEmail, p)
+  writeCachedPrefs(props.accountEmail, p, prefsScope)
   saver.schedule(p)
 }
 // A header dragged to a new place (desktop): the same prefs change the Columns control makes, saved the same way.
@@ -184,18 +186,18 @@ function onFlipSameAmount(key: string, on: boolean) {
 async function loadServerPrefs() {
   const email = props.accountEmail
   if (!email) return
-  const server = await fetchServerPrefs()
+  const server = await fetchServerPrefs(undefined, prefsScope)
   if (email !== props.accountEmail) return
   saver.setBaseline(server ?? defaultTxnViewPrefs())
   if (server && !userEdited && !samePrefs(server, viewPrefs.value)) {
     viewPrefs.value = server
-    writeCachedPrefs(email, server)
+    writeCachedPrefs(email, server, prefsScope)
   }
 }
 watch(() => props.accountEmail, () => {
   userEdited = false
   saver.cancel()
-  viewPrefs.value = readCachedPrefs(props.accountEmail) ?? defaultTxnViewPrefs()
+  viewPrefs.value = readCachedPrefs(props.accountEmail, prefsScope) ?? defaultTxnViewPrefs()
   void loadServerPrefs()
 })
 function onHide() {

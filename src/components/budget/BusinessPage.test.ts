@@ -11,6 +11,8 @@ import BudgetSection from './BudgetSection.vue'
 import BudgetTable from './BudgetTable.vue'
 import DebtPanel from './DebtPanel.vue'
 import SpendingPanel from './SpendingPanel.vue'
+import TxnToolbar from './TxnToolbar.vue'
+import { defaultTxnViewPrefs, type TxnViewPrefs } from '../../lib/budget/txnView'
 import { installHistoryStub, type HistoryStub } from '../../testing/historyStub'
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
@@ -29,6 +31,14 @@ const UNDER = one('merchant', 'bu-flyers', 'Flyers')
 const BOUGHT = one('purchase', 'txn-1', 'Maple Print')
 
 let fetchMock: ReturnType<typeof vi.fn>
+/** The toolbar blocks the server holds, by the `scope` of the prefs route ('' = household). */
+let savedToolbars: Record<string, TxnViewPrefs>
+const ROW = {
+  id: 't1', accountId: 'acct-biz', postedDate: '2026-11-05', txnDate: null, amountCents: -4200, description: 'MAPLE PRINT 0002', merchantKey: 'maple-print',
+  merchantName: 'Maple Print', storeNo: null, kind: 'spend', kindSource: 'auto', categoryId: 'bu-flyers', categorySource: 'auto', ruleId: null,
+  confidence: 90, needsReview: false, reviewReason: null, pairId: null, debtAccountId: null, principalCents: null, interestCents: null,
+  note: null, updatedAt: '2026-11-06T00:00:00Z', updatedBy: 'a@example.com', ruleSafe: true,
+}
 const asked = (path: string) => fetchMock.mock.calls.map((c) => new URL(c[0] as string, 'http://x')).filter((u) => u.pathname === path)
 const lastAsked = (path: string) => Object.fromEntries(asked(path).at(-1)!.searchParams)
 let stub: HistoryStub
@@ -52,8 +62,16 @@ const drill = async (w: VueWrapper, level: 'category' | 'merchant', key: string,
 beforeEach(() => {
   resetAccessProbe()
   stub = installHistoryStub()
-  fetchMock = vi.fn(async (input: string) => {
+  localStorage.clear()
+  savedToolbars = {}
+  fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input, 'http://x')
+    if (u.pathname === '/api/budget/prefs') {
+      const scope = u.searchParams.get('scope') ?? ''
+      const body = init?.body ? (JSON.parse(String(init.body)) as { txnView?: TxnViewPrefs }) : null
+      if (body?.txnView) savedToolbars[scope] = body.txnView
+      return json(savedToolbars[scope] ? { txnView: savedToolbars[scope] } : {})
+    }
     if (u.pathname === '/api/budget/access') return json({ ok: true, email: 'a@example.com' })
     if (u.pathname === '/api/budget/meta') return json(META)
     if (u.pathname === '/api/budget/summary') {
@@ -61,7 +79,7 @@ beforeEach(() => {
       return json(u.searchParams.get('sub') ? BOUGHT : u.searchParams.get('category') ? UNDER : LINES)
     }
     if (u.pathname === '/api/budget/debts') return json({ debts: [] })
-    if (u.pathname === '/api/budget/transactions') return json({ rows: [], nextCursor: null })
+    if (u.pathname === '/api/budget/transactions') return json({ rows: [ROW], nextCursor: null })
     throw new Error(`unmocked ${input}`)
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -94,6 +112,46 @@ describe('Business page', () => {
       expect(lastAsked(path)).toMatchObject({ purpose: 'business', category: 'sc-advertising', sub: 'bu-flyers' })
       expect(lastAsked(path).merchant).toBeUndefined()
     }
+  })
+
+  const toolbarPrefs = (w: VueWrapper) => w.findComponent(TxnToolbar).props('modelValue') as TxnViewPrefs
+  const pick = async (w: VueWrapper, patch: Partial<TxnViewPrefs>) => {
+    w.findComponent(TxnToolbar).vm.$emit('update:modelValue', { ...toolbarPrefs(w), ...patch })
+    await settle()
+  }
+  const goPage = async (w: VueWrapper, page: 'overview' | 'business') => {
+    ;(w.vm as unknown as { goPage: (p: string) => void }).goPage(page)
+    await settle()
+  }
+
+  it('a household table filter never reaches the Business page', async () => {
+    const w = await mountAt('/?section=budget')
+    await pick(w, { categories: ['groceries'], search: 'milk' })
+    await goPage(w, 'business')
+    expect(toolbarPrefs(w)).toEqual(defaultTxnViewPrefs())
+    expect(savedToolbars['']).toMatchObject({ categories: ['groceries'], search: 'milk' })
+    expect(savedToolbars.business).toBeUndefined()
+    await goPage(w, 'overview')
+    expect(toolbarPrefs(w)).toMatchObject({ categories: ['groceries'], search: 'milk' })
+  })
+
+  it('a Business table filter never leaves the Business page', async () => {
+    const w = await mountAt()
+    await pick(w, { categories: ['bu-flyers'], merchants: ['maple-print'] })
+    await goPage(w, 'overview')
+    expect(toolbarPrefs(w)).toEqual(defaultTxnViewPrefs())
+    expect(savedToolbars.business).toMatchObject({ categories: ['bu-flyers'], merchants: ['maple-print'] })
+    expect(savedToolbars['']).toBeUndefined()
+    await goPage(w, 'business')
+    expect(toolbarPrefs(w)).toMatchObject({ categories: ['bu-flyers'], merchants: ['maple-print'] })
+  })
+
+  it('on a new device each page loads only its own saved filters', async () => {
+    savedToolbars[''] = { ...defaultTxnViewPrefs(), categories: ['groceries'] }
+    const w = await mountAt()
+    expect(toolbarPrefs(w)).toEqual(defaultTxnViewPrefs())
+    await goPage(w, 'overview')
+    expect(toolbarPrefs(w).categories).toEqual(['groceries'])
   })
 
   it('wording: nothing on the page advises', async () => {

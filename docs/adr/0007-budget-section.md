@@ -131,6 +131,8 @@ mistake in the budget code must not be able to reach the traffic stores (or the 
    localStorage cache for the first paint; no D1 schema change. The filters are applied client-side after fetching every page
    of the current period (one request per page), and never appear in a URL. To reverse: remove the route and delete the
    `budget:prefs:*` keys.
+   The Business page (ADR 0015) saves a block of its own (`?scope=business`, `budget:prefs-business:<hash>`), so a filter
+   picked on one page never narrows the other's list.
 12. **Similar-purchase spread (`transactions/similar`, no schema change).** After a person changes a category, `GET ?id=` returns
     the same merchant key's other rows from every month (one statement, `idx_txn_merchant`; newest 300) and `POST` changes the
     ticked ones in one batch with a per-row `updated_at` check and one `category_edits` row each under the signed-in address.

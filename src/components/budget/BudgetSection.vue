@@ -586,6 +586,7 @@ onBeforeUnmount(() => {
             :highlight-id="highlightId"
             :people="meta.people"
             :account-email="accountEmail"
+            :prefs-scope="isBusiness ? 'business' : 'household'"
             :bounds="{ from: state.from, to: state.to }"
             @edited="onEdited"
             @category-added="onCategoryAdded"
