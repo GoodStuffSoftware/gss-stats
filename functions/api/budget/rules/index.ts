@@ -11,7 +11,7 @@
 import type { RuleResponse } from '../../../../src/lib/budget/types'
 import { budgetJson } from '../../../_lib/budgetAccess'
 import {
-  BudgetHttpError, MAX_BODY, RULE_COLUMNS, applyRules, editRuleStmt, assertCategory, assertCategoryPurpose, badRequest, defineRoute, getTxn, isTxnId, mapRule, notFound, readJsonObject,
+  BudgetHttpError, MAX_BODY, RULE_COLUMNS, accountPurpose, applyRules, editRuleStmt, assertCategory, assertCategoryPurpose, badRequest, defineRoute, getTxn, isTxnId, mapRule, notFound, readJsonObject,
   ruleFromTxn, ruleUnsafeReasons,
 } from '../../../_lib/budgetDb'
 
@@ -32,7 +32,7 @@ export const onRequest = defineRoute({
       await assertCategory(db, txn.categoryId, 'txnId', true)
       await assertCategoryPurpose(db, txn.categoryId, txn.accountId)
     }
-    const learned = await ruleFromTxn({ ...txn, categoryId: txn.categorySource === 'manual' ? txn.categoryId : null }, body.scope)
+    const learned = await ruleFromTxn({ ...txn, categoryId: txn.categorySource === 'manual' ? txn.categoryId : null }, body.scope, await accountPurpose(db, txn.accountId))
     if (!learned.setCategoryId && !learned.setKind) throw badRequest('txnId: this row has no manual category or kind to learn from')
 
     // A key shared by several merchants (or a payment service's key) would make the rule reach merchants the row does not name.

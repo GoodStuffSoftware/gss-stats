@@ -307,11 +307,16 @@ export async function assertCategory(db: D1Database, categoryId: string | null |
   if (forWrite && Number(hit.archived) === 1) throw badRequest(`${field}: category is archived`)
 }
 
+/** The purpose of an account; one that is not there counts as personal. */
+export async function accountPurpose(db: D1Database, accountId: string): Promise<AccountPurpose> {
+  const a = await db.prepare('SELECT purpose FROM accounts WHERE id = ?').bind(accountId).first<{ purpose: string }>()
+  return a?.purpose === 'business' ? 'business' : 'personal'
+}
+
 /** 400 `category_purpose` unless the category fits the purpose of the account (no category fits either). */
 export async function assertCategoryPurpose(db: D1Database, categoryId: string | null, accountId: string): Promise<void> {
   if (categoryId === null) return
-  const a = await db.prepare('SELECT purpose FROM accounts WHERE id = ?').bind(accountId).first<{ purpose: string }>()
-  if (!purposeFits(categoryId, a?.purpose === 'business' ? 'business' : 'personal')) {
+  if (!purposeFits(categoryId, await accountPurpose(db, accountId))) {
     throw new BudgetHttpError(400, 'category_purpose', 'categoryId: household and business categories do not mix on one account')
   }
 }
@@ -932,7 +937,8 @@ export function editRuleStmt(
 }
 
 /** The account a rule is scoped to: a business category's rule holds for its own account only, so it never replaces the household
- * rule of the same merchant (the id includes the account). Every other rule covers all accounts. */
+ * rule of the same merchant (the id includes the account). Every other rule covers all accounts, except one learned from a
+ * business row (see ruleFromTxn). */
 export const ruleAccountFor = (categoryId: string | null, accountId: string): string | null => (isBusinessCategory(categoryId) ? accountId : null)
 
 /** The id a merchant-wide rule for this key has (see ruleIdFor). */
@@ -940,9 +946,10 @@ export const merchantRuleId = (merchantKey: string, accountId: string | null = n
   ruleIdFor({ merchantKey, storeNo: null, accountId, amountMinCents: null, amountMaxCents: null })
 
 /** The rule a manual edit teaches, as its stored id and fields (see POST /rules). */
-export async function ruleFromTxn(txn: Txn, scope: 'merchant' | 'merchant_store'): Promise<{ id: string; storeNo: string | null; accountId: string | null; setCategoryId: string | null; setKind: TxnKind | null }> {
+export async function ruleFromTxn(txn: Txn, scope: 'merchant' | 'merchant_store', purpose: AccountPurpose = 'personal'): Promise<{ id: string; storeNo: string | null; accountId: string | null; setCategoryId: string | null; setKind: TxnKind | null }> {
   const storeNo = scope === 'merchant_store' ? txn.storeNo : null
-  const accountId = ruleAccountFor(txn.categoryId, txn.accountId)
+  // A kind-only rule has no category to tell the purpose by, so a business row's rule is scoped by its account's.
+  const accountId = purpose === 'business' ? txn.accountId : ruleAccountFor(txn.categoryId, txn.accountId)
   const id = await ruleIdFor({ merchantKey: txn.merchantKey, storeNo, accountId, amountMinCents: null, amountMaxCents: null })
   return { id, storeNo, accountId, setCategoryId: txn.categoryId, setKind: txn.kindSource === 'manual' ? txn.kind : null }
 }

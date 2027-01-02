@@ -226,6 +226,22 @@ describe('business rules', () => {
     expect(row(homeAuto)).toMatchObject({ category_id: 'shopping', rule_id: home.id })
   })
 
+  it('a kind-only rule from a business row has its own id and leaves the household rule of the merchant alone', async () => {
+    addBusiness()
+    const home = (await json<RuleResponse>(await post({ txnId: manualRow(), scope: 'merchant' }))).rule
+    const taught = insertTxn(db, { ...shop, account_id: 'biz-a', kind: 'transfer', kind_source: 'manual' })
+    const homeAuto = autoRow()
+    const bizAuto = autoRow({ account_id: 'biz-a' })
+    const res = await post({ txnId: taught, scope: 'merchant' })
+    expect(res.status).toBe(200)
+    const biz = (await json<RuleResponse>(res)).rule
+    expect(biz.id).not.toBe(home.id)
+    expect(db.get('SELECT account_id, set_category_id, set_kind FROM merchant_rules WHERE id = ?', biz.id)).toEqual({ account_id: 'biz-a', set_category_id: null, set_kind: 'transfer' })
+    expect(db.get('SELECT account_id, set_category_id, set_kind FROM merchant_rules WHERE id = ?', home.id)).toEqual({ account_id: null, set_category_id: 'shopping', set_kind: null })
+    expect(row(bizAuto)).toMatchObject({ kind: 'transfer', kind_source: 'rule' })
+    expect(row(homeAuto).kind).toBe('spend')
+  })
+
   it('a category of the other purpose makes no rule', async () => {
     addBusiness()
     const count = () => db.get<{ n: number }>('SELECT COUNT(*) n FROM merchant_rules')!.n

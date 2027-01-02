@@ -1173,29 +1173,35 @@ describe('business accounts', () => {
     expect(row(older).category_id).toBeNull()
   })
 
-  it('uncategorized business rows cost the synced pass nothing at any count', async () => {
+  it('uncategorized business rows are no candidates at any count: the synced branch walks personal accounts first', async () => {
     const mine = [bankRow(QUOKKA), bankRow(QUOKKA), bankRow(QUOKKA)]
     const ids = async () => {
       const r = await db.d1.prepare(CANDIDATES).bind(ENV, 1, '2026-12-05T10:50:00.000Z', '2026-10-22').all<{ id: string }>()
-      return { ids: (r.results ?? []).map((x) => x.id).sort(), read: r.meta?.rows_read }
+      return (r.results ?? []).map((x) => x.id).sort()
     }
     let have = 0
-    const reads: unknown[] = []
     for (const count of [0, 500, 5_000]) {
       run('BEGIN')
       for (; have < count; have++) bankRow('ACME HOSTING', { account_id: 'crd' }, { account: BA_CRD })
       run('COMMIT')
-      const got = await ids()
-      expect(got.ids, `${count} business rows`).toEqual([...mine].sort())
-      reads.push(got.read)
+      expect(await ids(), `${count} business rows`).toEqual([...mine].sort())
     }
-    expect(new Set(reads).size).toBe(1)
+    // The stand-in counts no rows read, so the cost is pinned by the plan: the accounts loop (which drops business accounts)
+    // is outside the walk of `transactions`, and that walk is by account, so a business account's rows are never visited.
+    const plan = (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${CANDIDATES}`) as any).all(ENV).map((r: { detail: string }) => r.detail) as string[]
+    const walks = plan.filter((l) => /idx_txn_recat_sync/.test(l))
+    expect(walks).toEqual([expect.stringMatching(/^SEARCH t USING INDEX idx_txn_recat_sync_acct \(account_id=\?\)/)])
+    const accounts = plan.findIndex((l) => /^(SCAN|SEARCH) p\b/.test(l))
+    expect(accounts, plan.join('\n')).toBeGreaterThanOrEqual(0)
+    expect(accounts, plan.join('\n')).toBeLessThan(plan.indexOf(walks[0]!))
   })
 
-  it('the sweep stays under 2% of the daily reads whatever the business row count', () => {
-    // statement pass 88,416 + the daily misfiled check over an assumed 5,000 business rows posted in MISFILED_DAYS (about 110 a day);
-    // older business rows and uncategorized business rows add nothing.
-    expect(STMT_ROWS_READ_MAX * 24 + 2 * 5_000).toBeLessThan(0.02 * 5_000_000)
+  it('the sweep and the misfiled check pass 2% of the daily reads at about 1,470 business rows in MISFILED_DAYS', () => {
+    // ADR 0009: the pessimistic figure for a run (the read bound plus the guarded writes), 24 runs, then 2 rows read for each
+    // business row posted in the last MISFILED_DAYS. Older and uncategorized business rows add nothing.
+    const pessimisticRun = STMT_ROWS_READ_MAX + 360
+    expect(pessimisticRun).toBe(4_044)
+    expect(Math.floor((0.02 * 5_000_000 - 24 * pessimisticRun) / 2)).toBe(1_472)
     expect(MISFILED_DAYS).toBe(45)
   })
 

@@ -329,6 +329,18 @@ describe('POST: household and business categories do not mix', () => {
     expect(row(biz)).toMatchObject({ category_id: null })
   })
 
+  it('a household item sent with a business source is not written', async () => {
+    addBusiness()
+    const src = shop({ account_id: 'biz-a', category_id: 'sc-office', category_source: 'manual' })
+    const biz = shop({ account_id: 'biz-a', category_id: null, category_source: 'none' })
+    const home = shop()
+    const res = await json<SimilarApplyResponse>(await post({ sourceId: src, categoryId: 'sc-office', items: [item(biz), item(home)] }))
+    expect(res.changed.map((c) => c.id)).toEqual([biz])
+    expect(res.conflicts.map((c) => c.id)).toEqual([home])
+    expect(row(home)).toMatchObject({ category_id: 'shopping', category_source: 'rule', updated_at: STAMP })
+    expect(edits(home)).toEqual([])
+  })
+
   it('a rule from a business row is scoped to its account, beside the household rule', async () => {
     addBusiness()
     const src = shop({ category_id: 'fuel', category_source: 'manual' })
