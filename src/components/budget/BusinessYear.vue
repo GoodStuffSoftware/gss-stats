@@ -71,7 +71,7 @@ const moveRows = computed<MoveRow[]>(() => {
   const names = new Map(props.accounts.map((a) => [a.id, a.label]))
   return (data.value?.moves ?? []).map((m) => ({
     id: m.id, date: formatDate(m.date, thisYear.value), account: names.get(m.accountId) ?? m.accountId,
-    type: TYPE_LABELS[m.type], amount: formatAmount(m.amountCents),
+    type: m.unlinked ? `${TYPE_LABELS[m.type]}, to an account not linked` : TYPE_LABELS[m.type], amount: formatAmount(m.amountCents),
   }))
 })
 const MOVE_COLUMNS: EditableColumn<MoveRow>[] = [

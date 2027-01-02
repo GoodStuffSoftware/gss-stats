@@ -1,5 +1,6 @@
 // The Business page's year to date (ADR 0015): totals per Schedule C line, and owner draws and contributions read off the
-// business side of each transfer, and of each card or loan payment paired with a household account. Pure shaping; the reads are functions/_lib/budgetDb.ts runBusinessYear.
+// business side of each transfer and of each debt, card or loan payment. Debt accounts are never business, so money paid
+// from a business account to a debt is a draw. Pure shaping; the reads are functions/_lib/budgetDb.ts runBusinessYear.
 import { isLineId } from './business'
 import { UNCATEGORIZED, type BusinessLine, type BusinessMove, type BusinessMoveType, type BusinessYearResponse, type IsoDate } from './types'
 
@@ -16,13 +17,14 @@ export function yearRange(year: number, today: IsoDate): { from: IsoDate; to: Is
 
 /** A transfer on a business account: to or from another business account (its pair is there), else money out of the business
  *  (a draw) or into it (a contribution). An unpaired transfer counts as one of the
- *  last two. A card or loan payment reaches this only when its pair is on a household account (the read leaves the others out). */
+ *  last two. A payment reaches this only when its pair is on a household account, or when it is money out with no pair
+ *  (the read leaves the others out). */
 export const moveType = (amountCents: number, pairPurpose: string | null): BusinessMoveType =>
   pairPurpose === 'business' ? 'between_business' : amountCents < 0 ? 'draw' : 'contribution'
 
 export interface YearLineRow { key: string | null; netCents: number; count: number }
 export interface YearCategory { id: string; label: string; taxLine: string | null }
-export interface YearMoveRow { id: string; date: IsoDate; amountCents: number; label: string; accountId: string; pairAccountId: string | null; pairPurpose: string | null }
+export interface YearMoveRow { id: string; date: IsoDate; amountCents: number; label: string; accountId: string; pairAccountId: string | null; pairPurpose: string | null; unlinked: boolean }
 
 /**
  * Every Schedule C line in the order the categories are given, zero when none; then any category that is not a line but holds
@@ -51,7 +53,7 @@ export function shapeBusinessYear(input: {
   const lines = yearLines(input.lineRows, input.categories)
   const moves: BusinessMove[] = input.moveRows.map((r) => ({
     id: r.id, date: r.date, accountId: r.accountId, pairAccountId: r.pairAccountId, label: r.label, amountCents: r.amountCents,
-    type: moveType(r.amountCents, r.pairPurpose),
+    type: moveType(r.amountCents, r.pairPurpose), unlinked: r.unlinked,
   }))
   const total = (type: BusinessMoveType) => moves.reduce((s, m) => (m.type === type ? s + Math.abs(m.amountCents) : s), 0)
   return {

@@ -678,7 +678,7 @@ export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): 
       params,
     },
     moves: {
-      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN ('card_payment','loan_payment') AND pa.purpose = 'personal')) AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
+      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, (p.id IS NULL AND t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) AS unlinked FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN ('card_payment','loan_payment') AND (pa.purpose = 'personal' OR (p.id IS NULL AND t.amount_cents < 0))) OR (+t.kind = 'debt_payment' AND t.amount_cents < 0 AND COALESCE(pa.purpose, 'personal') = 'personal')) AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
       params,
     },
   }
@@ -700,7 +700,7 @@ export async function runBusinessYear(db: D1Database, q: { year: number; person:
     grossReceiptsCents: Number((receipts.results[0] as Row | undefined)?.cents ?? 0),
     moveRows: moves.results.map((r) => ({
       id: str(r.id), date: str(r.posted_date), amountCents: Number(r.amount_cents), label: str(r.label), accountId: str(r.account_id),
-      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose),
+      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose), unlinked: Number(r.unlinked) === 1,
     })),
   })
 }

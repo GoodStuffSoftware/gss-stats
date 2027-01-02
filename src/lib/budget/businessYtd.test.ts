@@ -8,7 +8,7 @@ const CATEGORIES = [
   { id: 'bu-flyers', label: 'Flyers', taxLine: null },
 ]
 const move = (n: number, amountCents: number, pairPurpose: string | null): YearMoveRow => ({
-  id: String(n), date: '2026-11-01', amountCents, label: 'Move', accountId: 'biz-a', pairAccountId: pairPurpose ? 'other' : null, pairPurpose,
+  id: String(n), date: '2026-11-01', amountCents, label: 'Move', accountId: 'biz-a', pairAccountId: pairPurpose ? 'other' : null, pairPurpose, unlinked: false,
 })
 const shape = (moveRows: YearMoveRow[]) => shapeBusinessYear({
   year: 2026, from: '2026-01-01', to: '2026-12-31', lineRows: [], categories: CATEGORIES, grossReceiptsCents: 0, moveRows,
@@ -29,6 +29,12 @@ describe('business year to date', () => {
     const y = shape([move(1, -250, null), move(2, 125, null)])
     expect(y.moves.map((m) => m.type)).toEqual(['draw', 'contribution'])
     expect([y.drawsCents, y.contributionsCents]).toEqual([250, 125])
+  })
+
+  it('carries the unlinked mark onto the move', () => {
+    const y = shape([{ ...move(1, -250, null), unlinked: true }, move(2, -100, 'personal')])
+    expect(y.moves.map((m) => [m.type, m.unlinked])).toEqual([['draw', true], ['draw', false]])
+    expect(y.drawsCents).toBe(350)
   })
 
   it('every line present with zero, Uncategorized last', () => {

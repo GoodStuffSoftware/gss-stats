@@ -90,14 +90,13 @@ describe('GET /api/budget/business', () => {
     const into = transfer('biz-s', 7_000, { posted_date: '2026-11-05' })
     pair(out, into)
     transfer('biz-a', -111, { posted_date: '2025-11-05' }) // another year
-    biz(-222, { kind: 'card_payment' }) // unpaired: no household account on the other side
 
     const y = await read()
     expect(y.moves.map((m) => [m.date, m.type, m.amountCents])).toEqual([
       ['2026-11-05', 'between_business', expect.any(Number)], ['2026-11-05', 'between_business', expect.any(Number)],
       ['2026-11-04', 'contribution', 25_000], ['2026-11-03', 'draw', -50_000],
     ])
-    expect(y.moves.find((m) => m.id === draw)).toEqual({ id: draw, date: '2026-11-03', accountId: 'biz-a', pairAccountId: 'chk-a', label: 'Owner Move', amountCents: -50_000, type: 'draw' })
+    expect(y.moves.find((m) => m.id === draw)).toEqual({ id: draw, date: '2026-11-03', accountId: 'biz-a', pairAccountId: 'chk-a', label: 'Owner Move', amountCents: -50_000, type: 'draw', unlinked: false })
     expect(y.moves.find((m) => m.id === back)!.pairAccountId).toBeNull()
     expect([y.drawsCents, y.contributionsCents, y.movesCount]).toEqual([50_000, 25_000, 4])
     expect(y.totalCents).toBe(0) // none of it is spending
@@ -127,6 +126,37 @@ describe('GET /api/budget/business', () => {
       [atLoan, 'contribution', 15_000, 'chk-a'], [toCard, 'draw', -40_000, 'home-card'],
     ])
     expect([y.drawsCents, y.contributionsCents, y.totalCents, y.grossReceiptsCents]).toEqual([40_000, 15_000, 0, 0])
+    expect(await months()).toEqual(before)
+  })
+
+  it('a debt payment, or an unpaired card or loan payment, from a business account is a draw and spending on neither side', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, is_debt, purpose) VALUES
+      ('home-debt', 'Example Lender', 'external_debt', 'pa', '0008', 22, 1, 'personal')`)
+    const months = () => Promise.all(['business', undefined].map(async (purpose) => {
+      const m = await json<SummaryResponse>(await callRoute(summary, db, '/api/budget/summary', { query: { from: '2026-11-01', to: '2026-11-30', purpose } }))
+      return { totalCents: m.totalCents, slices: m.slices }
+    }))
+    const before = await months()
+    const payment = (kind: 'card_payment' | 'loan_payment' | 'debt_payment', cents: number, date: string): string =>
+      biz(cents, { kind, merchant_name: 'Payment', posted_date: date })
+    const toDebt = (id: string): string => {
+      db.exec(`UPDATE transactions SET debt_account_id = 'home-debt' WHERE id = '${id}'`)
+      return id
+    }
+    const debt = toDebt(payment('debt_payment', -30_000, '2026-11-03'))
+    const card = payment('card_payment', -2_000, '2026-11-04')
+    const loan = payment('loan_payment', -700, '2026-11-05')
+    const known = toDebt(payment('loan_payment', -60, '2026-11-06'))
+    payment('card_payment', 500, '2026-11-07') // unpaired money in: nothing to say where it came from
+    const between = payment('debt_payment', -999, '2026-11-08') // paired with the other business account
+    pair(between, insertTxn(db, { account_id: 'biz-s', amount_cents: 999, kind: 'card_payment', posted_date: '2026-11-08' }))
+    insertTxn(db, { account_id: 'chk-a', amount_cents: -444, kind: 'card_payment', posted_date: '2026-11-09' }) // household
+
+    const y = await read()
+    expect(y.moves.map((m) => [m.id, m.type, m.amountCents, m.unlinked])).toEqual([
+      [known, 'draw', -60, false], [loan, 'draw', -700, true], [card, 'draw', -2_000, true], [debt, 'draw', -30_000, false],
+    ])
+    expect([y.drawsCents, y.contributionsCents, y.totalCents]).toEqual([32_760, 0, 0])
     expect(await months()).toEqual(before)
   })
 

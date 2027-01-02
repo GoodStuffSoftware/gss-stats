@@ -41,8 +41,8 @@ const YEAR: BusinessYearResponse = {
   ],
   totalCents: 4500, grossReceiptsCents: 90000,
   moves: [
-    { id: 'm1', date: '2026-11-03', accountId: 'acct-biz', pairAccountId: 'acct-home', label: 'Move', amountCents: -50000, type: 'draw' },
-    { id: 'm2', date: '2026-10-02', accountId: 'acct-biz', pairAccountId: null, label: 'Move', amountCents: 25000, type: 'contribution' },
+    { id: 'm1', date: '2026-11-03', accountId: 'acct-biz', pairAccountId: 'acct-home', label: 'Move', amountCents: -50000, type: 'draw', unlinked: false },
+    { id: 'm2', date: '2026-10-02', accountId: 'acct-biz', pairAccountId: null, label: 'Move', amountCents: 25000, type: 'contribution', unlinked: false },
   ],
   movesCount: 2, drawsCents: 50000, contributionsCents: 25000,
 }
@@ -185,6 +185,14 @@ describe('Business page', () => {
     const moves = year.get('[data-testid="year-moves"]').text()
     for (const text of ['Nov 3', 'Business Checking', 'Owner draw', 'Contribution', '-$500.00', '$250.00']) expect(moves).toContain(text)
     expect(year.find('[data-testid="year-capped"]').exists()).toBe(false)
+  })
+
+  it('a payment to an account that is not linked says so in the draws list', async () => {
+    yearAnswer = { ...YEAR, moves: [{ ...YEAR.moves[0], id: 'm3', pairAccountId: null, unlinked: true }, YEAR.moves[1]] }
+    const w = await mountAt()
+    const moves = w.findComponent(BusinessYear).get('[data-testid="year-moves"]').text()
+    expect(moves).toContain('Owner draw, to an account not linked')
+    expect(moves).not.toContain('Contribution, to')
   })
 
   it('a year with nothing shows zeros; another year and a person ask again; the household page has no year', async () => {
