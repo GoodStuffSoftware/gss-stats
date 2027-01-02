@@ -6,8 +6,9 @@
 // Two parts, each with a hard cap on the D1 rows it reads (D1 bills rows read; the free read limit once took the site down):
 // (1) `recategorize`: synced rows: bank_txns.role 'inserted', live, in THIS Worker's Plaid environment (so a Worker that is off for an
 // environment never writes that environment's rows), a spending kind, and either no category or a review for low_confidence or
-// hidden_merchant. Its candidate read walks idx_txn_recat_sync (migration 0010), which holds only rows with statement_end NULL (what
-// the sync inserts), so it never walks statement rows.
+// hidden_merchant. The synced candidate read walks idx_txn_recat_sync_acct (migration 0018) for personal accounts only; an
+// uncategorized business row is never a synced candidate, so the read does not grow with business rows. The index holds only rows
+// with statement_end NULL (what the sync inserts), so it never walks statement rows.
 // (2) `recategorizeStatements`: statement rows (statement_end set; no bank_txns row, or a 'matched' one the bank confirmed). Only in the
 // RECAT_STMT_ENV ('production') Worker, only on the hourly slot (statementsDue: UTC minute under 10; 24 runs a day), never a pass that
 // runs just because a sync inserted rows. It handles ONE window of STMT_WINDOW rows a run, from a cursor in recat_state (migration 0010)
@@ -30,8 +31,8 @@
 // with that reason. The pass never invents a reason it is not resolving: it skips a row whose fresh reason is a person-only one. Nothing
 // here can set possible_duplicate: the same-day set is empty (the candidates are only a slice of the day's rows).
 //
-// Cost of the synced part: ONE read when there is nothing to do (the candidate read, proportional to the unsettled synced rows, not the
-// table). With candidates: accounts + rules (parallel), one history read, one categories read (only when a candidate has a usable
+// Cost of the synced part: ONE read when there is nothing to do (the candidate read, proportional to the personal accounts' unsettled
+// synced rows, not the table; the daily misfiled check adds the business rows of the last MISFILED_DAYS days). With candidates: accounts + rules (parallel), one history read, one categories read (only when a candidate has a usable
 // Plaid category), one batch per RECAT_BATCH writes, at most RECAT_MAX_WRITES per pass. RECAT_MAX_QUERIES is the worst case and is
 // pinned by a test against the tick's reserve. Idempotent: a row whose new classification equals its stored one is not written.
 import type { Account, MerchantRule } from '../../../src/lib/budget/types'
@@ -76,7 +77,7 @@ const KINDS = SPENDING_KINDS.map((k) => `'${k}'`).join(',')
 /** The review reasons a category settles. Every other reason (possible_duplicate, transfer_to_unknown_account, ...) waits for a person. */
 const SETTLED_BY_CATEGORY = ['low_confidence', 'hidden_merchant']
 const REASONS = SETTLED_BY_CATEGORY.map((r) => `'${r}'`).join(',')
-/** The unsettled-row terms: the same text as the WHERE of idx_txn_recat, idx_txn_recat_sync and idx_txn_recat_stmt (migrations 0007, 0010). */
+/** The unsettled-row terms: the same text as the WHERE of idx_txn_recat, idx_txn_recat_sync, idx_txn_recat_stmt and idx_txn_recat_sync_acct (migrations 0007, 0010, 0018). */
 const UNSETTLED = (t: string): string => `${t}kind IN (${KINDS}) AND (${t}category_id IS NULL OR (${t}needs_review = 1 AND ${t}review_reason IN (${REASONS})))`
 
 /** The row `t` is one no person has touched and may still be re-categorized (used by the read and, with p = the id parameter, the write). */
@@ -90,9 +91,10 @@ export const RECAT_GUARD = (t: string, p: string): string => `${t}category_sourc
 export const EVIDENCE = (t: string): string => `${t}category_source IN ('manual','rule') AND ${t}category_id IS NOT NULL AND ${t}kind IN (${KINDS})`
 
 /**
- * The unsettled SYNCED rows. The partial index idx_txn_recat_sync (migration 0010) holds exactly the rows the first WHERE terms select
- * (statement_end NULL, same kinds, same expression), so the read is proportional to them, not to the table, and never walks a statement
- * row. `INDEXED BY` + `CROSS JOIN` pin the plan: transactions is the outer table, driven by that index, then one keyed lookup of bank_txns
+ * The unsettled SYNCED rows of personal accounts. The partial index idx_txn_recat_sync_acct (migration 0018: idx_txn_recat_sync led by
+ * account_id) holds exactly the rows the transactions WHERE terms select (statement_end NULL, same kinds, same expression), so the read
+ * is proportional to those rows on personal accounts, not to the table, and never walks a statement row or a business row.
+ * `INDEXED BY` + `CROSS JOIN` pin the plan: the few accounts, then each one's range of that index, then one keyed lookup of bank_txns
  * by txn_id; the environment's accounts (a few rows) are read once as a list. ?1 = the Worker's environment. The statement_end term is
  * implied by the role term for every row that can match (the sync inserts statement_end NULL, nothing sets it later): it is there so the
  * query implies the partial index's WHERE. The output set equals 0.93.0's (workers/banks/test/recategorize.test.ts parity). A database
@@ -104,22 +106,25 @@ const CANDIDATE_COLS = `t.id, t.account_id, t.posted_date, t.amount_cents, t.des
 const ENV_ACCOUNTS = `b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)`
 /** How far back a pass outside the daily slot looks for a just-marked account: a day, so an account with more rows than RECAT_MAX_WRITES finishes at the following hourly slots. */
 export const MISFILED_RECENT_MS = 24 * 3_600_000
+export const MISFILED_DAYS = 45 // the daily misfiled check looks at business rows posted in this many days
 /**
  * The rows of business accounts, synced or statement-loaded, that hold a household category the pass may take back (the unsettled ones are
  * in the first branch or the statement window). ?2 = 1 at the daily slot (every business account); otherwise only accounts marked Business
  * since ?3 (now - MISFILED_RECENT_MS), so a flip is handled at the next hourly slot and an idle run reads only the business rows of
- * accounts. A statement row belongs to the production Worker. Plaid's fields come from the row's own sync mapping only.
+ * accounts. At the daily slot only rows posted since ?4 (today minus MISFILED_DAYS); an account marked Business since ?3 is read whole.
+ * A statement row belongs to the production Worker. Plaid's fields come from the row's own sync mapping only.
  */
 const MISFILED = `SELECT ${CANDIDATE_COLS.replace(/b\.(pfc_\w+)/g, "CASE WHEN b.role = 'inserted' THEN b.$1 END AS $1")}
   FROM accounts p CROSS JOIN transactions t INDEXED BY idx_txn_account ON t.account_id = p.id LEFT JOIN bank_txns b ON b.txn_id = t.id
-  WHERE p.purpose = 'business' AND (?2 = 1 OR p.purpose_at >= ?3) AND t.category_id IS NOT NULL AND NOT ${BUSINESS_CAT_SQL('t.category_id')}
+  WHERE p.purpose = 'business' AND (?2 = 1 OR p.purpose_at >= ?3)
+    AND t.posted_date >= CASE WHEN p.purpose_at >= ?3 THEN '0000-01-01' ELSE ?4 END AND t.category_id IS NOT NULL AND NOT ${BUSINESS_CAT_SQL('t.category_id')}
     AND NOT (t.needs_review = 1 AND COALESCE(t.review_reason, '') IN (${REASONS}))
     AND ((t.statement_end IS NULL AND b.role = 'inserted' AND b.state = 'live' AND ${ENV_ACCOUNTS})
       OR (t.statement_end IS NOT NULL AND ?1 = '${RECAT_STMT_ENV}'))
     AND ${RECAT_GUARD('t.', 't.id')}`
 export const CANDIDATES = `SELECT * FROM (SELECT ${CANDIDATE_COLS}
-  FROM transactions t INDEXED BY idx_txn_recat_sync CROSS JOIN bank_txns b ON b.txn_id = t.id
-  WHERE t.statement_end IS NULL AND ${UNSETTLED('t.')}
+  FROM accounts p CROSS JOIN transactions t INDEXED BY idx_txn_recat_sync_acct ON t.account_id = p.id CROSS JOIN bank_txns b ON b.txn_id = t.id
+  WHERE p.purpose = 'personal' AND t.statement_end IS NULL AND ${UNSETTLED('t.')}
     AND b.role = 'inserted' AND b.state = 'live'
     AND ${ENV_ACCOUNTS}
     AND ${RECAT_GUARD('t.', 't.id')}
@@ -254,9 +259,10 @@ function planUpdate(db: D1Database, r: Row, c: Ctx, keyOnly = false): D1Prepared
     review ? 1 : 0, reason, nextStamp(str(r.updated_at), c.at), str(r.kind))
 }
 
-/** Re-categorize this Worker's synced candidate rows, and the misfiled business rows: all once a day, a just-flipped account at any run. Returns the number of rows written. The unsettled statement rows are `recategorizeStatements`'. */
+/** Re-categorize this Worker's synced candidate rows, and the misfiled business rows: the last MISFILED_DAYS once a day, a just-flipped account whole at any run. Returns the number of rows written. The unsettled statement rows are `recategorizeStatements`'. */
 export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }): Promise<number> {
-  const cand0 = await db.prepare(CANDIDATES).bind(environment, dailySlotDue(now) ? 1 : 0, new Date(now.getTime() - MISFILED_RECENT_MS).toISOString()).all<Row>()
+  const cand0 = await db.prepare(CANDIDATES).bind(environment, dailySlotDue(now) ? 1 : 0, new Date(now.getTime() - MISFILED_RECENT_MS).toISOString(),
+    new Date(now.getTime() - MISFILED_DAYS * 86_400_000).toISOString().slice(0, 10)).all<Row>()
   const cand = cand0.results ?? []
   budget.used += 1
   let rowsRead = readsOf(cand0)

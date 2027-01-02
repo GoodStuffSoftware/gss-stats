@@ -13,7 +13,7 @@ import { SQL } from '../src/apply'
 import { HISTORY_SQL } from '../../../src/lib/budget/historyRead'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import {
-  CANDIDATES, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL, STMT_CURSOR_WRITE,
+  CANDIDATES, MISFILED_DAYS, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL, STMT_CURSOR_WRITE,
   EVIDENCE, STMT_EVIDENCE_ENDS, STMT_EVIDENCE_SQL, STMT_KEY_LOOKUPS_MAX, STMT_MAX_QUERIES, STMT_NAME_LOOKUPS_MAX, STMT_RULES_MAX, STMT_RULES_SQL, STMT_ROWS_READ_MAX, STMT_START, STMT_WINDOW,
   STMT_WINDOW_SQL, recategorize, recategorizeStatements, statementsDue, stmtRowsReadMax,
 } from '../src/recategorize'
@@ -904,8 +904,10 @@ describe('the statement pass bound', () => {
   ORDER BY t.posted_date DESC, t.id LIMIT 2000`
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
 
-  it('the synced candidate read is the 0.93.0 text except the index it names and the statement_end term, plus the misfiled business branch', () => {
-    const [first, order] = OLD_093.replace('INDEXED BY idx_txn_recat ', 'INDEXED BY idx_txn_recat_sync ').replace('WHERE t.kind IN', 'WHERE t.statement_end IS NULL AND t.kind IN').split('ORDER BY ')
+  it('the synced candidate read is the 0.93.0 text except the personal-account join, the index it names and the statement_end term, plus the misfiled business branch', () => {
+    const [first, order] = OLD_093
+      .replace('FROM transactions t INDEXED BY idx_txn_recat ', 'FROM accounts p CROSS JOIN transactions t INDEXED BY idx_txn_recat_sync_acct ON t.account_id = p.id ')
+      .replace('WHERE t.kind IN', "WHERE p.purpose = 'personal' AND t.statement_end IS NULL AND t.kind IN").split('ORDER BY ')
     expect(norm(CANDIDATES).startsWith(norm(`SELECT * FROM (${first} UNION ALL SELECT`))).toBe(true)
     expect(norm(CANDIDATES).endsWith(norm(`) ORDER BY ${order.replace(/t\./g, '')}`))).toBe(true)
   })
@@ -944,8 +946,9 @@ describe('the query plans (synced candidates and the statement pass)', () => {
 
     const cand = plan(CANDIDATES, ENV)
     const candText = cand.join('\n')
-    expect(cand.filter((l) => /^SCAN t\b/.test(l)), `CAND ${label}: ${candText}`).toEqual(['SCAN t USING INDEX idx_txn_recat_sync'])
-    expect(candText, `CAND ${label}`).toMatch(/SEARCH t USING INDEX idx_txn_account \(account_id=\?\)/) // the misfiled business branch
+    expect(cand.filter((l) => /^SCAN t\b/.test(l)), `CAND ${label}: ${candText}`).toEqual([])
+    expect(candText, `CAND ${label}`).toMatch(/SEARCH t USING INDEX idx_txn_recat_sync_acct \(account_id=\?\)/) // the synced branch
+    expect(candText, `CAND ${label}`).toMatch(/SEARCH t USING INDEX idx_txn_account \(account_id=\? AND posted_date>\?\)/) // the misfiled business branch
     expect(candText, `CAND ${label}`).toMatch(/SEARCH b USING INDEX idx_bank_txn_txn \(txn_id=\?\)/)
     expect(candText, `CAND ${label}`).toMatch(/SEARCH m USING (COVERING )?INDEX idx_match_txn \(txn_id=\?\)/)
     expect(candText, `CAND ${label}`).toMatch(/SEARCH e USING (COVERING )?INDEX idx_edits_txn \(txn_id=\?\)/)
@@ -1053,6 +1056,16 @@ describe('the worst-case run', () => {
     expect(sql.split(`WHERE ${where}`).length - 1).toBe(2) // idx_txn_evid_key and idx_txn_evid_name
   })
 
+  it("migration 0018's synced candidate index has the WHERE of migration 0010's idx_txn_recat_sync word for word", () => {
+    const where = (file: string, index: string): string => {
+      const sql = readFileSync(fileURLToPath(new URL(`../../../migrations/gss-budget/${file}`, import.meta.url).href), 'utf8').replace(/\s+/g, ' ')
+      return new RegExp(`CREATE INDEX IF NOT EXISTS ${index} ON transactions \\([^)]*\\) (WHERE [^;]+);`).exec(sql)![1]!
+    }
+    const old = where('0010_recat_state.sql', 'idx_txn_recat_sync')
+    expect(old).toContain('statement_end IS NULL')
+    expect(where('0018_business_categories.sql', 'idx_txn_recat_sync_acct')).toBe(old)
+  })
+
   it("migration 0017's index is idx_txn_evid_key plus account_id, with EVIDENCE('') word for word", () => {
     const sql = readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0017_evid_key_account.sql', import.meta.url).href), 'utf8').replace(/\s+/g, ' ')
     expect(sql).toContain('ON transactions (merchant_key, category_id, category_source, kind, account_id)')
@@ -1146,6 +1159,44 @@ describe('business accounts', () => {
     await rec(HOURLY)
     expect(row(fresh).category_id).toBeNull()
     expect(row(old).category_id).toBe('shopping')
+  })
+
+  it('the daily misfiled check looks back MISFILED_DAYS: an older misfiled row is left, unless the account was just marked', async () => {
+    markedBusiness('crd', OLD)
+    const recent = onBusiness({ posted_date: '2026-11-26' }) // 10 days before DAILY
+    const older = onBusiness({ posted_date: '2026-10-07' }) // 60 days before
+    await rec(DAILY)
+    expect(row(recent).category_id).toBeNull()
+    expect(row(older).category_id).toBe('shopping')
+    markedBusiness('crd', '2026-12-06T10:20:00.000Z') // 30 minutes before DAILY
+    await rec(DAILY)
+    expect(row(older).category_id).toBeNull()
+  })
+
+  it('uncategorized business rows cost the synced pass nothing at any count', async () => {
+    const mine = [bankRow(QUOKKA), bankRow(QUOKKA), bankRow(QUOKKA)]
+    const ids = async () => {
+      const r = await db.d1.prepare(CANDIDATES).bind(ENV, 1, '2026-12-05T10:50:00.000Z', '2026-10-22').all<{ id: string }>()
+      return { ids: (r.results ?? []).map((x) => x.id).sort(), read: r.meta?.rows_read }
+    }
+    let have = 0
+    const reads: unknown[] = []
+    for (const count of [0, 500, 5_000]) {
+      run('BEGIN')
+      for (; have < count; have++) bankRow('ACME HOSTING', { account_id: 'crd' }, { account: BA_CRD })
+      run('COMMIT')
+      const got = await ids()
+      expect(got.ids, `${count} business rows`).toEqual([...mine].sort())
+      reads.push(got.read)
+    }
+    expect(new Set(reads).size).toBe(1)
+  })
+
+  it('the sweep stays under 2% of the daily reads whatever the business row count', () => {
+    // statement pass 88,416 + the daily misfiled check over an assumed 5,000 business rows posted in MISFILED_DAYS (about 110 a day);
+    // older business rows and uncategorized business rows add nothing.
+    expect(STMT_ROWS_READ_MAX * 24 + 2 * 5_000).toBeLessThan(0.02 * 5_000_000)
+    expect(MISFILED_DAYS).toBe(45)
   })
 
   it('statement evidence ignores other-purpose entries', async () => {
