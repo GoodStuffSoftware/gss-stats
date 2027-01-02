@@ -20,7 +20,7 @@ const setOrNull = (v: unknown): boolean | null => (v === null || v === undefined
  * owner_email: `mine` (0/1) says whether the asking user owns the Item. ?1 = the asking user's email, lower-cased.
  */
 export const LINKED_SQL = `SELECT b.id, b.name, b.mask, b.type, b.subtype, b.balance_cents, b.balance_as_of, b.account_id,
-       a.kind AS budget_kind, a.person_id AS budget_person, a.label AS budget_label,
+       a.kind AS budget_kind, a.person_id AS budget_person, a.label AS budget_label, a.purpose AS budget_purpose,
        x.asset_type, x.tax_type, x.person_id AS asset_person, x.counted, x.withdrawable, x.rate_bp, b.apy_bp, i.status, (i.owner_email = ?1) AS mine
 FROM bank_accounts b JOIN bank_items i ON i.id = b.item_id
 LEFT JOIN accounts a ON a.id = b.account_id LEFT JOIN bank_account_assets x ON x.bank_account_id = b.id
@@ -68,6 +68,7 @@ function mapLinked(r: Row, now: Date): AssetRow | null {
     label: strOrNull(r.budget_label) ?? str(r.name),
     mask: strOrNull(r.mask),
     assetType, taxType,
+    business: r.budget_purpose === 'business',
     propertyKind: null,
     personId: resolvePerson({ mapped: r.account_id != null, budgetPerson: strOrNull(r.budget_person), assetPerson: strOrNull(r.asset_person) }),
     balanceCents: numOrNull(r.balance_cents),
@@ -88,7 +89,7 @@ export function mapManual(r: Row, archived = false): AssetRow {
   const set = setOrNull(r.withdrawable)
   return {
     ref: { kind: 'manual', id: str(r.id) },
-    label: str(r.label), mask: null, assetType,
+    label: str(r.label), mask: null, assetType, business: false,
     taxType: strOrNull(r.tax_type) as TaxType | null,
     propertyKind: strOrNull(r.property_kind) as AssetRow['propertyKind'],
     personId: strOrNull(r.person_id),

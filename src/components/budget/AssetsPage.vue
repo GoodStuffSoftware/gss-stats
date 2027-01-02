@@ -164,7 +164,7 @@ const topSlices = computed<PieSlice[]>(() => {
   const d = data.value
   if (!d) return []
   if (group.value === 'type') {
-    return d.byType.map((t, i) => ({ key: t.type, label: TYPE_LABEL[t.type] ?? t.type, value: t.cents, color: paletteSlot(i),
+    return d.byType.map((t, i) => ({ key: t.type, label: t.type === 'business' ? 'Business' : (TYPE_LABEL[t.type] ?? t.type), value: t.cents, color: paletteSlot(i),
       detail: `${t.count} ${t.count === 1 ? 'account' : 'accounts'}` }))
   }
   return (Object.keys(d.byTax) as TaxGroup[]).map((k, i) => ({ key: k, label: TAX_LABEL[k] ?? k, value: d.byTax[k], color: paletteSlot(i) }))
@@ -172,14 +172,14 @@ const topSlices = computed<PieSlice[]>(() => {
 const accountSlices = computed<PieSlice[]>(() => {
   const open = opened.value
   if (open === null) return []
-  const rows = (data.value?.assets ?? []).filter((a) => a.counted && (group.value === 'type' ? a.assetType === open : taxGroupOf(a) === open))
+  const rows = (data.value?.assets ?? []).filter((a) => a.counted && (group.value === 'tax' ? taxGroupOf(a) === open : open === 'business' ? a.business : !a.business && a.assetType === open))
   return rows.map((a, i) => ({ key: keyOf(a), label: a.label, value: a.balanceCents ?? 0, color: paletteSlot(i), detail: mask(a) ? `••${mask(a)}` : undefined }))
 })
 const slices = computed(() => (opened.value === null ? topSlices.value : accountSlices.value))
 const openedLabel = computed(() => {
   const o = opened.value
   if (o === null) return TOP_LABEL
-  return group.value === 'type' ? (TYPE_LABEL[o as AssetType] ?? o) : (TAX_LABEL[o as TaxGroup] ?? o)
+  return group.value === 'type' ? (o === 'business' ? 'Business' : (TYPE_LABEL[o as AssetType] ?? o)) : (TAX_LABEL[o as TaxGroup] ?? o)
 })
 const crumbItems = computed(() => (opened.value === null ? [{ key: '', label: TOP_LABEL }] : [{ key: '', label: TOP_LABEL }, { key: opened.value, label: openedLabel.value }]))
 function onSelect(key: string) {
@@ -189,6 +189,9 @@ const pieLabel = computed(() => `Assets in ${openedLabel.value}`)
 
 // ── Lists ────────────────────────────────────────────────────────────────────────────────────────────────
 const sortedAssets = computed(() => (data.value?.assets ?? []).filter((a) => !archivedLocal.value.some((x) => x.ref.id === a.ref.id)).sort((a, b) => (b.balanceCents ?? 0) - (a.balanceCents ?? 0)))
+// Business accounts list last, under their own heading, inside the Assets group (the total counts them; ADR 0015).
+const assetRows = computed(() => [...sortedAssets.value.filter((a) => !a.business), ...sortedAssets.value.filter((a) => a.business)])
+const firstBusinessKey = computed(() => { const a = assetRows.value.find((x) => x.business); return a ? keyOf(a) : null })
 const debtSort = ref<DebtSort>('balance')
 type DebtRow = AssetsResponse['debts'][number]
 // A plain sort inside the group, largest first; a debt with no figure for the sort key goes last.
@@ -321,6 +324,7 @@ function openCompare(a: AssetRow) {
 }
 /** Why Compare is off for this row, or null when it works; read by phones and screen readers through the row's hidden text. */
 function compareWhy(a: AssetRow): string | null {
+  if (a.business) return 'Business account: left out of Compare'
   if (a.assetType === 'property') return 'Property can’t be withdrawn'
   if (!a.canWithdraw) return `Can’t be withdrawn: ${NO_WITHDRAW_TEXT[noWithdrawWhy(a)!]}`
   if (!(a.balanceCents && a.balanceCents > 0)) return 'No balance to compare'
@@ -392,7 +396,9 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
                 <th v-if="canEdit" scope="col"><span class="ap-sr">Edit</span></th>
               </tr>
               <tr v-if="!sortedAssets.length"><td :colspan="COLS" class="ap-note" data-testid="assets-empty">No assets yet.</td></tr>
-              <tr v-for="a in sortedAssets" :key="keyOf(a)" class="ap-row" :class="`ap-r-${a.ref.kind}`" data-testid="asset-row" :data-key="keyOf(a)">
+              <template v-for="a in assetRows" :key="keyOf(a)">
+              <tr v-if="keyOf(a) === firstBusinessKey" class="ap-group" data-testid="group-business"><th :colspan="COLS" scope="colgroup"><h3 class="ap-h3">Business</h3></th></tr>
+              <tr class="ap-row" :class="`ap-r-${a.ref.kind}`" data-testid="asset-row" :data-key="keyOf(a)">
                 <td v-for="c in ASSET_COLUMNS" :key="c.key" :class="[c.num ? 'ap-num' : '', `ap-c-${c.key}`]" :data-testid="c.testid">
                   <template v-if="c.chip"><span class="ap-chip">{{ c.cell(a) }}</span></template>
                   <template v-else-if="c.key === 'compare'">
@@ -414,6 +420,7 @@ const debtBalance = (d: DebtRow) => (d.balanceCents === null ? 'No balance yet' 
                   <button v-if="a.ref.kind === 'manual' || a.canEdit" type="button" class="btn" data-testid="asset-edit" :aria-label="`Edit ${a.label}`" @click="openEditor(a, false, $event)">Edit</button>
                 </td>
               </tr>
+              </template>
               <tr class="ap-sum" data-testid="assets-subtotal">
                 <th colspan="2" scope="row">Total assets</th>
                 <td class="ap-num ap-c-balance">{{ formatAmount(data.assetsCents) }}</td>

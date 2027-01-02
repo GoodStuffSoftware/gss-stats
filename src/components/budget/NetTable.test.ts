@@ -8,7 +8,7 @@ import NetTable from './NetTable.vue'
 type DebtRow = AssetsResponse['debts'][number]
 const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
   ref: { kind: 'bank', id: o.id }, label: o.id, mask: null, assetType: 'investment', taxType: 'taxable', propertyKind: null, personId: 'p1',
-  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, ...o,
+  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, business: false, ...o,
 })
 const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
@@ -16,7 +16,7 @@ const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
 })
 const ASSETS = [
   asset({ id: 'brk', label: 'Brokerage A', balanceCents: 1_000_000 }),
-  asset({ id: 'sav', label: 'Savings', assetType: 'savings', balanceCents: 50_000, apyBp: 400 }),
+  asset({ id: 'sav', label: 'Savings', assetType: 'savings', balanceCents: 50_000, apyBp: 400, business: false }),
   asset({ id: 'rha', label: 'Example RHA', assetType: 'savings', balanceCents: 40_000, canWithdraw: false }),
 ]
 const DEBTS = [

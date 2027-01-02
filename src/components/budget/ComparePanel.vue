@@ -51,7 +51,7 @@ const ASSUMPTIONS = [
 
 const keyOf = (a: AssetRow) => `${a.ref.kind}:${a.ref.id}`
 // A property or an asset that can't be withdrawn is not offered.
-const pickable = computed(() => props.assets.filter((a) => a.assetType !== 'property' && a.canWithdraw && a.balanceCents !== null && a.balanceCents > 0))
+const pickable = computed(() => props.assets.filter((a) => a.assetType !== 'property' && a.canWithdraw && !a.business && a.balanceCents !== null && a.balanceCents > 0))
 const asset = computed(() => pickable.value.find((a) => keyOf(a) === props.assetKey) ?? null)
 // A pick that stops being pickable (marked can't-withdraw, archived, balance 0) is cleared, so the page's own net table comes back.
 watch(() => [props.assetKey, asset.value] as const, ([key, a]) => { if (key !== null && a === null) emit('update:assetKey', null) }, { immediate: true })

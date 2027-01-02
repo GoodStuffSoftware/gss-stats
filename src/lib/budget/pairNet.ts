@@ -23,11 +23,15 @@ export function assetClass(a: AssetRow): AssetClass {
 
 /** The assets that get a column: counted in totals (or the picked one), can be withdrawn, not property, with a balance; in the given order. */
 export const netColumns = (assets: AssetRow[], alsoKey: string | null = null): AssetRow[] =>
-  assets.filter((a) => (a.counted || `${a.ref.kind}:${a.ref.id}` === alsoKey) && a.canWithdraw && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
+  assets.filter((a) => (a.counted || `${a.ref.kind}:${a.ref.id}` === alsoKey) && a.canWithdraw && !a.business && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
 
 /** The assets the table leaves out because they can't be withdrawn: counted, not property, with a balance. */
 export const noWithdrawAssets = (assets: AssetRow[]): AssetRow[] =>
-  assets.filter((a) => a.counted && !a.canWithdraw && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
+  assets.filter((a) => a.counted && !a.business && !a.canWithdraw && a.assetType !== 'property' && a.balanceCents !== null && a.balanceCents > 0)
+
+/** Business accounts the table and the Compare picker leave out: counted, with a balance (ADR 0015). */
+export const businessAssets = (assets: AssetRow[]): AssetRow[] =>
+  assets.filter((a) => a.counted && a.business && a.balanceCents !== null && a.balanceCents > 0)
 
 /** The debts that get a row: not cosigned, with a balance and a rate; in the given order. */
 export const netRows = (debts: DebtRow[]): DebtRow[] => debts.filter((d) => !d.cosigned && d.balanceCents !== null && d.balanceCents > 0 && d.aprBp !== null)

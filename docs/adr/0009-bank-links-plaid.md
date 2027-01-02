@@ -6,6 +6,7 @@
   signature instead of a session); [ADR 0007](0007-budget-section.md) decision 2 ("nothing else binds" the budget
   database): one more binder, the banks Worker (as [ADR 0008](0008-email-receipts.md) already added the receipts
   Worker).
+- **Amended by:** [ADR 0015](0015-business-accounts.md) (automatic categorizing respects the account's purpose).
 
 ## Context
 

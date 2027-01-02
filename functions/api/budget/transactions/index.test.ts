@@ -257,3 +257,37 @@ describe('GET /api/budget/transactions', () => {
     expect((await callRoute(onRequest, db, '/api/budget/transactions', { query: RANGE, email: null })).status).toBe(403)
   })
 })
+
+describe('account purpose (ADR 0015)', () => {
+  const addBusiness = (purpose = 'business'): string[] => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, '${purpose}')`)
+    return [
+      insertTxn(db, { account_id: 'biz-a', amount_cents: -7_700, category_id: 'fuel', category_source: 'manual', merchant_key: 'biz-only', merchant_name: 'Biz Only Shop', posted_date: '2026-12-02' }),
+      insertTxn(db, { account_id: 'biz-a', amount_cents: -1_200, needs_review: 1, review_reason: 'low_confidence', posted_date: '2026-12-02' }),
+    ]
+  }
+  const listed = async (q: Record<string, string> = {}) => json<TxnPage>(await get({ ...RANGE, limit: '200', ...q }))
+
+  it('list and facets leave out business rows by default', async () => {
+    const before = await listed({ facets: '1' })
+    const ids = addBusiness()
+    const after = await listed({ facets: '1' })
+    expect(after.rows.map((r) => r.id)).toEqual(before.rows.map((r) => r.id))
+    expect(after.facets).toEqual(before.facets)
+    expect((await listed({ review: '1' })).rows.some((r) => ids.includes(r.id))).toBe(false)
+    const biz = await listed({ purpose: 'business', facets: '1' })
+    expect(biz.rows.map((r) => r.id).sort()).toEqual([...ids].sort())
+    expect(biz.facets!.merchants.map((m) => m.label)).toContain('Biz Only Shop')
+  })
+
+  it('rows loaded before the flip drop out with no row change', async () => {
+    const ids = addBusiness('personal')
+    expect((await listed()).rows.filter((r) => ids.includes(r.id)).length).toBe(2)
+    const stamps = () => db.all('SELECT id, account_id, category_id, updated_at, updated_by FROM transactions ORDER BY id')
+    const before = stamps()
+    db.exec("UPDATE accounts SET purpose = 'business' WHERE id = 'biz-a'")
+    expect((await listed()).rows.some((r) => ids.includes(r.id))).toBe(false)
+    expect((await listed({ purpose: 'business' })).rows.length).toBe(2)
+    expect(stamps()).toEqual(before)
+  })
+})

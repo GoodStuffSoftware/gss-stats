@@ -4,6 +4,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { callRoute, createBudgetDb, insertTxn, json, TEST_EMAIL, type FakeBudgetDb } from '../../../../_lib/testing/budgetDb'
 import { createFakeBanks, seedBankAccount, seedBankItem, seedBankTxn, SECRETS, type FakeBanks } from '../../../../_lib/testing/banksFake'
+import type { BanksStatus } from '../../../../../src/lib/budget/types'
+import { onRequest as status } from '../status'
 import { MAP_SQL, TAKEN_SQL, TARGET_SQL, onRequest } from './[id]'
 
 const ITEM = 'i000000000000a001'
@@ -274,5 +276,83 @@ describe('query plans', () => {
     const p = plan(MAP_SQL, ['chk-a', '2026-11-20T10:00:00.000Z', BA])
     expect(p).toMatch(/idx_txn_account/)
     expect(p).not.toMatch(/SCAN (bank_accounts|transactions)/)
+  })
+})
+
+describe('account purpose (ADR 0015)', () => {
+  const acct = (id: string) => db.get<{ purpose: string; purpose_by: string | null; purpose_at: string | null }>('SELECT purpose, purpose_by, purpose_at FROM accounts WHERE id = ?', id)!
+
+  it('owner sets purpose: with the mapping, then alone, and an equal value writes nothing', async () => {
+    expect((await patch({ sync: 'on', accountId: 'chk-a', purpose: 'business' })).status).toBe(200)
+    expect(acct('chk-a')).toMatchObject({ purpose: 'business', purpose_by: TEST_EMAIL })
+    const cursorBefore = JSON.stringify([bankAcct(), item()])
+    expect((await patch({ purpose: 'personal' })).status).toBe(200)
+    expect(acct('chk-a')).toMatchObject({ purpose: 'personal', purpose_by: TEST_EMAIL })
+    expect(JSON.stringify([bankAcct(), item()])).toBe(cursorBefore) // the feed is left as it is
+    db.exec("UPDATE accounts SET purpose_at = 'then' WHERE id = 'chk-a'")
+    expect((await patch({ purpose: 'personal' })).status).toBe(200)
+    expect(acct('chk-a').purpose_at).toBe('then')
+  })
+
+  it('the status read carries the purpose per mapped account, null for an unmapped one', async () => {
+    const purposes = async () => {
+      const res = await callRoute(status as never, db, '/api/budget/banks/status', { env: { BANKS: banks.binding } })
+      return (await json<BanksStatus>(res)).items.flatMap((i) => i.accounts.map((a) => a.purpose))
+    }
+    expect(await purposes()).toEqual([null])
+    await patch({ sync: 'on', accountId: 'chk-a', purpose: 'business' })
+    expect(await purposes()).toEqual(['business'])
+  })
+
+  it('non-owner gets 403', async () => {
+    await patch({ sync: 'on', accountId: 'chk-a' })
+    const res = await patch({ purpose: 'business' }, BA, { email: OTHER })
+    expect(res.status).toBe(403)
+    expect((await json(res)).error).toBe('not_owner')
+    expect(acct('chk-a').purpose).toBe('personal')
+  })
+
+  it('business on a debt account is 400 purpose_debt: existing, purpose alone and new account', async () => {
+    db.exec(`UPDATE bank_accounts SET type = 'credit' WHERE id = '${BA}'`)
+    const refused = async (body: unknown) => {
+      const res = await patch(body)
+      expect(res.status).toBe(400)
+      expect((await json(res)).message).toBe('purpose_debt')
+    }
+    await refused({ sync: 'on', accountId: 'card-a', purpose: 'business' })
+    const count = () => db.get<{ n: number }>('SELECT COUNT(*) AS n FROM accounts')!.n
+    const before = count()
+    await refused({ sync: 'on', newAccount: { name: 'Example Card', kind: 'card', purpose: 'business' } })
+    expect(count()).toBe(before)
+    expect((await patch({ sync: 'on', accountId: 'card-a' })).status).toBe(200)
+    await refused({ purpose: 'business' })
+    expect(acct('card-a').purpose).toBe('personal')
+  })
+
+  it('new account takes purpose, and a personal one records no writer', async () => {
+    const res = await patch({ sync: 'on', newAccount: { name: 'Example Business Savings', kind: 'savings', purpose: 'business' } })
+    const { accountId } = await json<{ accountId: string }>(res)
+    expect(acct(accountId)).toMatchObject({ purpose: 'business', purpose_by: TEST_EMAIL })
+    await patch({ sync: 'off' })
+    const plain = await json<{ accountId: string }>(await patch({ sync: 'on', newAccount: { name: 'Example Plain', kind: 'checking' } }))
+    expect(acct(plain.accountId)).toEqual({ purpose: 'personal', purpose_by: null, purpose_at: null })
+  })
+
+  it('a purpose alone is refused on a link that is not live and on an account another link feeds', async () => {
+    expect((await patch({ sync: 'on', accountId: 'chk-a' })).status).toBe(200)
+    db.exec("UPDATE bank_accounts SET sync = 'off'")
+    db.exec("INSERT INTO bank_accounts (id,item_id,plaid_account_id,account_id,name,type,sync,created_at,updated_at) SELECT 'b00000000000000ff', item_id, 'fake_other', 'chk-a', 'Other', type, 'on', created_at, updated_at FROM bank_accounts LIMIT 1")
+    expect((await patch({ purpose: 'business' })).status).toBe(409)
+    db.exec("DELETE FROM bank_accounts WHERE id = 'b00000000000000ff'")
+    db.exec("UPDATE bank_items SET status = 'revoked', token_ct = NULL, token_iv = NULL, key_id = NULL, sync_cursor = NULL")
+    expect((await patch({ purpose: 'business' })).status).toBe(409)
+    expect(acct('chk-a').purpose).toBe('personal')
+  })
+
+  it('400 for a bad purpose and for a purpose alone on an unmapped account', async () => {
+    expect((await patch({ sync: 'on', accountId: 'chk-a', purpose: 'shared' })).status).toBe(400)
+    expect((await patch({ sync: 'on', newAccount: { name: 'Fine', kind: 'checking', purpose: 'shared' } })).status).toBe(400)
+    expect((await patch({ purpose: 'business' })).status).toBe(400)
+    expect(bankAcct().sync).toBe('unmapped')
   })
 })

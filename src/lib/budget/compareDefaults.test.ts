@@ -7,7 +7,7 @@ import type { AssetRow, AssetType, TaxProfile, TaxType } from './types'
 
 const asset = (assetType: AssetType, taxType: TaxType | null): AssetRow => ({
   ref: { kind: 'manual', id: 'm1' }, label: 'Sample', mask: null, assetType, taxType, propertyKind: null, personId: null,
-  balanceCents: 100_000, asOf: '2026-11-01', stale: false, counted: true, canEdit: true, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null,
+  balanceCents: 100_000, asOf: '2026-11-01', stale: false, counted: true, canEdit: true, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, business: false,
 })
 const GUARD = /should|recommend|pay off|paid off|consider|better|makes sense|worth it|winner/i
 
@@ -192,16 +192,16 @@ describe('returnAuto order and fundGrowthAuto', () => {
   const a = (assetType: AssetType, taxType: TaxType | null, o: Partial<AssetRow> = {}): AssetRow => ({ ...asset(assetType, taxType), ...o })
   const LONG = fundGrowthAuto(asset('investment', 'taxable'))
   it('a saved rate wins over the APY', () => {
-    const r = returnAuto(a('cash', 'taxable', { rateBp: 500, apyBp: 425 }))!
+    const r = returnAuto(a('cash', 'taxable', { rateBp: 500, apyBp: 425, business: false }))!
     expect(r.text).toBe('5')
     expect(r.label).toBe('5% saved for this account on the Assets page')
   })
   it('the APY is used for savings, cash and an HSA when nothing is saved', () => {
-    const s = returnAuto(a('savings', 'taxable', { apyBp: 425 }))!
+    const s = returnAuto(a('savings', 'taxable', { apyBp: 425, business: false }))!
     expect(s.text).toBe('4.25')
     expect(s.label).toBe('4.25% APY from the bank')
-    expect(returnAuto(a('savings', 'retirement', { apyBp: 310 }))!.text).toBe('3.1')
-    expect(returnAuto(a('cash', 'taxable', { apyBp: 0 }))!.text).toBe('0')
+    expect(returnAuto(a('savings', 'retirement', { apyBp: 310, business: false }))!.text).toBe('3.1')
+    expect(returnAuto(a('cash', 'taxable', { apyBp: 0, business: false }))!.text).toBe('0')
   })
   it('the "no rate" wording: from the bank for a linked asset, "no rate saved" for a typed-in one', () => {
     const linked = a('cash', 'taxable', { ref: { kind: 'bank', id: 'b1' } })
@@ -223,7 +223,7 @@ describe('returnAuto order and fundGrowthAuto', () => {
     expect(returnAuto(a('retirement', 'retirement', { rateBp: -250 }))!.text).toBe('-2.5')
   })
   it('the APY on an investment-type asset is ignored; a property has none', () => {
-    expect(returnAuto(a('investment', 'taxable', { apyBp: 425 }))).toEqual(LONG)
+    expect(returnAuto(a('investment', 'taxable', { apyBp: 425, business: false }))).toEqual(LONG)
     expect(returnAuto(a('property', null))).toBeNull()
     expect(returnAuto(a('property', null, { rateBp: 500 }))).toBeNull()
   })

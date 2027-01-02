@@ -6,6 +6,12 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.106.0] — 2027-01-01
+
+### Added
+
+- **Business accounts.** A bank account can be marked Business on the Banks page, which keeps its money out of household spending while net worth still counts it in its own group.
+
 ## [0.105.3] — 2027-01-01
 
 ### Changed

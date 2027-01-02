@@ -17,8 +17,9 @@ export type ReviewReason = 'rule' | 'ambiguous_store' | 'amount_out_of_band' | '
 export const UNCATEGORIZED = '__none__'
 
 export interface Person { id: string; label: string }
+export type AccountPurpose = 'personal' | 'business'
 export interface Account { id: string; label: string; kind: AccountKind; personId: string | null; last4: string | null
-  isDebt: boolean; inSpending: boolean; creditLimitCents: Cents | null; aprBp: number | null }
+  isDebt: boolean; inSpending: boolean; creditLimitCents: Cents | null; aprBp: number | null; purpose: AccountPurpose }
 export interface Category { id: string; label: string; color: string | null; sort: number }
 export interface RuleMatch { merchantKey: string; storeNo: string | null; accountId: string | null
   amountMinCents: Cents | null; amountMaxCents: Cents | null }
@@ -77,7 +78,7 @@ export interface SummaryQuery { from: IsoDate; to: IsoDate; person: PersonFilter
   /** A store's display name (the store-level slice key), not a merchant key: several keys can share one name. */
   merchant?: string; groupBy?: 'merchant' | 'account'
   /** Account id; second drill level when the pie is grouped by account. */
-  account?: string }
+  account?: string; purpose?: AccountPurpose }
 /** `date` and `merchant` come only with purchase slices (the pie builds a short legend label from them). */
 export interface SummarySlice { key: string; label: string; netCents: Cents; count: number; date?: IsoDate; merchant?: string }
 export interface SummaryResponse { level: 'category' | 'merchant' | 'purchase'; slices: SummarySlice[]
@@ -87,7 +88,7 @@ export interface TxnQuery { from: IsoDate; to: IsoDate; person: PersonFilter; ca
   /** Ask for `TxnPage.facets` with the first page (no cursor). */
   facets?: boolean
   /** Account id; second drill level when the pie is grouped by account. */
-  account?: string }
+  account?: string; purpose?: AccountPurpose }
 /** The table's Merchant and Category filter choices over the whole range (not just the loaded pages): stores by merchant key
  *  (the value the filter keeps) with a display name, and category ids ('__none__' = uncategorized). */
 export interface TxnFacets { merchants: { key: string; label: string }[]; categories: string[] }
@@ -186,7 +187,9 @@ export type BankItemStatus = 'active' | 'needs_reconnect' | 'pending_disconnect'
 export type BankAccountSync = 'unmapped' | 'on' | 'off'
 export interface BankAccountView { id: string; name: string; mask: string | null; type: string; subtype: string | null
   sync: BankAccountSync; accountId: string | null; syncFrom: IsoDate | null
-  balanceCents: Cents | null; availableCents: Cents | null; limitCents: Cents | null; balanceAsOf: string | null }
+  balanceCents: Cents | null; availableCents: Cents | null; limitCents: Cents | null; balanceAsOf: string | null
+  /** The mapped Budget account's purpose; null = unmapped. */
+  purpose: AccountPurpose | null }
 export interface BankItemView { id: string; institutionName: string | null; status: BankItemStatus; mine: boolean
   newAccounts: boolean; lastOkAt: string | null; lastError: string | null; syncRequested: boolean
   accounts: BankAccountView[] }
@@ -207,6 +210,8 @@ export interface AssetReturn { bp: number; basis: 'per_year' | 'total'; period: 
 export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label: string; mask: string | null; assetType: AssetType
   taxType: TaxType | null; propertyKind: 'home' | 'vehicle' | 'other' | null; personId: string | null; balanceCents: number | null
   asOf: string | null
+  /** The mapped Budget account is a business account (typed-in assets never are). */
+  business: boolean
   /** Linked: balance older than 3 days, or the Item needs reconnecting. */
   stale: boolean
   counted: boolean; canEdit: boolean; overridden: boolean
@@ -225,7 +230,7 @@ export interface AssetRow { ref: { kind: 'bank' | 'manual'; id: string }; label:
 /** Where a debt's what-if payment came from, in the order the server tries them (budgetDb.ts mapMinPayment). */
 export type MinPaymentSource = 'statement' | 'statement_loan' | 'bank_min' | 'bank_monthly' | 'terms' | 'terms_biweekly' | 'terms_semimonthly' | 'payments' | 'bank_last'
 export interface AssetsResponse { assetsCents: number; debtsCents: number; netWorthCents: number; cosignedCents: number
-  byType: Array<{ type: AssetType; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
+  byType: Array<{ type: AssetType | 'business'; cents: number; count: number }>; byTax: { taxable: number; retirement: number; property: number }
   assets: AssetRow[]; debts: Array<DebtSlice & { aprSource: 'statement' | 'bank' | 'typed' | 'account' | null
     /**
      * The monthly payment the what-if starts from, when known. First source with a value above 0: the newest statement's payment

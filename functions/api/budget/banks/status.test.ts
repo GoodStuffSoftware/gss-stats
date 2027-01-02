@@ -167,8 +167,9 @@ describe('query plans', () => {
 
   it('the account list is one json_each driven search on idx_bank_acct_item', () => {
     const plan = planOf(ACCOUNTS_SQL, [JSON.stringify(['i000000000000a001'])])
-    expect(plan).toMatch(/SEARCH bank_accounts USING INDEX idx_bank_acct_item/)
-    expect(plan).not.toMatch(/SCAN bank_accounts/)
+    expect(plan).toMatch(/SEARCH b USING INDEX idx_bank_acct_item/)
+    expect(plan).toMatch(/SEARCH a USING INDEX/)
+    expect(plan).not.toMatch(/SCAN (a|b)\b/)
   })
 
   it('the dropped list uses the partial index idx_bank_txn_dropped and a primary-key lookup of transactions', () => {

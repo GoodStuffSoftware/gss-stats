@@ -13,7 +13,7 @@
 //  - every response is `private, no-store` (budgetJson); nothing here touches the shared edge cache.
 
 import type {
-  Account, AccountKind, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
+  AccountPurpose, Account, AccountKind, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
   MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
@@ -138,6 +138,13 @@ export function parsePerson(sp: URLSearchParams): string {
   return v
 }
 
+/** Which money to read: household (default) or business. */
+export function parsePurpose(sp: URLSearchParams): AccountPurpose {
+  const v = sp.get('purpose') ?? 'personal'
+  if (v !== 'personal' && v !== 'business') throw badRequest('purpose: personal or business')
+  return v
+}
+
 function optionalText(sp: URLSearchParams, name: string, max: number): string | undefined {
   const v = sp.get(name)
   if (v === null || v === '') return undefined
@@ -163,6 +170,7 @@ function optionalCategory(sp: URLSearchParams): string | undefined {
 export function parseSummaryQuery(sp: URLSearchParams): SummaryQuery {
   const { from, to } = parseRange(sp)
   const q: SummaryQuery = { from, to, person: parsePerson(sp) }
+  if (parsePurpose(sp) === 'business') q.purpose = 'business'
   const category = optionalCategory(sp)
   const merchant = optionalText(sp, 'merchant', 80)
   const account = optionalAccount(sp)
@@ -181,6 +189,7 @@ export function parseTxnQuery(sp: URLSearchParams): TxnQuery & { limit: number }
   const scope = sp.get('scope') ?? 'spending'
   if (scope !== 'spending' && scope !== 'all') throw badRequest('scope: expected spending or all')
   const q: TxnQuery & { limit: number } = { from, to, person: parsePerson(sp), scope, limit: DEFAULT_LIMIT }
+  if (parsePurpose(sp) === 'business') q.purpose = 'business'
   const category = optionalCategory(sp)
   const merchant = optionalText(sp, 'merchant', 80)
   const account = optionalAccount(sp)
@@ -236,6 +245,7 @@ export const mapPerson = (r: Row): Person => ({ id: str(r.id), label: str(r.labe
 export const mapAccount = (r: Row): Account => ({
   id: str(r.id), label: str(r.label), kind: str(r.kind) as AccountKind, personId: strOrNull(r.person_id), last4: strOrNull(r.last4),
   isDebt: Number(r.is_debt) === 1, inSpending: Number(r.in_spending) === 1, creditLimitCents: numOrNull(r.credit_limit_cents), aprBp: numOrNull(r.apr_bp),
+  purpose: r.purpose === 'business' ? 'business' : 'personal',
 })
 export const mapCategory = (r: Row): Category => ({ id: str(r.id), label: str(r.label), color: strOrNull(r.color), sort: Number(r.sort) })
 export const mapRule = (r: Row): MerchantRule => ({
@@ -263,7 +273,7 @@ export const TXN_COLUMNS = 'id, account_id, posted_date, txn_date, amount_cents,
   + 'note, updated_at, updated_by, included, pending'
 export const RULE_COLUMNS = 'id, merchant_key, store_no, account_id, amount_min_cents, amount_max_cents, set_category_id, set_kind, debt_account_id, '
   + 'display_name, confidence, review, review_reason, source, active'
-export const ACCOUNT_COLUMNS = 'id, label, kind, person_id, last4, is_debt, in_spending, credit_limit_cents, apr_bp'
+export const ACCOUNT_COLUMNS = 'id, label, kind, person_id, last4, is_debt, in_spending, credit_limit_cents, apr_bp, purpose'
 
 // One MIN and one MAX per subquery: SQLite answers each from the end of idx_txn_date (two index probes).
 // A single `SELECT MIN(..), MAX(..)` would scan a whole index instead.
@@ -273,17 +283,17 @@ export const RANGE_SQL = 'SELECT (SELECT MIN(posted_date) FROM transactions) AS 
 // ---------- person -> account ids; category checks -----------------------------------------------
 
 /**
- * The accounts a person filter covers: that person's and the shared ones (person_id NULL); 'all' is every
+ * The accounts a person filter covers, of one purpose (default personal): that person's and the shared ones (person_id NULL); 'all' is every
  * active account. An unknown person is 400. The result is bound as ONE json_each(?) parameter by the builders.
  */
-export async function accountIdsFor(db: D1Database, person: string): Promise<string[]> {
+export async function accountIdsFor(db: D1Database, person: string, purpose: AccountPurpose = 'personal'): Promise<string[]> {
   if (person !== 'all') {
     const p = await db.prepare('SELECT id FROM people WHERE id = ?').bind(person).first()
     if (!p) throw badRequest('person: unknown person')
   }
   const { results } = await db.prepare(
-    `SELECT id FROM accounts WHERE archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL)`,
-  ).bind(person).all<{ id: string }>()
+    `SELECT id FROM accounts WHERE purpose = ?2 AND archived = 0 AND (?1 = 'all' OR person_id = ?1 OR person_id IS NULL)`,
+  ).bind(person, purpose).all<{ id: string }>()
   return results.map((r) => r.id)
 }
 
@@ -514,7 +524,7 @@ export function facetsOf(rows: Row[]): TxnFacets {
 
 export async function runSummary(db: D1Database, q: SummaryQuery): Promise<SummaryResponse> {
   if (q.category !== undefined) await assertCategory(db, q.category)
-  const ids = await accountIdsFor(db, q.person)
+  const ids = await accountIdsFor(db, q.person, q.purpose ?? 'personal')
   const bind = (b: Built) => db.prepare(b.sql).bind(...b.params)
   const { plan, out, needsLabels } = await withHold(async (hold) => {
     const plan = buildSummary(q, JSON.stringify(ids), hold)
@@ -549,7 +559,7 @@ export async function runSummary(db: D1Database, q: SummaryQuery): Promise<Summa
 
 export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }): Promise<TxnPage> {
   if (q.category !== undefined) await assertCategory(db, q.category)
-  const ids = await accountIdsFor(db, q.person)
+  const ids = await accountIdsFor(db, q.person, q.purpose ?? 'personal')
   const idsJson = JSON.stringify(ids)
   // The filter choices ride on the first page only (no cursor), in the same batch: one extra read per load.
   const withFacets = q.facets === true && !q.cursor

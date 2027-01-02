@@ -154,3 +154,36 @@ describe('GET /api/budget/summary', () => {
     expect((await callRoute(onRequest, db, '/api/budget/summary', { query: RANGE, email: null })).status).toBe(403)
   })
 })
+
+describe('account purpose (ADR 0015)', () => {
+  /** A made-up business checking account with two spend rows, one of them waiting for review. */
+  const addBusiness = (): string[] => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business')`)
+    return [
+      insertTxn(db, { account_id: 'biz-a', amount_cents: -7_700, category_id: 'fuel', category_source: 'manual', merchant_key: 'biz-fuel', merchant_name: 'Biz Fuel' }),
+      insertTxn(db, { account_id: 'biz-a', amount_cents: -1_200, needs_review: 1, review_reason: 'low_confidence' }),
+    ]
+  }
+
+  it('business accounts are left out of household totals', async () => {
+    const before = await json<SummaryResponse>(await get(RANGE))
+    addBusiness()
+    const after = await json<SummaryResponse>(await get(RANGE))
+    expect(after).toEqual(before)
+    expect(after.totalCents).toBe(before.totalCents)
+    expect(after.reviewCount).toBe(6)
+  })
+
+  it('purpose=business returns only business accounts', async () => {
+    addBusiness()
+    const body = await json<SummaryResponse>(await get({ ...RANGE, purpose: 'business' }))
+    expect(body.totalCents).toBe(8_900)
+    expect(body.reviewCount).toBe(1)
+    expect(body.slices.map((s) => s.key).sort()).toEqual(['__none__', 'fuel'])
+  })
+
+  it('bad purpose is 400', async () => {
+    for (const purpose of ['shared', '', 'Business']) expect((await get({ ...RANGE, purpose })).status).toBe(400)
+    expect((await get({ ...RANGE, purpose: 'personal' })).status).toBe(200)
+  })
+})

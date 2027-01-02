@@ -19,8 +19,8 @@ export const SLOTS_USED_SQL = "SELECT count(*) AS n FROM plaid_slot_log WHERE en
 /** Items the page lists (everything but removed); the status index serves it. */
 export const ITEMS_SQL = `SELECT id, owner_email, institution_name, status, new_accounts, last_ok_at, last_error, sync_requested_at, created_at
   FROM bank_items WHERE status IN ('active','needs_reconnect','pending_disconnect','revoked') ORDER BY created_at, id`
-export const ACCOUNTS_SQL = `SELECT id, item_id, name, mask, type, subtype, sync, account_id, sync_from, balance_cents, available_cents, limit_cents, balance_as_of
-  FROM bank_accounts WHERE item_id IN (SELECT value FROM json_each(?)) ORDER BY item_id, created_at, id`
+export const ACCOUNTS_SQL = `SELECT b.id, b.item_id, b.name, b.mask, b.type, b.subtype, b.sync, b.account_id, b.sync_from, b.balance_cents, b.available_cents, b.limit_cents, b.balance_as_of, a.purpose
+  FROM bank_accounts b LEFT JOIN accounts a ON a.id = b.account_id WHERE b.item_id IN (SELECT value FROM json_each(?)) ORDER BY b.item_id, b.created_at, b.id`
 /** Rows Plaid removed that a person had edited: they wait for Delete or Keep. The partial index idx_bank_txn_dropped serves the filter. */
 export const DROPPED_SQL = `SELECT t.id AS txn_id, t.posted_date, t.amount_cents, t.description, t.account_id
   FROM bank_txns b JOIN transactions t ON t.id = b.txn_id
@@ -61,6 +61,7 @@ export const onRequest = defineRoute({
           sync: String(a.sync) as BankAccountSync, accountId: textOrNull(a.account_id), syncFrom: textOrNull(a.sync_from),
           balanceCents: centsOrNull(a.balance_cents), availableCents: centsOrNull(a.available_cents), limitCents: centsOrNull(a.limit_cents),
           balanceAsOf: textOrNull(a.balance_as_of),
+          purpose: a.account_id == null ? null : a.purpose === 'business' ? 'business' : 'personal',
         })
       }
     }

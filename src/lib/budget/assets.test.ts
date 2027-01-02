@@ -5,7 +5,7 @@ import type { AssetRow } from './types'
 const row = (o: Partial<AssetRow>): AssetRow => ({
   ref: { kind: 'bank', id: 'b0' }, label: 'Example Brokerage', mask: '0000', assetType: 'cash', taxType: 'taxable',
   propertyKind: null, personId: null, balanceCents: 0, asOf: '2026-01-10', stale: false, counted: true, canEdit: true,
-  overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, ...o,
+  overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, business: false, ...o,
 })
 
 describe('assetDefaults', () => {
@@ -90,6 +90,16 @@ describe('computeTotals', () => {
     const t = computeTotals([row({ balanceCents: -20_000 }), row({ balanceCents: 100_000 })], [])
     expect(t.assetsCents).toBe(80_000)
     expect(t.byType).toEqual([{ type: 'cash', cents: 80_000, count: 2 }])
+  })
+  it('business rows form a Business group; net worth total unchanged', () => {
+    const rows = [row({ assetType: 'cash', balanceCents: 100_000 }), row({ assetType: 'savings', balanceCents: 200_000 }), row({ assetType: 'cash', balanceCents: 40_000 })]
+    const debts = [{ balanceCents: 50_000 }]
+    const plain = computeTotals(rows, debts)
+    const split = computeTotals([rows[0], row({ assetType: 'savings', balanceCents: 200_000, business: true }), row({ assetType: 'cash', balanceCents: 40_000, business: true })], debts)
+    expect(split.assetsCents).toBe(plain.assetsCents)
+    expect(split.netWorthCents).toBe(plain.netWorthCents)
+    expect(split.byTax).toEqual(plain.byTax)
+    expect(split.byType).toEqual([{ type: 'cash', cents: 100_000, count: 1 }, { type: 'business', cents: 240_000, count: 2 }])
   })
   it('counted = 0 and null balances are left out', () => {
     const t = computeTotals([row({ balanceCents: 100_000, counted: false }), row({ balanceCents: null })], [])

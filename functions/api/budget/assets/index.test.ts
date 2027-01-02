@@ -487,3 +487,18 @@ describe('saved past returns (asset_returns, migration 0015)', () => {
     expect(await res.text()).not.toContain('returns')
   })
 })
+
+describe('business accounts (ADR 0015)', () => {
+  it('business balances count in net worth and carry business: true', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 20, 'business'), ('chk-p', 'Example Personal', 'checking', 21, 'personal')`)
+    bank('b000000000000c001', { cents: 100_000 })
+    bank('b000000000000c002', { cents: 250_000, name: 'Example Business', mask: '1111' })
+    manual(M1, { cents: 1_000_000 })
+    db.exec(`UPDATE bank_accounts SET account_id = 'chk-p', sync = 'on' WHERE id = 'b000000000000c001'`)
+    db.exec(`UPDATE bank_accounts SET account_id = 'biz-a', sync = 'on' WHERE id = 'b000000000000c002'`)
+    const r = await load()
+    expect(r).toMatchObject({ assetsCents: 1_350_000, netWorthCents: 1_350_000 })
+    expect(Object.fromEntries(r.assets.map((a) => [a.ref.id, a.business]))).toEqual({ b000000000000c001: false, b000000000000c002: true, [M1]: false })
+    expect(r.byType).toEqual([{ type: 'cash', cents: 100_000, count: 1 }, { type: 'property', cents: 1_000_000, count: 1 }, { type: 'business', cents: 250_000, count: 1 }])
+  })
+})

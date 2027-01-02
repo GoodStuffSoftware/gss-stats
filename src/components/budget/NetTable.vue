@@ -4,7 +4,7 @@
 // own (no pick, every column on its own estimates). All the cell math is pairNet.netGrid; this component only lays it out.
 // Nothing is saved or sent. `showEmpty` adds a one-line note when there are debts but no asset to compare.
 import { computed } from 'vue'
-import { netGrid, netLabel, netRows, noWithdrawAssets, type Cell, type PairTyped } from '../../lib/budget/pairNet'
+import { netGrid, netLabel, netRows, noWithdrawAssets, businessAssets, type Cell, type PairTyped } from '../../lib/budget/pairNet'
 import { formatApr } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
 import type { AssetRow, AssetsResponse, TaxProfile } from '../../lib/budget/types'
@@ -36,6 +36,7 @@ const full = computed(() => netGrid({ assets: props.assets, debts: props.debts, 
 const grid = computed(() => (full.value.columns.length && full.value.rows.length ? full.value : null))
 const noRows = computed(() => netRows(props.debts).length === 0)
 const noWithdraw = computed(() => noWithdrawAssets(props.assets))
+const business = computed(() => businessAssets(props.assets))
 const leftOut = computed(() => props.debts.some((d) => d.cosigned || d.aprBp === null || d.balanceCents === null || d.balanceCents <= 0))
 
 type CellView = { kind: 'net'; text: string; cls: string; sub: string | null } | { kind: 'wait'; names: string } | { kind: 'none'; why: string }
@@ -76,6 +77,7 @@ const id = (s: string) => `${props.testidPrefix}-${s}`
       </table>
     </div>
     <p v-if="noWithdraw.length" class="nt-sub" :data-testid="id('nowithdraw')">Left out, can’t be withdrawn: {{ noWithdraw.map(assetName).join(', ') }}.</p>
+    <p v-if="business.length" class="nt-sub" :data-testid="id('business')">Left out, business account: {{ business.map(assetName).join(', ') }}.</p>
     <p v-if="leftOut" class="nt-sub" :data-testid="id('leftout')">Cosigned debts and debts without a rate or balance are left out.</p>
   </section>
   <p v-else-if="showEmpty && !noRows" class="nt-sub" :data-testid="id('no-assets')">No asset can be compared: none is counted, withdrawable and above $0.</p>
