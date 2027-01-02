@@ -25,7 +25,8 @@ all accounts.
    whose category is the other purpose does not match, and an automatic category of the wrong purpose becomes Needs review.
    A manual category is never changed by a re-import, a sync, the hourly pass or a receipt.
 5. A transfer between a business and a personal account is an owner draw (out of business) or contribution (into business),
-   derived at read time from the business side; it is neither household spending nor a business expense.
+   derived at read time from the business side; it is neither household spending nor a business expense. A card or loan
+   payment paired between the two purposes counts the same way.
 6. A Business page shows business spending by month (drill pie by Schedule C line, then category, then purchase), the
    transactions table, year-to-date totals per Schedule C line and draws and contributions, built from the existing pie,
    table and range parts. Tax figures carry "An estimate, not tax advice." The page uses facts-only wording (ADR 0012
@@ -43,8 +44,8 @@ all accounts.
 
 Built so far: the purpose column, the owner's control, the household and Assets reads, purpose-partitioned categorizing, and
 business categories (migration 0018), and suggested business categories from Plaid's category, and a one-time walk that files the business purchases already
-waiting (migration 0019), and the Business page with its monthly pie and transactions list. Its year-to-date totals and the
-draws and contributions are not built yet.
+waiting (migration 0019), and the Business page with its monthly pie, transactions list, year-to-date totals and owner
+draws and contributions.
 
 ## Rollback
 

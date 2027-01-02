@@ -107,7 +107,7 @@ export interface TxnFacets { merchants: { key: string; label: string }[]; catego
  *  that is on no line ('__none__' = uncategorized). */
 export interface BusinessLine { id: string; label: string; taxLine: string | null; netCents: Cents; count: number }
 export type BusinessMoveType = 'draw' | 'contribution' | 'between_business'
-/** A transfer on a business account; `amountCents` is the business row's (negative = out of it). */
+/** A transfer on a business account, or a card or loan payment between it and a household account; `amountCents` is the business row's (negative = out of it). */
 export interface BusinessMove { id: string; date: IsoDate; accountId: string; pairAccountId: string | null; label: string
   amountCents: Cents; type: BusinessMoveType }
 /** GET /api/budget/business?year=&person=. `drawsCents` and `contributionsCents` are positive and cover every move, also past the

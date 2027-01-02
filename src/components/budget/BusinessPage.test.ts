@@ -5,12 +5,14 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 
 vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}) }))
 import { resetAccessProbe } from '../../lib/budget/clientRead'
-import type { MetaResponse, SummaryResponse } from '../../lib/budget/types'
+import type { BusinessYearResponse, MetaResponse, SummaryResponse } from '../../lib/budget/types'
 import BudgetFilters from './BudgetFilters.vue'
 import BudgetSection from './BudgetSection.vue'
 import BudgetTable from './BudgetTable.vue'
+import BusinessYear from './BusinessYear.vue'
 import DebtPanel from './DebtPanel.vue'
 import SpendingPanel from './SpendingPanel.vue'
+import SegmentedControl from '../ui/SegmentedControl.vue'
 import TxnToolbar from './TxnToolbar.vue'
 import { defaultTxnViewPrefs, type TxnViewPrefs } from '../../lib/budget/txnView'
 import { installHistoryStub, type HistoryStub } from '../../testing/historyStub'
@@ -30,6 +32,21 @@ const LINES = one('category', 'sc-advertising', 'Line 8 · Advertising')
 const UNDER = one('merchant', 'bu-flyers', 'Flyers')
 const BOUGHT = one('purchase', 'txn-1', 'Maple Print')
 
+const YEAR: BusinessYearResponse = {
+  year: 2026, from: '2026-01-01', to: '2026-11-20', note: 'An estimate, not tax advice.',
+  lines: [
+    { id: 'sc-advertising', label: 'Advertising', taxLine: '8', netCents: 4200, count: 2 },
+    { id: 'sc-office', label: 'Office expense', taxLine: '18', netCents: 0, count: 0 },
+    { id: '__none__', label: 'Uncategorized', taxLine: null, netCents: 300, count: 1 },
+  ],
+  totalCents: 4500, grossReceiptsCents: 90000,
+  moves: [
+    { id: 'm1', date: '2026-11-03', accountId: 'acct-biz', pairAccountId: 'acct-home', label: 'Move', amountCents: -50000, type: 'draw' },
+    { id: 'm2', date: '2026-10-02', accountId: 'acct-biz', pairAccountId: null, label: 'Move', amountCents: 25000, type: 'contribution' },
+  ],
+  movesCount: 2, drawsCents: 50000, contributionsCents: 25000,
+}
+let yearAnswer: BusinessYearResponse
 let fetchMock: ReturnType<typeof vi.fn>
 /** The toolbar blocks the server holds, by the `scope` of the prefs route ('' = household). */
 let savedToolbars: Record<string, TxnViewPrefs>
@@ -64,6 +81,7 @@ beforeEach(() => {
   stub = installHistoryStub()
   localStorage.clear()
   savedToolbars = {}
+  yearAnswer = YEAR
   fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const u = new URL(input, 'http://x')
     if (u.pathname === '/api/budget/prefs') {
@@ -78,6 +96,7 @@ beforeEach(() => {
       if (u.searchParams.get('purpose') !== 'business') return json(one('category', 'groceries', 'Groceries'))
       return json(u.searchParams.get('sub') ? BOUGHT : u.searchParams.get('category') ? UNDER : LINES)
     }
+    if (u.pathname === '/api/budget/business') return json({ ...yearAnswer, year: Number(u.searchParams.get('year')) })
     if (u.pathname === '/api/budget/debts') return json({ debts: [] })
     if (u.pathname === '/api/budget/transactions') return json({ rows: [ROW], nextCursor: null })
     throw new Error(`unmocked ${input}`)
@@ -152,6 +171,37 @@ describe('Business page', () => {
     expect(toolbarPrefs(w)).toEqual(defaultTxnViewPrefs())
     await goPage(w, 'overview')
     expect(toolbarPrefs(w).categories).toEqual(['groceries'])
+  })
+
+  it('estimate caption present, with gross receipts, every line, a total, draws and contributions', async () => {
+    const w = await mountAt()
+    expect(lastAsked('/api/budget/business')).toEqual({ year: '2026', person: 'all' })
+    const year = w.findComponent(BusinessYear)
+    expect(year.get('[data-testid="year-note"]').text()).toBe('An estimate, not tax advice.')
+    const lines = year.get('[data-testid="year-lines"]').text()
+    for (const text of ['Gross receipts', '$900.00', 'Advertising', 'Office expense', 'Uncategorized', 'Total expenses', '$45.00']) expect(lines).toContain(text)
+    expect(year.get('[data-testid="fact-draws"]').text()).toBe('$500.00')
+    expect(year.get('[data-testid="fact-contributions"]').text()).toBe('$250.00')
+    const moves = year.get('[data-testid="year-moves"]').text()
+    for (const text of ['Nov 3', 'Business Checking', 'Owner draw', 'Contribution', '-$500.00', '$250.00']) expect(moves).toContain(text)
+    expect(year.find('[data-testid="year-capped"]').exists()).toBe(false)
+  })
+
+  it('a year with nothing shows zeros; another year and a person ask again; the household page has no year', async () => {
+    yearAnswer = { ...YEAR, lines: YEAR.lines.map((l) => ({ ...l, netCents: 0, count: 0 })), totalCents: 0, grossReceiptsCents: 0, moves: [], movesCount: 0, drawsCents: 0, contributionsCents: 0 }
+    const w = await mountAt()
+    const year = w.findComponent(BusinessYear)
+    expect(year.text()).toContain('No owner draws or contributions in 2026.')
+    expect(year.get('[data-testid="fact-draws"]').text()).toBe('$0.00')
+    year.findComponent(SegmentedControl).vm.$emit('update:modelValue', '2025')
+    await settle()
+    expect(lastAsked('/api/budget/business')).toEqual({ year: '2025', person: 'all' })
+    w.findComponent(BudgetFilters).vm.$emit('person', 'p1')
+    await settle()
+    expect(lastAsked('/api/budget/business')).toEqual({ year: '2025', person: 'p1' })
+    ;(w.vm as unknown as { goPage: (p: string) => void }).goPage('overview')
+    await settle()
+    expect(w.findComponent(BusinessYear).exists()).toBe(false)
   })
 
   it('wording: nothing on the page advises', async () => {

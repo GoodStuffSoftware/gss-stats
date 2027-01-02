@@ -90,7 +90,7 @@ describe('GET /api/budget/business', () => {
     const into = transfer('biz-s', 7_000, { posted_date: '2026-11-05' })
     pair(out, into)
     transfer('biz-a', -111, { posted_date: '2025-11-05' }) // another year
-    biz(-222, { kind: 'card_payment' }) // not a transfer kind
+    biz(-222, { kind: 'card_payment' }) // unpaired: no household account on the other side
 
     const y = await read()
     expect(y.moves.map((m) => [m.date, m.type, m.amountCents])).toEqual([
@@ -101,6 +101,33 @@ describe('GET /api/budget/business', () => {
     expect(y.moves.find((m) => m.id === back)!.pairAccountId).toBeNull()
     expect([y.drawsCents, y.contributionsCents, y.movesCount]).toEqual([50_000, 25_000, 4])
     expect(y.totalCents).toBe(0) // none of it is spending
+  })
+
+  it('a card or loan payment across the two purposes is a draw or a contribution, and spending on neither side', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, is_debt, purpose) VALUES
+      ('home-card', 'Example Card', 'card', 'pa', '0008', 22, 1, 'personal'),
+      ('biz-loan', 'Example Business Loan', 'loan', 'pa', '0009', 23, 1, 'business')`)
+    const months = () => Promise.all(['business', undefined].map(async (purpose) => {
+      const m = await json<SummaryResponse>(await callRoute(summary, db, '/api/budget/summary', { query: { from: '2026-11-01', to: '2026-11-30', purpose } }))
+      return { totalCents: m.totalCents, slices: m.slices }
+    }))
+    const before = await months()
+    const payment = (account: string, cents: number, kind: 'card_payment' | 'loan_payment', date: string): string =>
+      insertTxn(db, { account_id: account, amount_cents: cents, kind, merchant_name: 'Payment', posted_date: date })
+    const toCard = payment('biz-a', -40_000, 'card_payment', '2026-11-03') // business money pays a household card
+    pair(toCard, payment('home-card', 40_000, 'card_payment', '2026-11-03'))
+    const atLoan = payment('biz-loan', 15_000, 'loan_payment', '2026-11-04') // household money pays a business debt
+    pair(atLoan, payment('chk-a', -15_000, 'loan_payment', '2026-11-04'))
+    const between = payment('biz-a', -999, 'loan_payment', '2026-11-05') // business to business: neither
+    pair(between, payment('biz-loan', 999, 'loan_payment', '2026-11-05'))
+    pair(payment('chk-a', -555, 'card_payment', '2026-11-06'), payment('home-card', 555, 'card_payment', '2026-11-06'))
+
+    const y = await read()
+    expect(y.moves.map((m) => [m.id, m.type, m.amountCents, m.pairAccountId])).toEqual([
+      [atLoan, 'contribution', 15_000, 'chk-a'], [toCard, 'draw', -40_000, 'home-card'],
+    ])
+    expect([y.drawsCents, y.contributionsCents, y.totalCents, y.grossReceiptsCents]).toEqual([40_000, 15_000, 0, 0])
+    expect(await months()).toEqual(before)
   })
 
   it('personal transfers never listed', async () => {

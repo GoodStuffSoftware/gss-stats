@@ -6,6 +6,9 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Year to date and owner draws.** The Business page totals each Schedule C line for the year and lists money moved between business and household accounts.
+
 ## [0.110.0] — 2027-01-02
 
 ### Added

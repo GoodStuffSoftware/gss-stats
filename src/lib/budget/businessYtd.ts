@@ -1,5 +1,5 @@
 // The Business page's year to date (ADR 0015): totals per Schedule C line, and owner draws and contributions read off the
-// business side of each transfer. Pure shaping; the reads are functions/_lib/budgetDb.ts runBusinessYear.
+// business side of each transfer, and of each card or loan payment paired with a household account. Pure shaping; the reads are functions/_lib/budgetDb.ts runBusinessYear.
 import { isLineId } from './business'
 import { UNCATEGORIZED, type BusinessLine, type BusinessMove, type BusinessMoveType, type BusinessYearResponse, type IsoDate } from './types'
 
@@ -15,7 +15,8 @@ export function yearRange(year: number, today: IsoDate): { from: IsoDate; to: Is
 }
 
 /** A transfer on a business account: to or from another business account (its pair is there), else money out of the business
- *  (a draw) or into it (a contribution). An unpaired row counts as one of the last two. */
+ *  (a draw) or into it (a contribution). An unpaired transfer counts as one of the
+ *  last two. A card or loan payment reaches this only when its pair is on a household account (the read leaves the others out). */
 export const moveType = (amountCents: number, pairPurpose: string | null): BusinessMoveType =>
   pairPurpose === 'business' ? 'between_business' : amountCents < 0 ? 'draw' : 'contribution'
 
@@ -44,7 +45,7 @@ export function shapeBusinessYear(input: {
   lineRows: readonly YearLineRow[]
   categories: readonly YearCategory[]
   grossReceiptsCents: number
-  /** Every transfer of the range on a business account, newest first. */
+  /** Every move of the range on a business account (see moveType), newest first. */
   moveRows: readonly YearMoveRow[]
 }): BusinessYearResponse {
   const lines = yearLines(input.lineRows, input.categories)

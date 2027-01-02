@@ -21,6 +21,7 @@ import { sameSavedView, type SavedView } from '../../lib/budget/savedView'
 import { createPrefsSaver, fetchServerView, putServerView, VIEW_SAVE_DELAY_MS } from '../../lib/budget/txnPrefsStore'
 import BudgetFilters from './BudgetFilters.vue'
 import BudgetTable from './BudgetTable.vue'
+import BusinessYear from './BusinessYear.vue'
 import AssetsPage from './AssetsPage.vue'
 import LoansPage from './LoansPage.vue'
 import ReceiptsPage from './ReceiptsPage.vue'
@@ -592,6 +593,15 @@ onBeforeUnmount(() => {
             @category-added="onCategoryAdded"
           />
         </div>
+
+        <BusinessYear
+          v-if="isBusiness"
+          :person="state.person"
+          :accounts="meta.accounts"
+          :first-date="meta.range.min"
+          :refresh-key="refreshKey"
+          :today="today"
+        />
         </template>
       </template>
     </template>
