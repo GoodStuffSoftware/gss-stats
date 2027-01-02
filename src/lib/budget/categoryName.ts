@@ -25,6 +25,10 @@ const hasBadChar = (s: string): boolean => {
 /** The picker's own choices; a category named like one would be unreadable beside it. */
 const RESERVED = ['uncategorized', 'transfer', 'income', 'exclude', 'not spending']
 
+/** What the picker and the table say when a business category name is already in use. `line` is the Schedule C line it is
+ * under (or is), as the picker shows it. */
+export const takenNameText = (line: string): string => `Already a category under ${line}. Pick it from the list, or type another name.`
+
 /** A name as compared: Unicode-normalised, whitespace collapsed, lower case. */
 export function categoryNameKey(s: string): string {
   return s.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()

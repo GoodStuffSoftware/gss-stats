@@ -2889,7 +2889,9 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
 - **Business categories** ([ADR 0015](docs/adr/0015-business-accounts.md), migration 0018). They are the Schedule C lines of
   the 2026 form (`sc-` ids) with finer categories you add under a line (`bu-` ids), two levels only. A business row lists and
   takes only business categories, a household row only household ones. A category name is used once among the business
-  categories (lines included) and once among the household ones; adding a taken name picks the category that has it. A business row you filed by hand with a household
+  categories (lines included) and once among the household ones. The Add form refuses a taken business name and says which
+  line it is under; a household name that is taken picks the category that has it. Business colours start at palette slot 64
+  (`BUSINESS_SLOT_BASE`), so they stay apart from household ones. A business row you filed by hand with a household
   category keeps it; it shows in Needs review with a "Household category" chip. To add one from a business row, type a new
   name, choose the Add item, then pick the line. Apply 0018 by hand at landing, as its APPLY RULE header says.
 - **Categories.** The category field in the table is one searchable list (type to filter, arrows and Enter,
@@ -3044,7 +3046,8 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     the shown merchant name across statement and synced rows), only when that history is unambiguous (at least 2 such rows that
     agree on 80% or more, or a single manual pick); then, for synced rows only, Plaid's own category for the transaction, only when
     Plaid reports HIGH or VERY_HIGH confidence and the category maps to a Budget category (never for income, transfers or loans);
-    then the keyword map; otherwise it waits in Needs review. Each step only uses evidence from accounts of the
+    then the keyword map; otherwise it waits in Needs review. A business row uses business rules, then business filings, then the
+    bank's own category mapped to a Schedule C line (never the keyword map). Each step only uses evidence from accounts of the
     row's purpose; on a business account only a business category is accepted, else the row waits in Needs review (no automatic step,
     including receipts, gives it a household one; apply to similar only touches rows of the source row's purpose). A statement row never uses Plaid's category (not even one a bank
     row later matched). A statement load reads your rules and past purchases once, at build time (`--context`), so a new statement row

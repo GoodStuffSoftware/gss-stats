@@ -7,6 +7,7 @@ import { BudgetApiError } from './clientEdit'
 import { skipText, type ApplyResponse, type ApplyItem, type ReceiptData, type ReceiptLink, type ReceiptSuggestion } from './receiptsClient'
 import { arrangeColumns, defaultColumnPrefs, isDefaultColumns, type TxnColumnPrefs } from './txnColumns'
 import { isBusinessCategory } from './business'
+import { takenNameText } from './categoryName'
 import { categoryColor, NONE_COLOR } from './colors'
 import {
   SPENDING_KINDS, UNCATEGORIZED,
@@ -626,6 +627,14 @@ export function createTxnTable(
       return
     }
     onCategoryAdded(made.category)
+    // A business name is one category whatever its line: one found under another line files nothing, and says where it is.
+    if (parentId && !made.created && made.category.parentId !== parentId) {
+      const line = getCategories().find((c) => c.id === made.category.parentId) ?? made.category
+      const msg = takenNameText(lineLabel(line))
+      setState(id, { error: msg })
+      status.value = msg
+      return
+    }
     // The owner's list is updated on the next tick; the edit below reads it for its confirmation text.
     await nextTick()
     setState(id, null)

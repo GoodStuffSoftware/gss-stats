@@ -25,7 +25,7 @@ function txn(id: string, over: Partial<Txn> = {}): Txn {
   }
 }
 
-function setup(rows: Txn[], over: Partial<TableDeps> = {}, query: TxnQuery = Q) {
+function setup(rows: Txn[], over: Partial<TableDeps> = {}, query: TxnQuery = Q, cats: Category[] = CATS) {
   const deps: TableDeps = {
     fetchPage: vi.fn(async () => ({ rows, nextCursor: null })),
     patch: vi.fn(async (id, p) => ({ txn: { ...rows.find((r) => r.id === id)!, ...(p.categoryId !== undefined ? { categoryId: p.categoryId } : {}), ...(p.kind ? { kind: p.kind } : {}), categorySource: 'manual' as const, updatedAt: '2026-10-07T00:00:00Z' } })),
@@ -33,7 +33,7 @@ function setup(rows: Txn[], over: Partial<TableDeps> = {}, query: TxnQuery = Q) 
     ...over,
   }
   const edited: BudgetEditedEvent[] = []
-  const model = createTxnTable(deps, () => CATS, (e) => edited.push(e))
+  const model = createTxnTable(deps, () => cats, (e) => edited.push(e))
   return { deps, model, edited, query }
 }
 
@@ -233,6 +233,29 @@ describe('edits', () => {
     await model.load(Q)
     await model.setSelection('t1', 'groceries')
     expect(deps.patch).not.toHaveBeenCalled()
+  })
+})
+
+describe('add a business category', () => {
+  const made = (parentId: string, created: boolean) => ({ category: { id: 'bu-web', label: 'Web hosting', color: null, sort: 2040, parentId, taxLine: null }, created })
+
+  it('a created:false answer under another line files nothing and says which line', async () => {
+    const createCategory = vi.fn(async () => made('sc-utilities', false))
+    const line = { id: 'sc-utilities', label: 'Utilities', color: null, sort: 2040, parentId: null, taxLine: '25' }
+    const { model, deps } = setup([txn('t1')], { createCategory }, Q, [...CATS, line])
+    await model.load(Q)
+    await model.addCategoryTo('t1', 'web hosting', 'sc-office')
+    expect(deps.patch).not.toHaveBeenCalled()
+    expect(model.rowState.t1.error).toBe('Already a category under Line 25 · Utilities. Pick it from the list, or type another name.')
+    expect(model.rowState.t1.pending).toBeFalsy()
+  })
+
+  it('a created:false answer under the same line files the row', async () => {
+    const createCategory = vi.fn(async () => made('sc-office', false))
+    const { model, deps } = setup([txn('t1')], { createCategory })
+    await model.load(Q)
+    await model.addCategoryTo('t1', 'web hosting', 'sc-office')
+    expect(deps.patch).toHaveBeenCalledTimes(1)
   })
 })
 

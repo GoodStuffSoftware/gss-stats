@@ -22,6 +22,9 @@ export const NONE_COLOR = PALETTE[7]
 /** The folded "Other" slice: lighter than NONE_COLOR so the two never read as the same thing. */
 export const OTHER_COLOR = '#C9C3B8'
 
+/** Where the business categories' slots start, so no business colour is a household one (while there are fewer than 64). */
+export const BUSINESS_SLOT_BASE = 64
+
 /** Categories in colour order: household before business (ADR 0015), each by `sort`, then label. */
 export function sortedCategories(categories: readonly Category[]): Category[] {
   return [...categories].sort(
@@ -30,14 +33,16 @@ export function sortedCategories(categories: readonly Category[]): Category[] {
 }
 
 /** A category's colour: its own `color`, else a slot of the palette by its position among the sorted categories of its
- * own side, household or business (ADR 0015), so adding one on either side moves no colour on the other.
+ * own side, household or business (ADR 0015), so adding one on either side moves no colour on the other. Business slots
+ * start at BUSINESS_SLOT_BASE.
  * `null`, '' and the uncategorized key give NONE_COLOR; an id not in the list gets the first slot. */
 export function categoryColor(categories: readonly Category[], id: string | null | undefined): string {
   if (!id || id === UNCATEGORIZED) return NONE_COLOR
-  const sorted = sortedCategories(categories.filter((c) => isBusinessCategory(c.id) === isBusinessCategory(id)))
+  const business = isBusinessCategory(id)
+  const sorted = sortedCategories(categories.filter((c) => isBusinessCategory(c.id) === business))
   const i = sorted.findIndex((c) => c.id === id)
   const own = i >= 0 ? sorted[i].color : null
-  return own ?? paletteSlot(i < 0 ? 0 : i)
+  return own ?? paletteSlot((business ? BUSINESS_SLOT_BASE : 0) + Math.max(0, i))
 }
 
 /** An #rrggbb for hue `h` (degrees), saturation `s` and lightness `l` (0..1). */

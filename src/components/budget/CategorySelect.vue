@@ -17,7 +17,7 @@
 // opens upward when there is more room above. Phone card layout: 44 px tall field and options, 16 px text (no iOS zoom).
 import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
 import type { SelectOption } from '../table/EditableTable.vue'
-import { CATEGORY_NAME_MAX, categoryNameKey, checkCategoryName } from '../../lib/budget/categoryName'
+import { CATEGORY_NAME_MAX, categoryNameKey, checkCategoryName, takenNameText } from '../../lib/budget/categoryName'
 import { isBusinessCategory } from '../../lib/budget/business'
 import type { AccountPurpose } from '../../lib/budget/types'
 
@@ -76,7 +76,15 @@ const newName = ref('')
 const newLine = ref('')
 const nameField = ref<HTMLInputElement | null>(null)
 const newCheck = computed(() => checkCategoryName(newName.value.trim().replace(/ {2,}/g, ' ')))
-const canSubmit = computed(() => !!newLine.value && newCheck.value.ok)
+/** Why the name in the form can't be used: a business category already has it. Names the line it is under (or is). */
+const taken = computed(() => {
+  const key = categoryNameKey(newName.value)
+  const at = props.options.findIndex((o) => isBusinessCategory(o.value) && categoryNameKey(o.name ?? o.label) === key)
+  if (at < 0) return ''
+  const line = props.options.slice(0, at + 1).reverse().find((o) => o.value.startsWith('sc-'))
+  return takenNameText((line ?? props.options[at]).label)
+})
+const canSubmit = computed(() => !!newLine.value && newCheck.value.ok && !taken.value)
 function startAdd(name: string) {
   newName.value = name
   newLine.value = currentLine.value
@@ -316,6 +324,7 @@ function onKeydown(e: KeyboardEvent) {
         <span>Name</span>
         <input ref="nameField" v-model="newName" type="text" required :maxlength="CATEGORY_NAME_MAX" autocomplete="off" />
       </label>
+      <span class="cs-taken" role="status">{{ taken }}</span>
       <span class="cs-actions">
         <button type="submit" class="btn btn-primary" :disabled="!canSubmit">Add</button>
         <button type="button" class="btn" @click="endAdd">Cancel</button>
@@ -382,6 +391,13 @@ function onKeydown(e: KeyboardEvent) {
   border: 1px solid rgb(var(--line-2));
   border-radius: 6px;
   padding: 4px 6px;
+}
+.cs-taken {
+  font-size: 13px;
+  color: rgb(var(--ink));
+}
+.cs-taken:empty {
+  margin-top: -6px;
 }
 .cs-actions {
   display: flex;

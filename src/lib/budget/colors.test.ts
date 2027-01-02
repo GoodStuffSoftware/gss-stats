@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CATEGORY_PALETTE, categoryColor, lighten, NONE_COLOR, OTHER_COLOR, shadeOf, sortedCategories, tint } from './colors'
+import { BUSINESS_SLOT_BASE, CATEGORY_PALETTE, categoryColor, lighten, NONE_COLOR, OTHER_COLOR, paletteSlot, shadeOf, sortedCategories, tint } from './colors'
 import { UNCATEGORIZED, type Category } from './types'
 
 const cat = (id: string, sort: number, color: string | null = null, label = id): Category => ({ id, label, color, sort, parentId: null, taxLine: null})
@@ -39,8 +39,26 @@ describe('categoryColor', () => {
     for (const c of before) expect(categoryColor(after, c.id)).toBe(categoryColor(before, c.id))
     const more = [...after, cat('u-garden', 60)]
     for (const id of ['sc-office', 'bu-web']) expect(categoryColor(more, id)).toBe(categoryColor(after, id))
-    expect(categoryColor(after, 'sc-office')).toBe(CATEGORY_PALETTE[0])
+    expect(categoryColor(after, 'sc-office')).toBe(paletteSlot(BUSINESS_SLOT_BASE))
     expect(sortedCategories(after).map((c) => c.id)).toEqual(['groceries', 'fuel', 'dining', 'u-pets', 'sc-office', 'bu-web'])
+  })
+  it('business slots start at BUSINESS_SLOT_BASE and never equal the first 64 household slots', () => {
+    expect(BUSINESS_SLOT_BASE).toBe(64)
+    const lines = Array.from({ length: 40 }, (_, i) => cat(`sc-${String(i).padStart(2, '0')}`, 2008 + i))
+    const colors = lines.map((c) => categoryColor(lines, c.id))
+    expect(colors).toEqual(lines.map((_, i) => paletteSlot(64 + i)))
+    const household = new Set(Array.from({ length: 64 }, (_, i) => paletteSlot(i).toLowerCase()))
+    for (const c of colors) expect(household.has(c.toLowerCase()), c).toBe(false)
+    for (const c of colors) expect([NONE_COLOR, OTHER_COLOR]).not.toContain(c)
+  })
+  it('household colours are identical with and without business categories, and are the slots from 0', () => {
+    const household = Array.from({ length: 24 }, (_, i) => cat(`c${String(i).padStart(2, '0')}`, 10 * (i + 1)))
+    const lines = Array.from({ length: 26 }, (_, i) => cat(`sc-${String(i).padStart(2, '0')}`, 2008 + i))
+    const all = [...household, ...lines, cat('bu-web', 5)]
+    household.forEach((c, i) => {
+      expect(categoryColor(household, c.id)).toBe(paletteSlot(i))
+      expect(categoryColor(all, c.id)).toBe(paletteSlot(i))
+    })
   })
   it('the palette has the 11 site colours plus 5 more, no two the same', () => {
     expect(CATEGORY_PALETTE).toHaveLength(16)

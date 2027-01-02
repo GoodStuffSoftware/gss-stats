@@ -6,6 +6,15 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Suggested business categories.** New business purchases are filed from your past business filings or the bank's own category.
+
+### Fixed
+
+- **Taken business names are caught.** Adding a business category with a name already used under another line now says where it is instead of filing there.
+- **Business colours stand apart.** Business categories no longer share colours with household ones.
+
 ## [0.108.0] — 2027-01-01
 
 ### Added

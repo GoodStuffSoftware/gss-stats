@@ -298,3 +298,41 @@ describe('CategorySelect purpose', () => {
     expect(w!.emitted('add')).toBeUndefined()
   })
 })
+
+describe('CategorySelect taken business name', () => {
+  const openForm = async () => {
+    business('')
+    await input().trigger('click')
+    await type('Domain names')
+    await w!.findAll('[role="option"]').find((o) => o.text() === 'Add category "Domain names"')!.trigger('click')
+    const form = w!.get('form[aria-label="Add a category"]')
+    await form.get('select').setValue('sc-office')
+    return form
+  }
+  const disabled = (form: ReturnType<VueWrapper['get']>) => form.get('button[type="submit"]').attributes('disabled')
+
+  it('business add refuses a name already used under another line', async () => {
+    const form = await openForm()
+    await form.get('input').setValue('  web   hosting ')
+    expect(form.get('[role="status"]').text()).toBe('Already a category under Line 8 · Advertising. Pick it from the list, or type another name.')
+    expect(disabled(form)).toBeDefined()
+    await form.trigger('submit')
+    expect(w!.emitted('add')).toBeUndefined()
+  })
+
+  it("refuses a line's own name and names the line", async () => {
+    const form = await openForm()
+    await form.get('input').setValue('office expense')
+    expect(form.get('[role="status"]').text()).toContain('under Line 18 · Office expense.')
+    expect(disabled(form)).toBeDefined()
+  })
+
+  it('a free name still adds, even one a household category has', async () => {
+    const form = await openForm()
+    await form.get('input').setValue('Shopping')
+    expect(form.get('[role="status"]').text()).toBe('')
+    expect(disabled(form)).toBeUndefined()
+    await form.trigger('submit')
+    expect(w!.emitted('add')).toEqual([['Shopping', 'sc-office']])
+  })
+})
