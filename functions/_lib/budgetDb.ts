@@ -670,7 +670,8 @@ export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year:
 
 /**
  * The three transactions reads behind one /business answer, all over the business account ids (`idsJson`). `lines` is the
- * Business pie's own statement, so the table and the pie agree over the same range. `moves` takes the transfers, payments and
+ * Business pie's own statement, so the table and the pie agree over the same range, except for a refund matched as a returned
+ * draw: shapeBusinessYear takes it out of the table's lines, and the pie still nets it. `moves` takes the transfers, payments and
  * money back from RETURN_WINDOW_DAYS before the range to its end; shapeBusinessYear keeps the ones in the range, so a January
  * return of a December payment comes off the new year's draws. The pair and the row's spending line (as `lines` keys it) are primary key lookups. The `+` on `kind` in all
  * three keeps a year's read on the account index (business rows only), not the kind index, which would walk the household's

@@ -6,6 +6,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Business rows filed from receipts.** Each run files up to 50 business rows of its own, and a row its receipt cannot file no longer holds back older ones.
+
 ## [0.112.0] — 2027-01-02
 
 ### Changed
