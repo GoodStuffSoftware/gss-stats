@@ -279,8 +279,8 @@ function isDebtRow(a: BankAccountView): boolean {
 async function setPurpose(a: BankAccountView, value: string) {
   const p = value as AccountPurpose
   if (rowState[a.id]?.pending || p === purposeOf(a)) return
-  // Not yet mapped to the picked account: the purpose rides with the Sync switch.
-  if (picked(a) !== a.accountId || !a.accountId) {
+  // Not yet mapped to the picked account, or only matched by last 4 and not confirmed: the purpose rides with the Sync switch.
+  if (picked(a) !== a.accountId || !a.accountId || a.sync === 'unmapped') {
     purposeChoice[a.id] = p
     return
   }

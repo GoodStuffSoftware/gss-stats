@@ -36,6 +36,8 @@ all accounts.
 - Until business categories exist, every business row waits uncategorized.
 - Business accounts are visible to every Budget person until a business allowlist is added.
 
+Built so far (stage 1): the purpose column, the owner's control, and the household and Assets reads. The Business page, business categories and migration 0017 are not built yet.
+
 ## Rollback
 
 Revert the code first (banks Worker before Pages), then the comment block at the end of 0017, then of 0016.

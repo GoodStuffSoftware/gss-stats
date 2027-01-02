@@ -104,7 +104,7 @@ export function exchangeLink(r: LinkResult): Promise<{ itemId: string }> {
   return call('/exchange', post({ consent: BANKS_CONSENT_VERSION, publicToken: r.publicToken, institution: r.institution, accounts: r.accounts }))
 }
 
-/**  alone (no ) changes the mapped account's purpose (ADR 0015). */
+/** `purpose` alone (no `sync`) changes the mapped account's purpose (ADR 0015). */
 export interface SetAccountBody {
   sync?: 'on' | 'off'
   accountId?: string

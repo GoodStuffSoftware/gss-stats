@@ -12,8 +12,8 @@
 //  - `batch()` is one transaction: a multi-statement write goes through it, so it lands whole or not at all;
 //  - every response is `private, no-store` (budgetJson); nothing here touches the shared edge cache.
 
-import type { AccountPurpose,
-  Account, AccountKind, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
+import type {
+  AccountPurpose, Account, AccountKind, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
   MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'

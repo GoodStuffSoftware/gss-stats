@@ -16,7 +16,7 @@ describe('GET /api/budget/meta', () => {
     expect(Object.keys(body).sort()).toEqual(['accounts', 'categories', 'people', 'range'])
     expect(body.people).toEqual([{ id: 'pa', label: 'Person A' }, { id: 'pb', label: 'Person B' }])
     expect(body.accounts.map((a) => a.id)).toEqual(['chk-a', 'sav-a', 'card-a', 'loc-a', 'loan-a', 'mtg', 'store-card'])
-    expect(body.accounts[2]).toEqual({ id: 'card-a', label: 'Card A', kind: 'card', personId: 'pa', last4: '0003', isDebt: true, inSpending: true, creditLimitCents: 500_000, aprBp: 2199 })
+    expect(body.accounts[2]).toEqual({ id: 'card-a', label: 'Card A', kind: 'card', personId: 'pa', last4: '0003', isDebt: true, inSpending: true, creditLimitCents: 500_000, aprBp: 2199, purpose: 'personal' })
     expect(body.accounts.find((a) => a.id === 'mtg')?.personId).toBeNull()
     expect(body.categories.find((c) => c.id === 'pets')).toEqual({ id: 'pets', label: 'Pets', color: '#a1b2c3', sort: 125 })
     expect(body.categories[0]).toMatchObject({ id: 'groceries', color: null })

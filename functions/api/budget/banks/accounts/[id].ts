@@ -75,6 +75,9 @@ export const onRequest = defineRoute({
 
     if (purposeOnly) {
       if (!row.account_id) throw badRequest('purpose: this bank account has no Budget account yet')
+      // A removed link keeps its account_id, and another person's live link may feed that account now.
+      if (!(LIVE_ITEM_STATUSES as readonly string[]).includes(t.status)) throw itemNotActive()
+      if (await db.prepare(TAKEN_SQL).bind(row.account_id, id).first()) throw new BudgetHttpError(409, 'account_taken', 'Another bank account already feeds that account.')
       const acct = await db.prepare('SELECT is_debt FROM accounts WHERE id = ? AND archived = 0').bind(row.account_id).first<{ is_debt: number }>()
       if (!acct) throw notFound('accountId: no such account')
       if (wanted === 'business' && Number(acct.is_debt) === 1) throw PURPOSE_DEBT()

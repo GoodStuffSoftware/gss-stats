@@ -338,6 +338,17 @@ describe('account purpose (ADR 0015)', () => {
     expect(acct(plain.accountId)).toEqual({ purpose: 'personal', purpose_by: null, purpose_at: null })
   })
 
+  it('a purpose alone is refused on a link that is not live and on an account another link feeds', async () => {
+    expect((await patch({ sync: 'on', accountId: 'chk-a' })).status).toBe(200)
+    db.exec("UPDATE bank_accounts SET sync = 'off'")
+    db.exec("INSERT INTO bank_accounts (id,item_id,plaid_account_id,account_id,name,type,sync,created_at,updated_at) SELECT 'b00000000000000ff', item_id, 'fake_other', 'chk-a', 'Other', type, 'on', created_at, updated_at FROM bank_accounts LIMIT 1")
+    expect((await patch({ purpose: 'business' })).status).toBe(409)
+    db.exec("DELETE FROM bank_accounts WHERE id = 'b00000000000000ff'")
+    db.exec("UPDATE bank_items SET status = 'revoked', token_ct = NULL, token_iv = NULL, key_id = NULL, sync_cursor = NULL")
+    expect((await patch({ purpose: 'business' })).status).toBe(409)
+    expect(acct('chk-a').purpose).toBe('personal')
+  })
+
   it('400 for a bad purpose and for a purpose alone on an unmapped account', async () => {
     expect((await patch({ sync: 'on', accountId: 'chk-a', purpose: 'shared' })).status).toBe(400)
     expect((await patch({ sync: 'on', newAccount: { name: 'Fine', kind: 'checking', purpose: 'shared' } })).status).toBe(400)
