@@ -130,3 +130,17 @@ describe('business accounts', () => {
     expect(row(held)).toMatchObject({ kind: 'fee', category_id: null, category_source: 'none', needs_review: 1, review_reason: 'low_confidence' })
   })
 })
+
+describe('business rules', () => {
+  it('a business rule never files a personal row', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business')`)
+    // an account-less rule with a business category (a route writes them account-scoped; the apply does not rely on that)
+    db.exec(`INSERT INTO merchant_rules (id, merchant_key, set_category_id, confidence, review, source, active, created_at, created_by)
+      VALUES ('r0000000000000001', 'gadget-hut', 'sc-office', 90, 0, 'edit', 1, '2026-12-05T10:00:00.000Z', 'user-a@example.com')`)
+    const home = insertTxn(db, { merchant_key: 'gadget-hut', merchant_name: 'Gadget Hut' })
+    const biz = insertTxn(db, { merchant_key: 'gadget-hut', merchant_name: 'Gadget Hut', account_id: 'biz-a' })
+    expect(await json(await apply({ merchantKeys: ['gadget-hut'] }))).toEqual({ changed: 1 })
+    expect(row(home)).toMatchObject({ category_id: null, category_source: 'none' })
+    expect(row(biz)).toMatchObject({ category_id: 'sc-office', category_source: 'rule' })
+  })
+})

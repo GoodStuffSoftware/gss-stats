@@ -178,8 +178,17 @@ describe('account purpose (ADR 0015)', () => {
     addBusiness()
     const body = await json<SummaryResponse>(await get({ ...RANGE, purpose: 'business' }))
     expect(body.totalCents).toBe(8_900)
-    expect(body.reviewCount).toBe(1)
+    expect(body.reviewCount).toBe(2) // the flagged row, and the one filed by hand with a household category
     expect(body.slices.map((s) => s.key).sort()).toEqual(['__none__', 'fuel'])
+  })
+
+  it('business review count includes household-category rows', async () => {
+    addBusiness()
+    insertTxn(db, { account_id: 'biz-a', category_id: 'sc-office', category_source: 'manual' })
+    const body = await json<SummaryResponse>(await get({ ...RANGE, purpose: 'business' }))
+    expect(body.reviewCount).toBe(2)
+    db.exec("UPDATE transactions SET category_id = 'sc-supplies' WHERE account_id = 'biz-a' AND category_id = 'fuel'")
+    expect((await json<SummaryResponse>(await get({ ...RANGE, purpose: 'business' }))).reviewCount).toBe(1)
   })
 
   it('bad purpose is 400', async () => {

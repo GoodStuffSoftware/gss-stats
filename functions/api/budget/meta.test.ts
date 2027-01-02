@@ -18,10 +18,19 @@ describe('GET /api/budget/meta', () => {
     expect(body.accounts.map((a) => a.id)).toEqual(['chk-a', 'sav-a', 'card-a', 'loc-a', 'loan-a', 'mtg', 'store-card'])
     expect(body.accounts[2]).toEqual({ id: 'card-a', label: 'Card A', kind: 'card', personId: 'pa', last4: '0003', isDebt: true, inSpending: true, creditLimitCents: 500_000, aprBp: 2199, purpose: 'personal' })
     expect(body.accounts.find((a) => a.id === 'mtg')?.personId).toBeNull()
-    expect(body.categories.find((c) => c.id === 'pets')).toEqual({ id: 'pets', label: 'Pets', color: '#a1b2c3', sort: 125 })
+    expect(body.categories.find((c) => c.id === 'pets')).toEqual({ id: 'pets', label: 'Pets', color: '#a1b2c3', sort: 125, parentId: null, taxLine: null })
     expect(body.categories[0]).toMatchObject({ id: 'groceries', color: null })
     expect(body.categories.map((c) => c.sort)).toEqual([...body.categories.map((c) => c.sort)].sort((a, b) => a - b))
     expect(body.range).toEqual({ min: '2026-11-02', max: '2026-12-01' })
+  })
+
+  it('categories carry parentId and taxLine', async () => {
+    db.exec("INSERT INTO categories (id, label, sort, parent_id) VALUES ('bu-web-hosting', 'Web hosting', 3000, 'sc-advertising')")
+    const body = await json<MetaResponse>(await callRoute(onRequest, db, '/api/budget/meta'))
+    const byId = new Map(body.categories.map((c) => [c.id, c]))
+    expect(byId.get('sc-advertising')).toMatchObject({ parentId: null, taxLine: '8' })
+    expect(byId.get('bu-web-hosting')).toMatchObject({ parentId: 'sc-advertising', taxLine: null })
+    expect(byId.get('groceries')).toMatchObject({ parentId: null, taxLine: null })
   })
 
   it('an empty database has a null range, and archived accounts and categories are left out', async () => {

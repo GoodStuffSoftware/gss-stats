@@ -291,3 +291,33 @@ describe('account purpose (ADR 0015)', () => {
     expect(stamps()).toEqual(before)
   })
 })
+
+describe('business rows filed by hand with a household category', () => {
+  const listed = async (q: Record<string, string>) => json<TxnPage>(await get({ ...RANGE, limit: '200', ...q }))
+  const handFiled = (): string => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business')`)
+    return insertTxn(db, { account_id: 'biz-a', category_id: 'shopping', category_source: 'manual', needs_review: 0, posted_date: '2026-12-02' })
+  }
+
+  it('a hand-filed household category on a business row is listed in review with a flag and keeps its category', async () => {
+    const id = handFiled()
+    const fine = insertTxn(db, { account_id: 'biz-a', category_id: 'sc-office', category_source: 'manual', posted_date: '2026-12-02' })
+    const stored = db.get('SELECT * FROM transactions WHERE id = ?', id)
+    const review = await listed({ purpose: 'business', review: '1', facets: '1' })
+    expect(review.rows.map((r) => r.id)).toEqual([id])
+    expect(review.rows[0]).toMatchObject({ categoryId: 'shopping', categorySource: 'manual', needsReview: false, purposeMismatch: true })
+    expect(review.facets!.categories).toContain('shopping')
+    const all = await listed({ purpose: 'business' })
+    expect(all.rows.find((r) => r.id === fine)).not.toHaveProperty('purposeMismatch')
+    expect(all.rows.find((r) => r.id === id)!.purposeMismatch).toBe(true)
+    expect(db.get('SELECT * FROM transactions WHERE id = ?', id)).toEqual(stored)
+  })
+
+  it('the personal review list is unchanged', async () => {
+    const before = await listed({ review: '1' })
+    handFiled()
+    const after = await listed({ review: '1' })
+    expect(after.rows).toEqual(before.rows)
+    expect((await listed({})).rows.some((r) => 'purposeMismatch' in r)).toBe(false)
+  })
+})

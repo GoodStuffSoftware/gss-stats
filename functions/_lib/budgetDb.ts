@@ -17,7 +17,7 @@ import type {
   MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
-import { isBusinessCategory, purposeFits } from '../../src/lib/budget/business'
+import { BUSINESS_CAT_SQL, isBusinessCategory, purposeFits } from '../../src/lib/budget/business'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
@@ -406,6 +406,12 @@ async function withHold<T>(go: (hold: boolean) => Promise<T>): Promise<T> {
   }
 }
 
+/** What "Needs review" lists. The business list also holds rows filed by hand with a household category (`purposeMismatch`):
+ * they are only found, never changed. The household text stays as it was. */
+const reviewSql = (purpose: AccountPurpose | undefined): string => (purpose === 'business'
+  ? `(needs_review = 1 OR (category_id IS NOT NULL AND NOT ${BUSINESS_CAT_SQL('category_id')}))`
+  : 'needs_review = 1')
+
 /** The statements behind one /summary answer. `idsJson` = JSON.stringify(accountIdsFor(...)). `hold` = leave held fresh rows out of the review count. */
 export function buildSummary(q: SummaryQuery, idsJson: string, hold: boolean = true): SummaryPlan {
   // `included = 1`: a purchase a person excluded (transactions.included = 0) is in no spending total, pie or trend. Any new
@@ -414,7 +420,7 @@ export function buildSummary(q: SummaryQuery, idsJson: string, hold: boolean = t
   const baseParams: Array<string | number> = [q.from, q.to, idsJson]
   // The review count is the SAME set the table lists for `review=1` (buildTxnList): flagged rows of ANY kind
   // in the range and person filter, narrowed by the drill (category, merchant, account) but not by spending kinds.
-  const reviewWhere = ['needs_review = 1', 'posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
+  const reviewWhere = [reviewSql(q.purpose), 'posted_date BETWEEN ? AND ?', IN_ACCOUNTS]
   const reviewParams: Array<string | number> = [q.from, q.to, idsJson]
   if (hold) reviewWhere.push(`NOT ${reviewHoldSql('transactions')}`)
   if (q.category !== undefined) {
@@ -472,7 +478,7 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string, h
   }
   if (q.merchant !== undefined) { where.push(`${STORE_SQL} = ?`); params.push(q.merchant) }
   if (q.account !== undefined) { where.push('account_id = ?'); params.push(q.account) }
-  if (q.review) where.push('needs_review = 1')
+  if (q.review) where.push(reviewSql(q.purpose))
   if (q.review && hold) where.push(`NOT ${reviewHoldSql('transactions')}`)
   if (q.cursor) {
     const c = decodeCursor(q.cursor)
@@ -500,7 +506,7 @@ export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   const params: Array<string | number> = [q.from, q.to, idsJson]
   // The kinds the list can show in this view: spending kinds, plus every flagged row when Needs review is on (buildTxnList lists
   // flagged rows of any kind then), so a flagged transfer's category is offered in the review view.
-  if (q.review) where.push(`(kind IN (${SPENDING_SQL}) OR needs_review = 1)`)
+  if (q.review) where.push(`(kind IN (${SPENDING_SQL}) OR ${reviewSql(q.purpose)})`)
   else if (q.scope === 'spending') where.push(`kind IN (${SPENDING_SQL})`)
   if (q.category !== undefined) {
     const c = categoryFragment(q.category)
@@ -580,7 +586,10 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
     return db.batch<Row>(withFacets ? [bind(built), bind(buildTxnFacets(q, idsJson))] : [bind(built)])
   })
   const results = out[0].results
-  const page = await withRuleSafe(db, results.slice(0, q.limit).map(mapTxn))
+  const listed = results.slice(0, q.limit).map(mapTxn)
+  const page = await withRuleSafe(db, q.purpose === 'business'
+    ? listed.map((t) => (t.categoryId !== null && !isBusinessCategory(t.categoryId) ? { ...t, purposeMismatch: true } : t))
+    : listed)
   const next = results.length > q.limit && page.length > 0 ? encodeCursor(page[page.length - 1].postedDate, page[page.length - 1].id) : null
   return withFacets ? { rows: page, nextCursor: next, facets: facetsOf(out[1].results) } : { rows: page, nextCursor: next }
 }

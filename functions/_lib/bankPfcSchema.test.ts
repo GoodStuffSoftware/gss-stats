@@ -146,8 +146,8 @@ describe.each([['without ANALYZE', false], ['with ANALYZE (sqlite_stat1)', true]
   it('the re-categorize candidate read is driven by the partial index: rows read follow the unsettled rows, not the table', () => {
     const plan = planOf(d, CANDIDATES)
     show('CANDIDATES', plan)
-    // a scan of the partial index is a walk over its entries (the unsettled rows) only; every other table is reached by a keyed lookup
-    expect(plan).toMatch(/SCAN t USING INDEX idx_txn_recat/)
+    // each personal account's range of the partial index (the unsettled rows only, 0018); every other table is reached by a keyed lookup
+    expect(plan).toMatch(/SEARCH t USING INDEX idx_txn_recat_sync_acct \(account_id=\?/)
     expect(plan).toMatch(/SEARCH b USING INDEX idx_bank_txn_txn/)
     expect(plan).toMatch(/LIST SUBQUERY/) // the environment's accounts, read once
     expect(plan).not.toMatch(/idx_txn_kind|SCAN (b|transactions)\b|SCAN t\b(?! USING INDEX idx_txn_recat)/)

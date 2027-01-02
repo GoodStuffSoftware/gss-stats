@@ -13,6 +13,39 @@ const patch = (id: string, body: unknown, over: { email?: string | null; rawBody
   callRoute(onRequest, db, `/api/budget/transactions/${id}`, { method: 'PATCH', params: { id }, body, ...over })
 const row = (id: string) => db.get<Record<string, unknown>>('SELECT * FROM transactions WHERE id = ?', id)!
 
+describe('household and business categories do not mix on one account', () => {
+  const refused = async (id: string, categoryId: string) => {
+    const before = row(id)
+    const res = await patch(id, { categoryId, expectedUpdatedAt: SEED_STAMP })
+    expect(res.status).toBe(400)
+    expect((await json(res)).error).toBe('category_purpose')
+    expect(row(id)).toEqual(before)
+  }
+
+  it('business category on a personal row is 400 category_purpose', async () => {
+    await refused(idOf("store_no = '9999'"), 'sc-office')
+  })
+
+  it('household category on a business row is 400', async () => {
+    db.exec("UPDATE accounts SET purpose = 'business' WHERE id = 'chk-a'")
+    const id = insertTxn(db, {})
+    await refused(id, 'shopping')
+    expect((await patch(id, { categoryId: 'sc-office', expectedUpdatedAt: SEED_STAMP })).status).toBe(200)
+    expect(row(id)).toMatchObject({ category_id: 'sc-office', category_source: 'manual' })
+  })
+
+  it('manual business category survives a re-import', async () => {
+    db.exec("UPDATE accounts SET purpose = 'business' WHERE id = 'chk-a'")
+    const id = idOf("store_no = '9999'")
+    expect((await patch(id, { categoryId: 'sc-supplies', expectedUpdatedAt: SEED_STAMP })).status).toBe(200)
+    const before = row(id)
+    const { syntheticSeedSql } = await import('../../../_lib/testing/budgetDb')
+    db.exec(await syntheticSeedSql())
+    expect(row(id)).toEqual(before)
+    expect(db.get('SELECT purpose FROM accounts WHERE id = ?', 'chk-a')).toEqual({ purpose: 'business' })
+  })
+})
+
 describe('PATCH /api/budget/transactions/:id', () => {
   it('a category edit: manual source, review cleared, audit row, stamp and editor, response = the new row', async () => {
     const id = idOf("store_no = '9999'") // chain-x unknown store: groceries by the fallback rule, flagged ambiguous_store

@@ -310,3 +310,36 @@ describe('business accounts', () => {
     expect((await json<SimilarResponse>(await get(biz))).rows).toEqual([])
   })
 })
+
+describe('POST: household and business categories do not mix', () => {
+  const addBusiness = () => db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business')`)
+  const rules = () => db.all<{ id: string; account_id: string | null; set_category_id: string }>("SELECT id, account_id, set_category_id FROM merchant_rules WHERE merchant_key = 'acme-hardware' ORDER BY set_category_id")
+
+  it('refuses a category of the other purpose and writes nothing', async () => {
+    addBusiness()
+    const home = shop()
+    const biz = shop({ account_id: 'biz-a', category_id: null, category_source: 'none' })
+    const other = shop({ category_id: 'gifts' })
+    for (const [sourceId, categoryId] of [[home, 'sc-office'], [biz, 'fuel']]) {
+      const res = await post({ sourceId, categoryId, items: [item(other)] })
+      expect(res.status).toBe(400)
+      expect((await json(res)).error).toBe('category_purpose')
+    }
+    expect(row(home)).toMatchObject({ category_id: 'shopping' })
+    expect(row(biz)).toMatchObject({ category_id: null })
+  })
+
+  it('a rule from a business row is scoped to its account, beside the household rule', async () => {
+    addBusiness()
+    // two categories only: the mixed-merchant check counts a merchant's categories across both purposes
+    const src = shop({ category_id: 'fuel', category_source: 'manual' })
+    const a = shop({ category_id: 'gifts' })
+    expect((await post({ sourceId: src, categoryId: 'fuel', items: [item(a)], makeRule: true })).status).toBe(200)
+    const biz = shop({ account_id: 'biz-a', category_id: 'sc-office', category_source: 'manual' })
+    const more = shop({ account_id: 'biz-a', category_id: 'fuel' })
+    expect((await post({ sourceId: biz, categoryId: 'sc-office', items: [item(more)], makeRule: true })).status).toBe(200)
+    expect(rules().map((r) => [r.account_id, r.set_category_id])).toEqual([[null, 'fuel'], ['biz-a', 'sc-office']])
+    expect(row(more)).toMatchObject({ category_id: 'sc-office' })
+    expect(new Set(rules().map((r) => r.id)).size).toBe(2)
+  })
+})

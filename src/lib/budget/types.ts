@@ -53,7 +53,9 @@ export interface Txn { id: string; accountId: string; postedDate: IsoDate; txnDa
    *  name under the key, not a payment-service key). Absent or false: no "Use for all" offer. */
   ruleSafe?: boolean
   /** true while the bank shows the row as pending (bank-linked accounts only). Absent = posted. */
-  pending?: boolean }
+  pending?: boolean
+  /** true on a business-list row filed by hand with a household category (found at read time, never changed). */
+  purposeMismatch?: boolean }
 /** What pairing changes on a row: it is the row's classification as it stood before it was paired. */
 export type UnpairedFields = Pick<Txn, 'kind' | 'categoryId' | 'categorySource' | 'confidence' | 'needsReview' | 'reviewReason'>
 export interface TxnInsert extends Txn { importId: string; statementEnd: IsoDate | null

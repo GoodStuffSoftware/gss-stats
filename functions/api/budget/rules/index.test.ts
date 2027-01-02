@@ -205,3 +205,36 @@ describe('POST /api/budget/rules', () => {
     expect(db.get<{ n: number }>("SELECT COUNT(*) n FROM merchant_rules WHERE merchant_key = 'gadget-hut'")!.n).toBe(0)
   })
 })
+
+describe('business rules', () => {
+  const addBusiness = () => db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business')`)
+  const ruleOf = (id: string) => db.get<Record<string, unknown>>('SELECT account_id, set_category_id FROM merchant_rules WHERE id = ?', id)!
+
+  it('a business rule leaves the household rule of the same merchant', async () => {
+    addBusiness()
+    const home = (await json<RuleResponse>(await post({ txnId: manualRow(), scope: 'merchant' }))).rule
+    const bizAuto = autoRow({ account_id: 'biz-a' })
+    const res = await post({ txnId: manualRow({ account_id: 'biz-a', category_id: 'sc-office' }), scope: 'merchant' })
+    expect(res.status).toBe(200)
+    const biz = (await json<RuleResponse>(res)).rule
+    expect(biz.id).not.toBe(home.id)
+    expect(ruleOf(home.id)).toEqual({ account_id: null, set_category_id: 'shopping' })
+    expect(ruleOf(biz.id)).toEqual({ account_id: 'biz-a', set_category_id: 'sc-office' })
+    expect(row(bizAuto)).toMatchObject({ category_id: 'sc-office', category_source: 'rule', rule_id: biz.id })
+    const homeAuto = autoRow()
+    await post({ txnId: manualRow(), scope: 'merchant' })
+    expect(row(homeAuto)).toMatchObject({ category_id: 'shopping', rule_id: home.id })
+  })
+
+  it('a category of the other purpose makes no rule', async () => {
+    addBusiness()
+    const count = () => db.get<{ n: number }>('SELECT COUNT(*) n FROM merchant_rules')!.n
+    const before = count()
+    for (const id of [manualRow({ category_id: 'sc-office' }), manualRow({ account_id: 'biz-a', category_id: 'shopping' })]) {
+      const res = await post({ txnId: id, scope: 'merchant' })
+      expect(res.status).toBe(400)
+      expect((await json(res)).error).toBe('category_purpose')
+    }
+    expect(count()).toBe(before)
+  })
+})

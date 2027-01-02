@@ -86,6 +86,15 @@ describe('resolvePfcCategory', () => {
   })
 })
 
+describe('resolvePfcCategory: business categories', () => {
+  it('a Plaid Travel never resolves to sc-travel', () => {
+    const travel = pfc('TRAVEL_LODGING', 'TRAVEL')
+    expect(pfcCategoryName(travel)).toBe('Travel')
+    expect(resolvePfcCategory(travel, [{ id: 'sc-travel', label: 'Travel' }])).toBeNull()
+    expect(resolvePfcCategory(travel, [{ id: 'bu-travel', label: 'Travel' }, { id: 'sc-travel', label: 'Travel' }, { id: 'travel', label: 'Travel' }])).toBe('travel')
+  })
+})
+
 describe('classifyRow order: rule > history > Plaid > keyword', () => {
   const acct: Account = { id: 'chk', label: 'Checking', kind: 'checking', personId: null, last4: null, isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' }
   const row = (desc: string, amountCents = -2500) => ({ description: desc, amountCents, postedDate: '2026-11-20' })

@@ -234,3 +234,46 @@ describe('/api/budget/categories access: 401 signed out, 403 off the allowlist, 
     expect((await full('/api/budget/nope', 'POST', 'signedOut', {})).res.status).toBe(401)
   })
 })
+
+describe('business categories (a child under a Schedule C line)', () => {
+  const made = async (body: unknown) => json<CategoryCreateResponse>(await post(body))
+  const refused = async (body: unknown) => {
+    const before = cats()
+    const res = await post(body)
+    expect(res.status).toBe(400)
+    expect(await json(res)).toEqual({ error: 'bad_request', message: 'parent: not a Schedule C line' })
+    expect(cats()).toEqual(before)
+  }
+
+  it('child gets a bu- id under an sc- parent', async () => {
+    const res = await post({ name: 'Web hosting', parentId: 'sc-advertising' })
+    expect(res.status).toBe(201)
+    expect((await json<CategoryCreateResponse>(res)).category).toMatchObject({ id: 'bu-web-hosting', label: 'Web hosting', parentId: 'sc-advertising', taxLine: null })
+    // the same name under the same line is that category; under another line it is a new one
+    expect(await made({ name: 'web HOSTING', parentId: 'sc-advertising' })).toMatchObject({ created: false, category: { id: 'bu-web-hosting' } })
+    expect(await made({ name: 'Web hosting', parentId: 'sc-office' })).toMatchObject({ created: true, category: { id: 'bu-web-hosting-2', parentId: 'sc-office' } })
+  })
+
+  it('a bu- parent is refused', async () => {
+    await post({ name: 'Web hosting', parentId: 'sc-advertising' })
+    await refused({ name: 'Domains', parentId: 'bu-web-hosting' })
+  })
+
+  it('an unknown parent is refused', async () => {
+    for (const parentId of ['sc-nope', 'groceries', '', 7]) await refused({ name: 'Domains', parentId })
+    db.exec("UPDATE categories SET archived = 1 WHERE id = 'sc-office'")
+    await refused({ name: 'Domains', parentId: 'sc-office' })
+  })
+
+  it('no parentId still makes u-', async () => {
+    await post({ name: 'Web hosting', parentId: 'sc-advertising' })
+    expect(await made({ name: 'Web hosting' })).toMatchObject({ created: true, category: { id: 'u-web-hosting', parentId: null } })
+  })
+
+  it('a household add of Travel never returns sc-travel', async () => {
+    expect(await made({ name: 'Travel' })).toMatchObject({ created: false, category: { id: 'travel' } })
+    db.exec("UPDATE categories SET archived = 1 WHERE id = 'travel'")
+    expect(await made({ name: 'Travel' })).toMatchObject({ created: true, category: { id: 'u-travel' } })
+    expect(await made({ name: 'Advertising' })).toMatchObject({ created: true, category: { id: 'u-advertising' } })
+  })
+})
