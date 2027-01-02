@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
-import { STMT_CURSOR_SQL, STMT_CURSOR_WRITE } from '../../workers/banks/src/recategorize'
+import { BACKLOG_DONE, BACKLOG_PREFIX, STMT_CURSOR_SQL, STMT_CURSOR_WRITE } from '../../workers/banks/src/recategorize'
 
 const FILE = '0019_recat_state_backlog.sql'
 const files = readdirSync('migrations/gss-budget').filter((f) => f.endsWith('.sql')).sort()
@@ -52,8 +52,8 @@ describe('0019 recat_state for the business backlog walk', () => {
   it('accepts a backlog cursor per account id form, as a position or as done', () => {
     const d = migrated()
     for (const id of ['crd', 'bk-0a1b2c3d4e5f', 'a'.repeat(32)]) {
-      put(d, `business_backlog:${id}`, '2026-10-01', 9)
-      put(d, `business_backlog:${id}`, '0000-00-00', 1)
+      put(d, BACKLOG_PREFIX + id, '2026-10-01', 9)
+      put(d, BACKLOG_PREFIX + id, ...BACKLOG_DONE)
     }
     expect(state(d)).toHaveLength(4)
   })

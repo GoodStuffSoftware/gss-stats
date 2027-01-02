@@ -11,7 +11,7 @@
 // with statement_end NULL (what the sync inserts), so it never walks statement rows.
 // (2) `recategorizeStatements`: statement rows (statement_end set; no bank_txns row, or a 'matched' one the bank confirmed). Only in the
 // RECAT_STMT_ENV ('production') Worker, only on the hourly slot (statementsDue: UTC minute under 10; 24 runs a day), never a pass that
-// runs just because a sync inserted rows. It handles ONE window of STMT_WINDOW rows a run, from a cursor in recat_state (migration 0010)
+// runs just because a sync inserted rows. It handles ONE window of STMT_WINDOW rows a run, from a cursor in recat_state (migrations 0010, 0019)
 // along idx_txn_recat_stmt, newest first, and wraps to the newest when the window comes back short; so every stuck row is retried, the
 // older ones too, within the cycle bound in docs/adr/0009 (U/40 to U/12 runs for U stuck rows), and one run reads at most STMT_ROWS_READ_MAX
 // rows (stmtRowsReadMax). Every merchant gets the full order, whatever its size: STMT_EVIDENCE_SQL reads only the first and last
@@ -23,6 +23,15 @@
 // A sandbox Worker pointed at the shared database never writes real statement rows. Plaid's category is a synced row's hint only,
 // never a statement row's, not even a 'matched' row's stored pfc_*.
 //
+// The business backlog walk (inside part 1): the business accounts' unsettled synced rows that were already waiting are walked once,
+// newest to oldest, BACKLOG_WINDOW rows a day, only at the daily slot (dailySlotDue) of the RECAT_STMT_ENV Worker. One account at a time,
+// along idx_txn_recat_sync_acct, from a cursor per account in recat_state (migration 0019: name BACKLOG_PREFIX + the account id,
+// posted_date + rid = the last row handled, or BACKLOG_DONE). No row = not started; a window that comes back short marks the account done.
+// The cursor also passes the rows the walk may not touch and the rows left unfiled, so each is read once. A row synced later is classified
+// at insert, so the walk ends. Its rows join the synced candidates, ahead of them so RECAT_MAX_WRITES never drops one, and share the
+// accounts, rules, history and categories reads. Besides those it reads at most BACKLOG_ROWS_READ_MAX rows a day; once every account is
+// done, only the cursor read (2 rows per business account).
+//
 // Same order for both kinds (rules, then unambiguous manual/rule-filed history, then keywords, then Needs review).
 // Never: possible_duplicate, transfer_to_unknown_account or any other review reason (those wait for a person), and never a row a
 // person touched (RECAT_GUARD, in the reads and repeated in the UPDATE). A person's manual edit always wins: the write is compare-and-set
@@ -31,7 +40,7 @@
 // with that reason. The pass never invents a reason it is not resolving: it skips a row whose fresh reason is a person-only one. Nothing
 // here can set possible_duplicate: the same-day set is empty (the candidates are only a slice of the day's rows).
 //
-// Cost of the synced part: ONE read when there is nothing to do (the candidate read, proportional to the personal accounts' unsettled
+// Cost of the synced part: ONE read when there is nothing to do, two at the daily slot with the backlog's cursor read (the candidate read, proportional to the personal accounts' unsettled
 // synced rows, not the table; the daily misfiled check adds the business rows of the last MISFILED_DAYS days). With candidates: accounts + rules (parallel), one history read, one categories read (only when a candidate has a usable
 // Plaid category), one batch per RECAT_BATCH writes, at most RECAT_MAX_WRITES per pass. RECAT_MAX_QUERIES is the worst case and is
 // pinned by a test against the tick's reserve. Idempotent: a row whose new classification equals its stored one is not written.
@@ -55,8 +64,18 @@ export const statementsDue = (now: Date): boolean => now.getUTCMinutes() < 10
 export const RECAT_READ_LIMIT = 2000
 export const RECAT_BATCH = 100
 export const RECAT_MAX_WRITES = 500
-/** Candidate read + accounts + rules + history + categories + ceil(RECAT_MAX_WRITES / RECAT_BATCH) batches. */
-export const RECAT_MAX_QUERIES = 1 + 2 + 1 + 1 + RECAT_MAX_WRITES / RECAT_BATCH
+/** Candidate read + accounts + rules + history + categories + the backlog's cursor read, window and cursor write + ceil(RECAT_MAX_WRITES / RECAT_BATCH) batches. */
+export const RECAT_MAX_QUERIES = 1 + 2 + 1 + 1 + 3 + RECAT_MAX_WRITES / RECAT_BATCH
+
+/** Backlog walk caps (see the header and docs/adr/0009); each is test-pinned. */
+export const BACKLOG_WINDOW = 50 // rows a day
+export const BACKLOG_ACCOUNTS_MAX = 5 // business accounts the cost figure counts; the walk has no limit, each one more adds 2 rows a day
+export const BACKLOG_PREFIX = 'business_backlog:' // + accounts.id = the recat_state name (migration 0019's CHECK)
+/** The (posted_date, rid) of a finished account: 0019 allows a backlog row no NULL position and no rid 0. */
+export const BACKLOG_DONE: readonly [string, number] = ['0000-00-00', 1]
+/** Rows read per day, worst case, beyond the shared reads: cursor read 2 per account; window 2 x (BACKLOG_WINDOW + 1) index entries, each with its table row (the index does not cover the unsettled terms), 5 per row; cursor write 2; 3 per guarded UPDATE. */
+export const backlogRowsReadMax = (): number => 2 * BACKLOG_ACCOUNTS_MAX + 4 * (BACKLOG_WINDOW + 1) + 5 * BACKLOG_WINDOW + 2 + 3 * BACKLOG_WINDOW
+export const BACKLOG_ROWS_READ_MAX = 616
 
 /** Statement part caps (see the header and docs/adr/0009 "Amended 0.94.0"); each is test-pinned. */
 export const STMT_WINDOW = 40 // statement candidates per run
@@ -103,7 +122,8 @@ export const EVIDENCE = (t: string): string => `${t}category_source IN ('manual'
 const CANDIDATE_COLS = `t.id, t.account_id, t.posted_date, t.amount_cents, t.description, t.kind, t.category_id, t.category_source,
     t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at,
     b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version`
-const ENV_ACCOUNTS = `b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)`
+const envAccounts = (p: string): string => `b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ${p})`
+const ENV_ACCOUNTS = envAccounts('?1')
 /** How far back a pass outside the daily slot looks for a just-marked account: a day, so an account with more rows than RECAT_MAX_WRITES finishes at the following hourly slots. */
 export const MISFILED_RECENT_MS = 24 * 3_600_000
 export const MISFILED_DAYS = 45 // the daily misfiled check looks at business rows posted in this many days
@@ -184,6 +204,27 @@ export const STMT_EVIDENCE_SQL = `SELECT 1 AS by_key, k.value AS v, ${ENDS('idx_
   SELECT 0, m.value, ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', '', false)},
     ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', ' DESC', false)} FROM json_each(?2) m`
 
+// ---- the backlog walk's queries ------------------------------------------------------------------------------------------------------
+/** The first business account (by id) not finished, and its cursor (NULLs = not started). Finished accounts drop out before the LIMIT. */
+export const BACKLOG_CURSOR_SQL = `SELECT p.id AS account_id, s.posted_date, s.rid FROM accounts p LEFT JOIN recat_state s ON s.name = '${BACKLOG_PREFIX}' || p.id
+  WHERE p.purpose = 'business' AND s.posted_date IS NOT '${BACKLOG_DONE[0]}' ORDER BY p.id LIMIT 1`
+/** STMT_CURSOR_WRITE with the name bound (?1). */
+export const BACKLOG_CURSOR_WRITE = `INSERT INTO recat_state (name, posted_date, rid, updated_at) VALUES (?1, ?2, ?3, ?4)
+  ON CONFLICT(name) DO UPDATE SET posted_date = excluded.posted_date, rid = excluded.rid, updated_at = excluded.updated_at`
+const BACKLOG_BRANCH = (extra: string, order: string): string => `SELECT t.rowid AS rid, t.posted_date AS posted_date FROM transactions t INDEXED BY idx_txn_recat_sync_acct
+      WHERE t.account_id = ?3 AND t.statement_end IS NULL AND ${UNSETTLED('t.')} AND ${extra} ORDER BY ${order} LIMIT ${BACKLOG_WINDOW}`
+/**
+ * One window of account ?3's unsettled synced rows strictly older than the cursor (?1 posted_date, ?2 rowid), newest first, in the shape of
+ * STMT_WINDOW_SQL. `eligible` = a live bank-inserted row of the Worker's environment (?4) that RECAT_GUARD allows; any other is only passed over.
+ */
+export const BACKLOG_WALK_SQL = `SELECT w.rid, ${CANDIDATE_COLS},
+    CASE WHEN b.role = 'inserted' AND b.state = 'live' AND ${envAccounts('?4')} AND ${RECAT_GUARD('t.', 't.id')} THEN 1 ELSE 0 END AS eligible
+  FROM (SELECT rid, posted_date FROM (${BACKLOG_BRANCH('t.posted_date = ?1 AND t.rowid < ?2', 't.rowid DESC')})
+        UNION ALL SELECT rid, posted_date FROM (${BACKLOG_BRANCH('t.posted_date < ?1', 't.posted_date DESC, t.rowid DESC')})
+        ORDER BY posted_date DESC, rid DESC LIMIT ${BACKLOG_WINDOW}) w
+  JOIN transactions t ON t.rowid = w.rid LEFT JOIN bank_txns b ON b.txn_id = t.id
+  ORDER BY w.posted_date DESC, w.rid DESC`
+
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
 
@@ -259,14 +300,60 @@ function planUpdate(db: D1Database, r: Row, c: Ctx, keyOnly = false): D1Prepared
     review ? 1 : 0, reason, nextStamp(str(r.updated_at), c.at), str(r.kind))
 }
 
-/** Re-categorize this Worker's synced candidate rows, and the misfiled business rows: the last MISFILED_DAYS once a day, a just-flipped account whole at any run. Returns the number of rows written. The unsettled statement rows are `recategorizeStatements`'. */
+/** One day of the backlog walk: the rows it may file, and `save`, which moves the account's cursor once they are written. */
+interface Backlog { rows: Row[]; rowsRead: number; save: () => Promise<void> }
+
+const backlogCode = (e: unknown): string => {
+  const m = e instanceof Error ? e.message : String(e)
+  return /CHECK constraint failed/.test(m) ? 'state_check' : /no such table/i.test(m) ? 'no_state' : 'error' // state_check: 0019 not applied
+}
+
+/** The next window of the backlog walk (see the header). Never throws: a failed read or cursor write is logged and the synced part goes on. */
+async function readBacklog(db: D1Database, environment: string, now: Date, budget: QueryBudget): Promise<Backlog> {
+  const out: Backlog = { rows: [], rowsRead: 0, save: async () => undefined }
+  try {
+    budget.used += 1
+    const c0 = await db.prepare(BACKLOG_CURSOR_SQL).all<Row>()
+    out.rowsRead += readsOf(c0)
+    const at = (c0.results ?? [])[0]
+    if (!at) return out // no business account left to walk
+    const [cd, cr] = at.posted_date === null || at.posted_date === undefined ? STMT_START : [str(at.posted_date), Number(at.rid)]
+    budget.used += 1
+    const w0 = await db.prepare(BACKLOG_WALK_SQL).bind(cd, cr, str(at.account_id), environment).all<Row>()
+    out.rowsRead += readsOf(w0)
+    const win = w0.results ?? []
+    const done = win.length < BACKLOG_WINDOW
+    const [date, rid] = done ? BACKLOG_DONE : [str(win[win.length - 1]!.posted_date), Number(win[win.length - 1]!.rid)]
+    out.rows = win.filter((r) => Number(r.eligible) === 1)
+    const counts = { window: win.length, eligible: out.rows.length, done: done ? 1 : 0 }
+    out.save = async () => {
+      try {
+        budget.used += 1
+        await db.prepare(BACKLOG_CURSOR_WRITE).bind(BACKLOG_PREFIX + str(at.account_id), date, rid, now.toISOString()).run()
+        log('recategorize_backlog', counts)
+      } catch (e) {
+        log('recategorize_backlog', counts, backlogCode(e))
+      }
+    }
+  } catch (e) {
+    log('recategorize_backlog', {}, backlogCode(e))
+  }
+  return out
+}
+
+/** Re-categorize this Worker's synced candidate rows, and the misfiled business rows: the last MISFILED_DAYS once a day, a just-flipped account whole at any run; at the daily slot in production also one window of the business backlog. Returns the number of rows written. The unsettled statement rows are `recategorizeStatements`'. */
 export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }): Promise<number> {
   const cand0 = await db.prepare(CANDIDATES).bind(environment, dailySlotDue(now) ? 1 : 0, new Date(now.getTime() - MISFILED_RECENT_MS).toISOString(),
     new Date(now.getTime() - MISFILED_DAYS * 86_400_000).toISOString().slice(0, 10)).all<Row>()
-  const cand = cand0.results ?? []
+  const synced = cand0.results ?? []
   budget.used += 1
   let rowsRead = readsOf(cand0)
-  if (cand.length === 0) return 0
+  const walk = environment === RECAT_STMT_ENV && dailySlotDue(now) ? await readBacklog(db, environment, now, budget) : null
+  // The walk's rows go first: each is read once, so none may fall behind RECAT_MAX_WRITES. A synced row that does comes back next pass.
+  const have = new Set(synced.map((r) => str(r.id)))
+  const cand = [...(walk?.rows ?? []).filter((r) => !have.has(str(r.id))), ...synced]
+  rowsRead += walk?.rowsRead ?? 0
+  if (cand.length === 0) { await walk?.save(); return 0 }
   const [ac, ru] = await Promise.all([db.prepare(SQL.accounts).all<Row>(), db.prepare(SQL.rules).all<Row>()])
   rowsRead += readsOf(ac) + readsOf(ru)
   const accounts: Account[] = accountsOf(ac.results ?? [])
@@ -296,6 +383,7 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
     budget.used += 1
     for (const x of res) { const c = x.meta?.changes ?? 0; written += c; budget.written = (budget.written ?? 0) + c; rowsRead += readsOf(x) }
   }
+  await walk?.save() // after the writes: a failed batch leaves the cursor, and the window is read again the next day
   // Counts only. rows_read: the D1 rows this pass read (meta.rows_read summed over its queries).
   log('recategorize', { candidates: cand.length, planned: stmts.length, written, rows_read: rowsRead })
   return written
