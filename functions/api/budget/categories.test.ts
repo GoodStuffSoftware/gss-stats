@@ -24,7 +24,7 @@ describe('POST /api/budget/categories', () => {
     expect(res.status).toBe(201)
     expect(res.headers.get('Cache-Control')).toBe('private, no-store')
     const body = await json<CategoryCreateResponse>(res)
-    expect(body).toEqual({ category: { id: 'u-pet-food', label: 'Pet food', color: null, sort: maxBefore + 10 }, created: true })
+    expect(body).toEqual({ category: { id: 'u-pet-food', label: 'Pet food', color: null, sort: maxBefore + 10, parentId: null, taxLine: null }, created: true })
     expect(cats().at(-1)).toMatchObject({ id: 'u-pet-food', label: 'Pet food', archived: 0 })
     // the next one goes after that one, so nothing already listed moves or changes palette slot
     const second = await json<CategoryCreateResponse>(await post({ name: 'Hobbies' }))

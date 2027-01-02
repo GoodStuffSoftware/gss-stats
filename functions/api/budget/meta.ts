@@ -14,7 +14,7 @@ export const onRequest = defineRoute({
     const [people, accounts, categories, range] = await db.batch<Record<string, unknown>>([
       db.prepare('SELECT id, label FROM people ORDER BY sort, id'),
       db.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE archived = 0 ORDER BY sort, id`),
-      db.prepare('SELECT id, label, color, sort FROM categories WHERE archived = 0 ORDER BY sort, id'),
+      db.prepare('SELECT id, label, color, sort, parent_id, tax_line FROM categories WHERE archived = 0 ORDER BY sort, id'),
       db.prepare(RANGE_SQL),
     ])
     const r = range.results[0] ?? {}

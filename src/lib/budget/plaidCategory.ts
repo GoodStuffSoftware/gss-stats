@@ -11,6 +11,8 @@
 // first, then the primary where every detailed kind under it fits. Only clear meanings are mapped; everything else is null and
 // falls to the keyword map and Needs review. Detailed names are the same in taxonomy v1 and v2 except where listed below.
 
+import { isBusinessCategory } from './business'
+
 /** Plaid's PFC as stored on bank_txns (pfc_primary, pfc_detailed, pfc_confidence, pfc_version); every field may be null. */
 export interface Pfc { primary: string | null; detailed: string | null; confidence: string | null; version: string | null }
 
@@ -104,10 +106,11 @@ export function pfcCategoryName(pfc: Pfc | null | undefined): string | null {
   return null
 }
 
-/** The id of the active Budget category (by label, any letter case) Plaid's category maps to, or null. */
+/** The id of the active household category (by label, any letter case) Plaid's category maps to, or null. Business ids are skipped:
+ * their labels repeat household ones (Travel, Utilities). */
 export function resolvePfcCategory(pfc: Pfc | null | undefined, categories: ReadonlyArray<{ id: string; label: string }>): string | null {
   const name = pfcCategoryName(pfc)
   if (!name) return null
   const want = name.toLocaleLowerCase()
-  return categories.find((c) => c.label.trim().toLocaleLowerCase() === want)?.id ?? null
+  return categories.find((c) => !isBusinessCategory(c.id) && c.label.trim().toLocaleLowerCase() === want)?.id ?? null
 }

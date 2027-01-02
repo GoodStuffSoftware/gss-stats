@@ -1,7 +1,9 @@
 /// <reference types="@cloudflare/workers-types" />
 //
 // POST /api/budget/categories: make a category (the picker's `Add category "<text>"`).
-// Body (CategoryCreateRequest): `name`. The name is trimmed, 1-40 characters, no control characters, and not one
+// Body (CategoryCreateRequest): `name`, and for a business category `parentId` (an unarchived Schedule C line, 'sc-'; else 400):
+// that one gets a 'bu-' id, and a name matches only the other categories under the same line. Without `parentId` a name matches
+// household categories only, never a business one of the same label. The name is trimmed, 1-40 characters, no control characters, and not one
 // of the picker's own choices (Uncategorized, Transfer, Income, Not spending; Exclude stays reserved); else 400.
 // A name that matches a visible category, ignoring case, is NOT an error: the answer is 200 with that category and
 // `created: false` (the caller applies it the same way; two adds of one name at the very same moment can still make
@@ -15,7 +17,8 @@
 // is atomic; an id taken in a race is retried with the next suffix.
 
 import type { CategoryCreateResponse } from '../../../src/lib/budget/types'
-import { categoryNameKey, checkCategoryName, userCategoryId } from '../../../src/lib/budget/categoryName'
+import { isBusinessCategory } from '../../../src/lib/budget/business'
+import { BUSINESS_CHILD_PREFIX, USER_CATEGORY_PREFIX, categoryNameKey, checkCategoryName, userCategoryId } from '../../../src/lib/budget/categoryName'
 import { budgetJson } from '../../_lib/budgetAccess'
 import { BudgetHttpError, badRequest, defineRoute, mapCategory, readJsonObject } from '../../_lib/budgetDb'
 
@@ -31,8 +34,14 @@ export const onRequest = defineRoute({
     const { name } = checked
     const key = categoryNameKey(name)
 
-    const { results } = await db.prepare('SELECT id, label, color, sort, archived FROM categories').all<Record<string, unknown>>()
-    const same = results.find((r) => Number(r.archived) === 0 && categoryNameKey(String(r.label)) === key)
+    const parent = body.parentId ?? null
+
+    const { results } = await db.prepare('SELECT id, label, color, sort, archived, parent_id, tax_line FROM categories').all<Record<string, unknown>>()
+    if (parent !== null && !(typeof parent === 'string' && parent.startsWith('sc-') && results.some((r) => r.id === parent && Number(r.archived) === 0))) {
+      throw badRequest('parent: not a Schedule C line')
+    }
+    const inScope = (r: Record<string, unknown>): boolean => (parent === null ? !isBusinessCategory(String(r.id)) : r.parent_id === parent)
+    const same = results.find((r) => Number(r.archived) === 0 && inScope(r) && categoryNameKey(String(r.label)) === key)
     if (same) {
       const res: CategoryCreateResponse = { category: mapCategory(same), created: false }
       return budgetJson(200, res)
@@ -40,17 +49,17 @@ export const onRequest = defineRoute({
 
     const taken = new Set(results.map((r) => String(r.id)))
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-      const id = userCategoryId(name, taken)
+      const id = userCategoryId(name, taken, parent === null ? USER_CATEGORY_PREFIX : BUSINESS_CHILD_PREFIX)
       const ins = await db.prepare(
-        `INSERT INTO categories (id, label, color, sort, archived)
-         SELECT ?, ?, NULL, (SELECT COALESCE(MAX(sort), 0) + 10 FROM categories), 0
+        `INSERT INTO categories (id, label, color, sort, archived, parent_id)
+         SELECT ?, ?, NULL, (SELECT COALESCE(MAX(sort), 0) + 10 FROM categories), 0, ?
          WHERE NOT EXISTS (SELECT 1 FROM categories WHERE id = ?)`,
-      ).bind(id, name, id).run()
+      ).bind(id, name, parent, id).run()
       if (Number(ins.meta?.changes ?? 0) === 0) {
         taken.add(id)
         continue
       }
-      const row = await db.prepare('SELECT id, label, color, sort FROM categories WHERE id = ?').bind(id).first<Record<string, unknown>>()
+      const row = await db.prepare('SELECT id, label, color, sort, parent_id, tax_line FROM categories WHERE id = ?').bind(id).first<Record<string, unknown>>()
       const res: CategoryCreateResponse = { category: mapCategory(row!), created: true }
       return budgetJson(201, res)
     }

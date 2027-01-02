@@ -11,7 +11,7 @@
 import type { RuleResponse } from '../../../../src/lib/budget/types'
 import { budgetJson } from '../../../_lib/budgetAccess'
 import {
-  BudgetHttpError, MAX_BODY, RULE_COLUMNS, applyRules, editRuleStmt, assertCategory, badRequest, defineRoute, getTxn, isTxnId, mapRule, notFound, readJsonObject,
+  BudgetHttpError, MAX_BODY, RULE_COLUMNS, applyRules, editRuleStmt, assertCategory, assertCategoryPurpose, badRequest, defineRoute, getTxn, isTxnId, mapRule, notFound, readJsonObject,
   ruleFromTxn, ruleUnsafeReasons,
 } from '../../../_lib/budgetDb'
 
@@ -28,7 +28,10 @@ export const onRequest = defineRoute({
     if (body.scope === 'merchant_store' && !txn.storeNo) throw badRequest('scope: this row has no store number')
 
     // A category archived after the edit must not become a rule's category (same refusal as the PATCH).
-    if (txn.categorySource === 'manual') await assertCategory(db, txn.categoryId, 'txnId', true)
+    if (txn.categorySource === 'manual') {
+      await assertCategory(db, txn.categoryId, 'txnId', true)
+      await assertCategoryPurpose(db, txn.categoryId, txn.accountId)
+    }
     const learned = await ruleFromTxn({ ...txn, categoryId: txn.categorySource === 'manual' ? txn.categoryId : null }, body.scope)
     if (!learned.setCategoryId && !learned.setKind) throw badRequest('txnId: this row has no manual category or kind to learn from')
 
@@ -37,7 +40,7 @@ export const onRequest = defineRoute({
     if (unsafe) throw new BudgetHttpError(409, 'rule_unsafe', `A rule on this row's merchant key would reach other merchants (${unsafe}). Edit the rows one at a time instead.`)
     const who = ctx.data.budgetEmail!
     const now = new Date().toISOString()
-    await editRuleStmt(db, { id: learned.id, merchantKey: txn.merchantKey, storeNo: learned.storeNo, setCategoryId: learned.setCategoryId, setKind: learned.setKind }, who, now).run()
+    await editRuleStmt(db, { id: learned.id, merchantKey: txn.merchantKey, storeNo: learned.storeNo, accountId: learned.accountId, setCategoryId: learned.setCategoryId, setKind: learned.setKind }, who, now).run()
 
     const reapplied = await applyRules(db, [txn.merchantKey], who)
     const stored = await db.prepare(`SELECT ${RULE_COLUMNS} FROM merchant_rules WHERE id = ?`).bind(learned.id).first<Record<string, unknown>>()

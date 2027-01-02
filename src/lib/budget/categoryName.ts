@@ -7,6 +7,8 @@ export const CATEGORY_NAME_MAX = 40
 /** Every category made in the app has an id that starts with this; the seed tool refuses to write one (sqlFile.ts), so a
  * re-import can never overwrite, rename or recolour it. categories.id is CHECK length 1..32. */
 export const USER_CATEGORY_PREFIX = 'u-'
+/** A business category added under a Schedule C line (`parentId`). */
+export const BUSINESS_CHILD_PREFIX = 'bu-'
 const ID_MAX = 32
 
 /** Control characters, line and paragraph separators, zero-width and bidi marks: never part of a name (code unit ranges). */
@@ -52,9 +54,9 @@ export function categorySlug(name: string): string {
   return s || 'category'
 }
 
-/** A new id for `name`: 'u-' + slug, then '-2', '-3'... until it is not in `taken`. Fits the 32-character limit. */
-export function userCategoryId(name: string, taken: ReadonlySet<string>): string {
-  const base = USER_CATEGORY_PREFIX + categorySlug(name)
+/** A new id for `name`: the prefix ('u-', or 'bu-' for a business category) + slug, then '-2', '-3'... until it is not in `taken`. Fits the 32-character limit. */
+export function userCategoryId(name: string, taken: ReadonlySet<string>, prefix: string = USER_CATEGORY_PREFIX): string {
+  const base = prefix + categorySlug(name)
   for (let n = 1; ; n++) {
     const suffix = n === 1 ? '' : `-${n}`
     const id = base.slice(0, ID_MAX - suffix.length).replace(/-+$/, '') + suffix

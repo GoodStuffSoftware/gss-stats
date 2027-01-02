@@ -20,7 +20,8 @@ export interface Person { id: string; label: string }
 export type AccountPurpose = 'personal' | 'business'
 export interface Account { id: string; label: string; kind: AccountKind; personId: string | null; last4: string | null
   isDebt: boolean; inSpending: boolean; creditLimitCents: Cents | null; aprBp: number | null; purpose: AccountPurpose }
-export interface Category { id: string; label: string; color: string | null; sort: number }
+/** `parentId`: the Schedule C line a `bu-` category sits under. `taxLine`: the printed line of an `sc-` category. Null otherwise. */
+export interface Category { id: string; label: string; color: string | null; sort: number; parentId: string | null; taxLine: string | null }
 export interface RuleMatch { merchantKey: string; storeNo: string | null; accountId: string | null
   amountMinCents: Cents | null; amountMaxCents: Cents | null }
 export interface MerchantRule extends RuleMatch { id: string; setCategoryId: string | null; setKind: TxnKind | null
@@ -100,7 +101,8 @@ export interface TxnPage { rows: Txn[]; nextCursor: string | null; facets?: TxnF
 export interface TxnPatch { categoryId?: string | null; kind?: TxnKind; note?: string | null; included?: boolean; expectedUpdatedAt: string }
 export interface TxnPatchResponse { txn: Txn }
 /** POST /api/budget/categories. `created` is false when a category of that name (any letter case) already existed: it comes back as is. */
-export interface CategoryCreateRequest { name: string }
+/** `parentId` (a Schedule C line, `sc-`) makes a business category under it. */
+export interface CategoryCreateRequest { name: string; parentId?: string }
 export interface CategoryCreateResponse { category: Category; created: boolean }
 /** GET /api/budget/transactions/similar?id=: other purchases of the same merchant the person may want in the same category. */
 export type SimilarMixedReason = 'payment_service' | 'shared_name' | 'many_categories'

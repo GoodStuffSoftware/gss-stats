@@ -17,7 +17,7 @@ import type {
   MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
-import { purposeFits } from '../../src/lib/budget/business'
+import { isBusinessCategory, purposeFits } from '../../src/lib/budget/business'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
@@ -248,7 +248,8 @@ export const mapAccount = (r: Row): Account => ({
   isDebt: Number(r.is_debt) === 1, inSpending: Number(r.in_spending) === 1, creditLimitCents: numOrNull(r.credit_limit_cents), aprBp: numOrNull(r.apr_bp),
   purpose: r.purpose === 'business' ? 'business' : 'personal',
 })
-export const mapCategory = (r: Row): Category => ({ id: str(r.id), label: str(r.label), color: strOrNull(r.color), sort: Number(r.sort) })
+export const mapCategory = (r: Row): Category => ({ id: str(r.id), label: str(r.label), color: strOrNull(r.color), sort: Number(r.sort),
+  parentId: strOrNull(r.parent_id), taxLine: strOrNull(r.tax_line) })
 export const mapRule = (r: Row): MerchantRule => ({
   id: str(r.id), merchantKey: str(r.merchant_key), storeNo: strOrNull(r.store_no), accountId: strOrNull(r.account_id),
   amountMinCents: numOrNull(r.amount_min_cents), amountMaxCents: numOrNull(r.amount_max_cents), setCategoryId: strOrNull(r.set_category_id),
@@ -304,6 +305,15 @@ export async function assertCategory(db: D1Database, categoryId: string | null |
   const hit = await db.prepare('SELECT archived FROM categories WHERE id = ?').bind(categoryId).first<{ archived: number }>()
   if (!hit) throw badRequest(`${field}: unknown category`)
   if (forWrite && Number(hit.archived) === 1) throw badRequest(`${field}: category is archived`)
+}
+
+/** 400 `category_purpose` unless the category fits the purpose of the account (no category fits either). */
+export async function assertCategoryPurpose(db: D1Database, categoryId: string | null, accountId: string): Promise<void> {
+  if (categoryId === null) return
+  const a = await db.prepare('SELECT purpose FROM accounts WHERE id = ?').bind(accountId).first<{ purpose: string }>()
+  if (!purposeFits(categoryId, a?.purpose === 'business' ? 'business' : 'personal')) {
+    throw new BudgetHttpError(400, 'category_purpose', 'categoryId: household and business categories do not mix on one account')
+  }
 }
 
 /**
@@ -898,26 +908,32 @@ export async function applySimilar(
 
 /** The merchant-wide 'edit' rule POST /rules and the similar apply both write (upsert on the deterministic id). */
 export function editRuleStmt(
-  db: D1Database, r: { id: string; merchantKey: string; storeNo: string | null; setCategoryId: string | null; setKind: TxnKind | null }, who: string, now: string,
+  db: D1Database, r: { id: string; merchantKey: string; storeNo: string | null; accountId?: string | null; setCategoryId: string | null; setKind: TxnKind | null },
+  who: string, now: string,
 ): D1PreparedStatement {
   return db.prepare(
     `INSERT INTO merchant_rules (id, merchant_key, store_no, account_id, amount_min_cents, amount_max_cents, set_category_id, set_kind,
        debt_account_id, display_name, confidence, review, review_reason, source, active, created_at, created_by)
-     VALUES (?, ?, ?, NULL, NULL, NULL, ?, ?, NULL, NULL, 90, 0, NULL, 'edit', 1, ?, ?)
+     VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, 90, 0, NULL, 'edit', 1, ?, ?)
      ON CONFLICT(id) DO UPDATE SET set_category_id = COALESCE(excluded.set_category_id, merchant_rules.set_category_id),
        set_kind = COALESCE(excluded.set_kind, merchant_rules.set_kind), review = 0, review_reason = NULL, active = 1, source = 'edit'`,
-  ).bind(r.id, r.merchantKey, r.storeNo, r.setCategoryId, r.setKind, now, who)
+  ).bind(r.id, r.merchantKey, r.storeNo, r.accountId ?? null, r.setCategoryId, r.setKind, now, who)
 }
 
+/** The account a rule is scoped to: a business category's rule holds for its own account only, so it never replaces the household
+ * rule of the same merchant (the id includes the account). Every other rule covers all accounts. */
+export const ruleAccountFor = (categoryId: string | null, accountId: string): string | null => (isBusinessCategory(categoryId) ? accountId : null)
+
 /** The id a merchant-wide rule for this key has (see ruleIdFor). */
-export const merchantRuleId = (merchantKey: string): Promise<string> =>
-  ruleIdFor({ merchantKey, storeNo: null, accountId: null, amountMinCents: null, amountMaxCents: null })
+export const merchantRuleId = (merchantKey: string, accountId: string | null = null): Promise<string> =>
+  ruleIdFor({ merchantKey, storeNo: null, accountId, amountMinCents: null, amountMaxCents: null })
 
 /** The rule a manual edit teaches, as its stored id and fields (see POST /rules). */
-export async function ruleFromTxn(txn: Txn, scope: 'merchant' | 'merchant_store'): Promise<{ id: string; storeNo: string | null; setCategoryId: string | null; setKind: TxnKind | null }> {
+export async function ruleFromTxn(txn: Txn, scope: 'merchant' | 'merchant_store'): Promise<{ id: string; storeNo: string | null; accountId: string | null; setCategoryId: string | null; setKind: TxnKind | null }> {
   const storeNo = scope === 'merchant_store' ? txn.storeNo : null
-  const id = await ruleIdFor({ merchantKey: txn.merchantKey, storeNo, accountId: null, amountMinCents: null, amountMaxCents: null })
-  return { id, storeNo, setCategoryId: txn.categoryId, setKind: txn.kindSource === 'manual' ? txn.kind : null }
+  const accountId = ruleAccountFor(txn.categoryId, txn.accountId)
+  const id = await ruleIdFor({ merchantKey: txn.merchantKey, storeNo, accountId, amountMinCents: null, amountMaxCents: null })
+  return { id, storeNo, accountId, setCategoryId: txn.categoryId, setKind: txn.kindSource === 'manual' ? txn.kind : null }
 }
 
 // ---------- debts --------------------------------------------------------------------------------

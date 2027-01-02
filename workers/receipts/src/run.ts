@@ -138,7 +138,8 @@ function historyAllowance(env: Env, kv: KVNamespace | undefined, state: HistoryS
   return Math.max(0, Math.min(Math.floor(intVar(env.RECEIPTS_HISTORY_PER_RUN, 40)), Math.floor(intVar(env.RECEIPTS_HISTORY_DAILY_CAP, 800)) - used))
 }
 
-export const CATEGORIES_SQL = `SELECT id FROM categories WHERE archived = 0 ORDER BY id`
+/** The hints offered to the model: household categories only (business receipts are not extracted into business lines yet). */
+export const CATEGORIES_SQL = `SELECT id FROM categories WHERE archived = 0 AND NOT (id GLOB 'sc-*' OR id GLOB 'bu-*') ORDER BY id`
 /** The run is still open and its connection still active (a disconnect pauses or revokes the connection first). */
 const RUN_ACTIVE_SQL = `SELECT 1 AS ok FROM receipt_sync_runs r JOIN email_connections c ON c.id = r.connection_id
 WHERE r.id = ?1 AND r.connection_id = ?2 AND r.finished_at IS NULL AND c.status = 'active'`

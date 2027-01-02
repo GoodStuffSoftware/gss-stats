@@ -17,8 +17,8 @@ import type { SimilarApplyResponse, SimilarResponse } from '../../../../src/lib/
 import { UNCATEGORIZED } from '../../../../src/lib/budget/types'
 import { budgetJson } from '../../../_lib/budgetAccess'
 import {
-  BudgetHttpError, MAX_BODY, MAX_SIMILAR, SIMILAR_SQL, applySimilar, assertCategory, badRequest, buildSimilar, defineRoute, editRuleStmt, getTxn, isTxnId,
-  merchantRuleId, notFound, readJsonObject, type SimilarItem,
+  BudgetHttpError, MAX_BODY, MAX_SIMILAR, SIMILAR_SQL, applySimilar, assertCategory, assertCategoryPurpose, badRequest, buildSimilar, defineRoute, editRuleStmt, getTxn, isTxnId,
+  merchantRuleId, notFound, readJsonObject, ruleAccountFor, type SimilarItem,
 } from '../../../_lib/budgetDb'
 
 async function readSimilar(db: D1Database, id: string): Promise<SimilarResponse> {
@@ -62,6 +62,9 @@ export const onRequest = defineRoute({
       items.push({ id, expectedUpdatedAt })
     }
     await assertCategory(db, categoryId, 'categoryId', true)
+    const source = await getTxn(db, sourceId)
+    if (!source) throw notFound()
+    await assertCategoryPurpose(db, categoryId, source.accountId)
 
     const who = ctx.data.budgetEmail!
     let rule: D1PreparedStatement | null = null
@@ -70,12 +73,11 @@ export const onRequest = defineRoute({
       const read = await readSimilar(db, sourceId)
       if (read.source.categoryId !== categoryId) throw badRequest('sourceId: its category is not categoryId')
       if (!read.ruleOffer.allowed) throw new BudgetHttpError(409, 'rule_unsafe', 'A rule on this merchant would reach other merchants. Edit the rows one at a time instead.')
-      const ruleId = await merchantRuleId(read.source.merchantKey)
+      const accountId = ruleAccountFor(categoryId, source.accountId)
+      const ruleId = await merchantRuleId(read.source.merchantKey, accountId)
       const existed = await db.prepare('SELECT 1 AS x FROM merchant_rules WHERE id = ?').bind(ruleId).first()
-      rule = editRuleStmt(db, { id: ruleId, merchantKey: read.source.merchantKey, storeNo: null, setCategoryId: categoryId, setKind: null }, who, new Date().toISOString())
+      rule = editRuleStmt(db, { id: ruleId, merchantKey: read.source.merchantKey, storeNo: null, accountId, setCategoryId: categoryId, setKind: null }, who, new Date().toISOString())
       ruleInfo = { id: ruleId, created: !existed }
-    } else if (!(await getTxn(db, sourceId))) {
-      throw notFound()
     }
 
     const { changed, conflicts } = await applySimilar(db, sourceId, categoryId, items, who, rule)

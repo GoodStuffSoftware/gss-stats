@@ -16,7 +16,7 @@ import type { TxnPatchResponse } from '../../../../src/lib/budget/types'
 import { UNCATEGORIZED } from '../../../../src/lib/budget/types'
 import { budgetJson } from '../../../_lib/budgetAccess'
 import {
-  BudgetHttpError, MAX_BODY, TXN_COLUMNS, assertCategory, badRequest, defineRoute, getTxn, isKind, isTxnId, mapTxn, nextStamp, notFound,
+  BudgetHttpError, MAX_BODY, TXN_COLUMNS, assertCategory, assertCategoryPurpose, badRequest, defineRoute, getTxn, isKind, isTxnId, mapTxn, nextStamp, notFound,
   readJsonObject, withRuleSafe,
 } from '../../../_lib/budgetDb'
 
@@ -56,6 +56,7 @@ export const onRequest = defineRoute({
     const before = await getTxn(db, id)
     if (!before) throw notFound()
     if (before.updatedAt !== expected) throw conflict(before)
+    if (hasCategory) await assertCategoryPurpose(db, categoryId, before.accountId)
 
     // `included` equal to what the row already has is not a change: no stamp bump, no audit row.
     const includedChanges = hasIncluded && (before.included !== false) !== body.included
