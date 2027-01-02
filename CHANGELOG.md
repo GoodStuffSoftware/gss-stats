@@ -10,6 +10,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 - **Business rows are categorized apart.** Past household filings never file a business purchase, and business filings never file a household one.
 
+### Fixed
+
+- **Banks on a phone.** The Sync label no longer sits flush under the text above it.
+
 ## [0.106.0] — 2027-01-01
 
 ### Added
