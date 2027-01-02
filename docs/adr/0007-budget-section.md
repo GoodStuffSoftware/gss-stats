@@ -7,6 +7,7 @@
 - **Amended by:** [ADR 0008](0008-email-receipts.md) (decision 2 no longer holds: the receipts Worker also binds the budget database).
 - **Amended by:** [ADR 0009](0009-bank-links-plaid.md) (decision 2 again: the banks Worker also binds the budget database; bank rows now reach the transactions table).
 - **Amended by:** [ADR 0012](0012-assets-net-worth.md) (an Assets page and four more tables in the budget database).
+- **Amended by:** [ADR 0015](0015-business-accounts.md) (accounts have a purpose, personal or business; a Business page).
 
 ## Context
 

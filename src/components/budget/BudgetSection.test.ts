@@ -27,7 +27,7 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 const META: MetaResponse = {
   people: [{ id: 'p1', label: 'Person One' }, { id: 'p2', label: 'Person Two' }],
-  accounts: [{ id: 'acct-1', label: 'Card A', kind: 'card', personId: 'p1', last4: '0001', isDebt: true, inSpending: true, creditLimitCents: 500000, aprBp: 1999 }],
+  accounts: [{ id: 'acct-1', label: 'Card A', kind: 'card', personId: 'p1', last4: '0001', isDebt: true, inSpending: true, creditLimitCents: 500000, aprBp: 1999, purpose: 'personal' }],
   categories: [{ id: 'groceries', label: 'Groceries', color: null, sort: 10 }],
   range: { min: '2026-01-02', max: '2026-11-18' },
 }
@@ -412,7 +412,7 @@ describe('BudgetSection: data', () => {
     const w = await mountSection('/?section=budget&b_page=banks')
     const page = w.findComponent(BanksPage)
     expect(page.props('accounts')!.map((a: { id: string }) => a.id)).toEqual(['acct-1'])
-    const made = { id: 'new-acct-1', label: 'Everyday Checking', kind: 'checking', personId: null, last4: '0042', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null }
+    const made = { id: 'new-acct-1', label: 'Everyday Checking', kind: 'checking', personId: null, last4: '0042', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' }
     page.vm.$emit('account-added', made)
     await flushPromises()
     expect(w.findComponent(BanksPage).props('accounts')!.map((a: { id: string }) => a.id)).toEqual(['acct-1', 'new-acct-1'])

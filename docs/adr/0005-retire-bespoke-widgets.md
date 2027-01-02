@@ -335,6 +335,7 @@ version is first saved. Two builds with the same version always pass, last write
 | Chart.js charts and the map | Already one generic, config-driven component each. Turning the timeline into a series card (ADR 0003's "then the timeline") is not part of this work. |
 | Budget section | A code-defined section outside the layout (2026-11-20): its own page, API and database, built from reusable pieces. See [ADR 0007](0007-budget-section.md). |
 | Assets page | A code-defined Budget page, built from the shared chart and table parts, no one-off widget (2026-12-02). See [ADR 0012](0012-assets-net-worth.md). |
+| Business page | A code-defined Budget page built from the shared pie, table and range parts, no one-off widget (2027-01-01). See [ADR 0015](0015-business-accounts.md). |
 
 ## Slices
 

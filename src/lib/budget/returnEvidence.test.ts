@@ -6,7 +6,7 @@ import type { AssetReturn, AssetRow } from './types'
 const R = (o: Partial<AssetReturn> = {}): AssetReturn => ({ bp: 1234, basis: 'per_year', period: '1y', from: null, to: null, asOf: null, method: 'time_weighted', source: 'Example performance page', readOn: '2026-12-12', ...o })
 const asset = (o: Partial<AssetRow> = {}): AssetRow => ({
   ref: { kind: 'bank', id: 'b1' }, label: 'Example 401(k)', mask: null, assetType: 'retirement', taxType: 'retirement', propertyKind: null, personId: null,
-  balanceCents: 1_000_000, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, returns: [R()], ...o,
+  balanceCents: 1_000_000, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, business: false, returns: [R()], ...o,
 })
 const GUARD = /\b(should|better|recommend|pay off|paid off|consider|makes sense|worth it|winner|best|highlight)\b/i
 const words = (e: NonNullable<ReturnType<typeof returnEvidence>>) => [PAST_HEADING, ...e.rate, ...e.groups.flatMap((g) => [g.source, ...g.rows.flatMap((r) => [r.period, r.figure]), g.note ?? ''])].join('\n')
@@ -76,7 +76,7 @@ describe('returnEvidence', () => {
 
   it('no banned word in any output', () => {
     const periods = ['1y', '3y', '5y', '10y', 'since_inception', 'month', 'quarter', 'ytd'] as const
-    for (const a of [asset(), asset({ rateBp: 750 }), asset({ assetType: 'savings', taxType: 'taxable', apyBp: 425 })]) {
+    for (const a of [asset(), asset({ rateBp: 750 }), asset({ assetType: 'savings', taxType: 'taxable', apyBp: 425, business: false })]) {
       const e = returnEvidence({ ...a, returns: [...periods.map((p) => R({ period: p })), R({ period: 'range', from: '2024-01-01', to: '2024-12-31', method: 'money_weighted', source: 'S' }), R({ method: 'not_stated', source: 'N' })] }, undefined)!
       expect(words(e)).not.toMatch(GUARD)
       expect(words(returnEvidence(a, 5) ?? e)).not.toMatch(GUARD)

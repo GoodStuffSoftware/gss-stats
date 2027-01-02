@@ -12,11 +12,11 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 const CABIN: AssetRow = {
   ref: { kind: 'manual', id: 'm0123456789abcdef' }, label: 'Lake cabin', mask: null, assetType: 'property', taxType: null, propertyKind: 'home',
   personId: null, balanceCents: 500_000, asOf: '2026-11-01', stale: false, counted: true, canEdit: true, overridden: false,
-  canWithdraw: false, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null,
+  canWithdraw: false, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, business: false,
 }
 const SAVINGS: AssetRow = {
   ...CABIN, ref: { kind: 'bank', id: 'b0123456789abcdef' }, label: 'Graham Savings', assetType: 'savings', taxType: 'taxable', propertyKind: null,
-  mask: '1234', balanceCents: 123_456, apyBp: 425,
+  mask: '1234', balanceCents: 123_456, apyBp: 425, business: false,
 }
 const FUND: AssetRow = { ...CABIN, ref: { kind: 'manual', id: 'm00000000000000aa' }, label: 'Spare fund', assetType: 'savings', taxType: 'taxable', propertyKind: null }
 const VALUES = [{ asOf: '2026-11-01', valueCents: 500_000, enteredAt: 'x', enteredBy: 'a' }, { asOf: '2026-10-01', valueCents: 480_000, enteredAt: 'x', enteredBy: 'a' }]
@@ -388,7 +388,7 @@ describe('AssetEditor: saved past returns', () => {
     { bp: 1234, basis: 'per_year', period: '1y', from: null, to: null, asOf: null, method: 'time_weighted', source: 'Example performance page', readOn: '2026-12-12' },
     { bp: 1150, basis: 'total', period: 'range', from: '2024-01-01', to: '2024-12-31', asOf: null, method: 'time_weighted', source: 'Example statement', readOn: '2026-12-12' },
   ]
-  const BROKERAGE: AssetRow = { ...SAVINGS, label: 'Example Brokerage', assetType: 'investment', apyBp: null, returns: RETS }
+  const BROKERAGE: AssetRow = { ...SAVINGS, label: 'Example Brokerage', assetType: 'investment', apyBp: null, business: false, returns: RETS }
 
   it('a linked asset with returns shows the rate in use and each figure with its source', async () => {
     await mountEditor(BROKERAGE)

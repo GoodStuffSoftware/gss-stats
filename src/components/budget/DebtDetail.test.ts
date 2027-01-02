@@ -11,7 +11,7 @@ vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}) }))
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const DETAIL: DebtDetailData = {
-  account: { id: 'acct-9', label: 'Card A', kind: 'card', personId: 'p1', last4: '0001', isDebt: true, inSpending: true, creditLimitCents: 500000, aprBp: null },
+  account: { id: 'acct-9', label: 'Card A', kind: 'card', personId: 'p1', last4: '0001', isDebt: true, inSpending: true, creditLimitCents: 500000, aprBp: null, purpose: 'personal' },
   history: [
     { asOf: '2026-09-30', balanceCents: 120000, source: 'statement', aprBp: 1999 },
     { asOf: '2026-10-31', balanceCents: 90000, source: 'statement', aprBp: 1999 },
@@ -313,7 +313,7 @@ describe('DebtDetail and LoansList agree', () => {
   it('a biweekly debt with a typed rate and no statements shows the same rate and payoff month in both', async () => {
     const terms = { accountId: 'acct-5', originalCents: null, openedOn: null, maturityOn: null, termMonths: null, paymentCents: 30000,
       paymentEvery: 'biweekly' as const, cosigned: false, updatedAt: '', updatedBy: '' }
-    const acct = { id: 'acct-5', label: 'Loan C', kind: 'external_debt' as const, personId: 'p1', last4: null, isDebt: true, inSpending: false, creditLimitCents: null, aprBp: null }
+    const acct = { id: 'acct-5', label: 'Loan C', kind: 'external_debt' as const, personId: 'p1', last4: null, isDebt: true, inSpending: false, creditLimitCents: null, aprBp: null, purpose: 'personal' as const }
     const detail: DebtDetailData = {
       account: acct, history: [{ asOf: '2026-10-31', balanceCents: 1_000_000, source: 'manual', aprBp: 1200 }],
       periods: [], payments: [], terms, latest: null, promos: [],

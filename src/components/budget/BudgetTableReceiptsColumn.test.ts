@@ -12,7 +12,7 @@ const CATS: Category[] = [
   { id: 'groceries', label: 'Groceries', color: null, sort: 10 },
   { id: 'fun', label: 'Fun', color: null, sort: 20 },
 ]
-const ACCOUNTS: Account[] = [{ id: 'a1', label: 'Checking A', kind: 'checking', personId: null, last4: '0001', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null }]
+const ACCOUNTS: Account[] = [{ id: 'a1', label: 'Checking A', kind: 'checking', personId: null, last4: '0001', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' }]
 const QUERY: TxnQuery = { from: '2026-10-01', to: '2026-10-31', person: 'all', scope: 'spending' }
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const A = hex(1)

@@ -8,7 +8,7 @@ import type { AssetRow, TaxProfile } from './types'
 const NOW = new Date(2026, 11, 2)
 const asset = (o: Partial<AssetRow> & { id: string }): AssetRow => ({
   ref: { kind: 'bank', id: o.id }, label: o.id, mask: null, assetType: 'investment', taxType: 'taxable', propertyKind: null, personId: 'p1',
-  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, ...o,
+  balanceCents: 0, asOf: '2026-12-01', stale: false, counted: true, canEdit: false, overridden: false, canWithdraw: true, withdrawSet: null, withdrawAutoWhy: null, rateBp: null, apyBp: null, business: false, ...o,
 })
 const debt = (o: Partial<DebtRow> & { accountId: string }): DebtRow => ({
   label: o.accountId, kind: 'card', last4: null, personId: 'p1', balanceCents: 0, asOf: '2026-12-01', source: 'statement',
@@ -200,14 +200,14 @@ describe('can\'t withdraw, saved rate and bank APY', () => {
   it('T-P17 parity: a bank APY of 4.25% on a cash column gives the same cell as a typed 4.25%', () => {
     const sav = asset({ id: 'sav', label: 'Graham Savings', assetType: 'savings', balanceCents: 500_000 })
     const d = debt({ accountId: 'd1', balanceCents: 120_000, aprBp: 0 })
-    const viaApy = cellFor(pair({ asset: { ...sav, apyBp: 425 }, debt: d, paymentCents: 10_000, typed: {} }))
+    const viaApy = cellFor(pair({ asset: { ...sav, apyBp: 425, business: false }, debt: d, paymentCents: 10_000, typed: {} }))
     const viaTyped = cellFor(pair({ asset: sav, debt: d, paymentCents: 10_000, typed: { returnPct: 4.25 } }))
     expect(viaApy.kind).toBe('net')
     expect(viaApy).toEqual(viaTyped)
     const noRate = cellFor(pair({ asset: sav, debt: d, paymentCents: 10_000, typed: {} }))
     expect(viaApy).not.toEqual(noRate)
     // a typed value still wins over the bank's APY
-    expect(cellFor(pair({ asset: { ...sav, apyBp: 425 }, debt: d, paymentCents: 10_000, typed: { returnPct: 12 } })))
+    expect(cellFor(pair({ asset: { ...sav, apyBp: 425, business: false }, debt: d, paymentCents: 10_000, typed: { returnPct: 12 } })))
       .toEqual(cellFor(pair({ asset: sav, debt: d, paymentCents: 10_000, typed: { returnPct: 12 } })))
   })
 
@@ -224,7 +224,7 @@ describe('can\'t withdraw, saved rate and bank APY', () => {
     expect(auto.kind).toBe('net')
     expect(auto).toEqual(explicit)
     // an APY on a retirement asset is ignored
-    expect(cellFor(pair({ asset: { ...a, apyBp: 425 }, debt: d, hh: young, typed: {} }))).toEqual(auto)
+    expect(cellFor(pair({ asset: { ...a, apyBp: 425, business: false }, debt: d, hh: young, typed: {} }))).toEqual(auto)
   })
 
   it('T-P19 in the grid a non-picked column uses its own saved rate', () => {

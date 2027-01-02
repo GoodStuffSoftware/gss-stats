@@ -58,13 +58,13 @@ afterEach(() => {
 })
 
 const BUDGET_ACCOUNTS: Account[] = [
-  { id: 'chk-1', label: 'Household checking', kind: 'checking', personId: null, last4: '0042', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null },
-  { id: 'chk-2', label: 'Spare checking', kind: 'checking', personId: null, last4: '0077', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null },
-  { id: 'card-1', label: 'Everyday card', kind: 'card', personId: null, last4: '0099', isDebt: true, inSpending: true, creditLimitCents: null, aprBp: null },
+  { id: 'chk-1', label: 'Household checking', kind: 'checking', personId: null, last4: '0042', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' },
+  { id: 'chk-2', label: 'Spare checking', kind: 'checking', personId: null, last4: '0077', isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' },
+  { id: 'card-1', label: 'Everyday card', kind: 'card', personId: null, last4: '0099', isDebt: true, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' },
 ]
 const acct = (over: Partial<BankAccountView> = {}): BankAccountView => ({
   id: 'ba-1', name: 'Everyday Checking', mask: '0042', type: 'depository', subtype: 'checking', sync: 'unmapped', accountId: null, syncFrom: null,
-  balanceCents: 123456, availableCents: 120000, limitCents: null, balanceAsOf: '2026-11-27T10:00:00Z', ...over,
+  balanceCents: 123456, availableCents: 120000, limitCents: null, balanceAsOf: '2026-11-27T10:00:00Z', purpose: null, ...over,
 })
 const item = (over: Partial<BankItemView> = {}, accounts: BankAccountView[] = [acct()]): BankItemView => ({
   id: 'it-1', institutionName: 'Example Bank', status: 'active', mine: true, newAccounts: false, lastOkAt: '2026-11-27T09:00:00Z',

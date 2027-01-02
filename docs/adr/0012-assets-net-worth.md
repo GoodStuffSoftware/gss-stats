@@ -6,6 +6,7 @@
   database); [ADR 0009](0009-bank-links-plaid.md) (a daily balance per linked account is now kept; see its amendment
   of the same date). One row added to [ADR 0005](0005-retire-bespoke-widgets.md)'s Exceptions, as ADR 0007 did.
 - **Amended by:** [ADR 0014](0014-whatif-net-per-pair.md) (decisions 4 and 5: the what-if's net gain or loss; decision 3: saved rates and can't-withdraw, migration 0014).
+- **Amended by:** [ADR 0015](0015-business-accounts.md) (a Business group in net worth; Compare leaves business assets out).
 
 ## Context
 

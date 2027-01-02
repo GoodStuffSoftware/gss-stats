@@ -87,7 +87,7 @@ describe('resolvePfcCategory', () => {
 })
 
 describe('classifyRow order: rule > history > Plaid > keyword', () => {
-  const acct: Account = { id: 'chk', label: 'Checking', kind: 'checking', personId: null, last4: null, isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null }
+  const acct: Account = { id: 'chk', label: 'Checking', kind: 'checking', personId: null, last4: null, isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal' }
   const row = (desc: string, amountCents = -2500) => ({ description: desc, amountCents, postedDate: '2026-11-20' })
   const rule = (key: string, category: string): MerchantRule => ({
     id: 'r1', merchantKey: key, storeNo: null, accountId: null, amountMinCents: null, amountMaxCents: null, setCategoryId: category, setKind: null,
