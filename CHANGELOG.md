@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.107.0] — 2027-01-01
+
 ### Changed
 
 - **Business rows are categorized apart.** Past household filings never file a business purchase, and business filings never file a household one.
