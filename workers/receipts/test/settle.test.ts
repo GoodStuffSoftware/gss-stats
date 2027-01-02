@@ -274,3 +274,24 @@ describe('what else sees a settled row', () => {
     expect(Z.SETTLE_TXN_SQL).not.toMatch(/\bnote\b|\bkind\s*=|amount_cents\s*=|posted_date\s*=/)
   })
 })
+
+describe('business accounts', () => {
+  it('neither settle nor auto-apply gives a business row a household category (ADR 0015)', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    const review = make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
+    const before = txnRow(review.txn)
+    expect((await run()).settled).toBe(0)
+    expect(txnRow(review.txn)).toEqual(before)
+    expect(matchStatus(review.match)).toBe('suggested')
+
+    const done = make({ txn: { account_id: 'biz', needs_review: 0, review_reason: null, category_id: null, category_source: 'none' } })
+    const at = '2026-12-05T10:00:00.000Z'
+    const stamp = '2026-12-05T10:00:01.000Z'
+    await db.d1.prepare(S.AUTO_LINK_SQL).bind(at, done.rcpt, done.txn, at).run()
+    await db.d1.prepare(S.AUTO_CATEGORY_SQL).bind('dining', stamp, done.txn, at, done.rcpt, at).run()
+    await db.d1.prepare(S.AUTO_AUDIT_SQL).bind('dining', stamp, done.txn).run()
+    expect(txnRow(done.txn).category_id).toBeNull()
+    expect(count('category_edits', `txn_id = '${done.txn}'`)).toBe(0)
+    expect(matchStatus(done.match)).toBe('applied')
+  })
+})

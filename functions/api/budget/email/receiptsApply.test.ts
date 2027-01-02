@@ -480,3 +480,16 @@ describe('query plans (the D1 read budget)', () => {
     noScan(db.explain(APPLY_UPDATE_SQL, [JSON.stringify([{ id: 'x', prev: NOW, stamp: NOW, cat: 'dining', mid: 1 }]), A]))
   })
 })
+
+describe('business accounts', () => {
+  it('links the receipt but never puts a household category on a business row (ADR 0015)', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    const t = autoTxn({ account_id: 'biz', needs_review: 1, review_reason: 'low_confidence' })
+    const r = receipt(1, CONN_A)
+    const m = match(r, t, { cat: 'shopping' })
+    const body = await json(await post({ items: [{ matchId: m, expectedUpdatedAt: NOW }] }))
+    expect(body.applied[0]).toMatchObject({ matchId: m, categorySet: false })
+    expect(txn(t).category_id).toBeNull()
+    expect(mstat(m)).toBe('applied')
+  })
+})

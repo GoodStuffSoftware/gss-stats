@@ -292,8 +292,8 @@ describe('historyRead: the shared read (rows to evidence, quoted literal, size c
     expect(sql).toContain(`'["made up o''grocer"]'`)
     // The SQL still runs, and finds the row by the key that holds the quote.
     const db = new DatabaseSync(':memory:')
-    db.exec('CREATE TABLE transactions (merchant_key TEXT, merchant_name TEXT, category_id TEXT, category_source TEXT, kind TEXT)')
-    db.exec("INSERT INTO transactions VALUES ('o''made-up', 'Made Up Grocer', 'groceries', 'manual', 'spend'), ('o''made-up', 'Made Up Grocer', 'groceries', 'manual', 'spend'), ('unrelated', 'Unrelated', 'dining', 'manual', 'spend')")
+    db.exec('CREATE TABLE transactions (merchant_key TEXT, merchant_name TEXT, category_id TEXT, category_source TEXT, kind TEXT, account_id TEXT); CREATE TABLE accounts (id TEXT PRIMARY KEY, purpose TEXT)')
+    db.exec("INSERT INTO transactions (merchant_key, merchant_name, category_id, category_source, kind) VALUES ('o''made-up', 'Made Up Grocer', 'groceries', 'manual', 'spend'), ('o''made-up', 'Made Up Grocer', 'groceries', 'manual', 'spend'), ('unrelated', 'Unrelated', 'dining', 'manual', 'spend')")
     expect(db.prepare(sql).all()).toEqual([expect.objectContaining({ merchant_key: "o'made-up", category_id: 'groceries', by_key: 1, n: 2 })])
   })
 

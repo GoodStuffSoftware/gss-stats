@@ -75,6 +75,7 @@ describe('0007 bank_txn_category', () => {
   it('has the history read use an index for the key lookup and for the name lookup', () => {
     const d = through6()
     d.exec(SQL_0007)
+    d.exec("ALTER TABLE accounts ADD COLUMN purpose TEXT NOT NULL DEFAULT 'personal'") // 0016, which the read needs
     const plan = (d.prepare(`EXPLAIN QUERY PLAN ${SQL.history}`).all() as { detail: string }[]).map((r) => r.detail).join('\n')
     expect(plan).toMatch(/idx_txn_merchant/)
     expect(plan).toMatch(/idx_txn_mname/)

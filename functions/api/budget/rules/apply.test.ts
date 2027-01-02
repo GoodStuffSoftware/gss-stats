@@ -109,3 +109,16 @@ describe('POST /api/budget/rules/apply', () => {
     expect(db.get<{ edited_by: string }>('SELECT edited_by FROM category_edits WHERE txn_id = ?', a)!.edited_by).toBe('user-a@example.com')
   })
 })
+
+describe('business accounts', () => {
+  it('a household rule leaves a business row alone (ADR 0015)', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    const home = paws()
+    const empty = paws({ account_id: 'biz' })
+    const manual = paws({ account_id: 'biz', category_id: 'gifts', category_source: 'manual' })
+    expect(await json(await apply({ merchantKeys: ['paws-and-claws'] }))).toEqual({ changed: 1 })
+    expect(row(home).category_id).toBe('pets')
+    expect(row(empty)).toMatchObject({ category_id: null, category_source: 'none' })
+    expect(row(manual)).toMatchObject({ category_id: 'gifts', category_source: 'manual' })
+  })
+})

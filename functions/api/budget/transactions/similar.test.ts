@@ -296,3 +296,17 @@ describe('POST', () => {
     expect(row(a)).toMatchObject({ category_id: 'fuel', category_source: 'manual' })
   })
 })
+
+describe('business accounts', () => {
+  it('only rows of the source row\'s purpose are listed or written (ADR 0015)', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    const { src, a, b, c } = ordinary()
+    const biz = shop({ account_id: 'biz', posted_date: '2026-10-10' })
+    expect((await json<SimilarResponse>(await get(src))).rows.map((r) => r.id)).toEqual([c, b, a])
+    await post({ sourceId: src, categoryId: 'fuel', items: [item(a), item(biz)] })
+    expect(row(a).category_id).toBe('fuel')
+    expect(row(biz)).toMatchObject({ category_id: 'shopping', category_source: 'rule', updated_at: STAMP })
+    expect(edits(biz)).toEqual([])
+    expect((await json<SimilarResponse>(await get(biz))).rows).toEqual([])
+  })
+})

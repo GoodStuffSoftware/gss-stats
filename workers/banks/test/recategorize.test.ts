@@ -843,10 +843,10 @@ describe('statement backlog across runs', () => {
 describe('the statement pass bound', () => {
   it('every cap constant is pinned', () => {
     expect({ STMT_WINDOW, STMT_ACCOUNTS_MAX, STMT_RULES_MAX, STMT_KEY_LOOKUPS_MAX, STMT_NAME_LOOKUPS_MAX, STMT_EVIDENCE_ENDS, STMT_MAX_QUERIES, STMT_ROWS_READ_MAX })
-      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_KEY_LOOKUPS_MAX: 12, STMT_NAME_LOOKUPS_MAX: 12, STMT_EVIDENCE_ENDS: 30, STMT_MAX_QUERIES: 7, STMT_ROWS_READ_MAX: 3684 })
+      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_KEY_LOOKUPS_MAX: 12, STMT_NAME_LOOKUPS_MAX: 12, STMT_EVIDENCE_ENDS: 30, STMT_MAX_QUERIES: 7, STMT_ROWS_READ_MAX: 5916 })
     expect(STMT_START).toEqual(['9999-99-99', 0])
     expect(stmtRowsReadMax()).toBe(STMT_ROWS_READ_MAX) // the worst case is computed from the caps
-    expect(STMT_ROWS_READ_MAX * 24).toBe(88416) // rows a day at the hourly slot
+    expect(STMT_ROWS_READ_MAX * 24).toBe(141984) // rows a day at the hourly slot
     expect(STMT_ROWS_READ_MAX * 24 / 5_000_000).toBeLessThan(0.02) // 1.77% of the 5M daily read budget
     expect([RECAT_READ_LIMIT, RECAT_BATCH, RECAT_MAX_WRITES, RECAT_MAX_QUERIES]).toEqual([2000, 100, 500, 10])
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + STMT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThanOrEqual(1000)
@@ -898,9 +898,10 @@ describe('the statement pass bound', () => {
   ORDER BY t.posted_date DESC, t.id LIMIT 2000`
   const norm = (s: string) => s.replace(/\s+/g, ' ').trim()
 
-  it('the synced candidate read is the 0.93.0 text except the index it names and the statement_end term', () => {
-    const expected = OLD_093.replace('INDEXED BY idx_txn_recat ', 'INDEXED BY idx_txn_recat_sync ').replace('WHERE t.kind IN', 'WHERE t.statement_end IS NULL AND t.kind IN')
-    expect(norm(CANDIDATES)).toBe(norm(expected))
+  it('the synced candidate read is the 0.93.0 text except the index it names and the statement_end term, plus the misfiled business branch', () => {
+    const [first, order] = OLD_093.replace('INDEXED BY idx_txn_recat ', 'INDEXED BY idx_txn_recat_sync ').replace('WHERE t.kind IN', 'WHERE t.statement_end IS NULL AND t.kind IN').split('ORDER BY ')
+    expect(norm(CANDIDATES).startsWith(norm(`SELECT * FROM (${first} UNION ALL SELECT`))).toBe(true)
+    expect(norm(CANDIDATES).endsWith(norm(`) ORDER BY ${order.replace(/t\./g, '')}`))).toBe(true)
   })
 
   it('on a mixed fixture the synced candidates are the rows 0.93.0 returned, in the same order; statement rows are not among them', () => {
@@ -938,6 +939,7 @@ describe('the query plans (synced candidates and the statement pass)', () => {
     const cand = plan(CANDIDATES, ENV)
     const candText = cand.join('\n')
     expect(cand.filter((l) => /^SCAN t\b/.test(l)), `CAND ${label}: ${candText}`).toEqual(['SCAN t USING INDEX idx_txn_recat_sync'])
+    expect(candText, `CAND ${label}`).toMatch(/SEARCH t USING INDEX idx_txn_account \(account_id=\?\)/) // the misfiled business branch
     expect(candText, `CAND ${label}`).toMatch(/SEARCH b USING INDEX idx_bank_txn_txn \(txn_id=\?\)/)
     expect(candText, `CAND ${label}`).toMatch(/SEARCH m USING (COVERING )?INDEX idx_match_txn \(txn_id=\?\)/)
     expect(candText, `CAND ${label}`).toMatch(/SEARCH e USING (COVERING )?INDEX idx_edits_txn \(txn_id=\?\)/)
@@ -962,7 +964,7 @@ describe('the query plans (synced candidates and the statement pass)', () => {
     expect(evid.filter((l) => l === 'CO-ROUTINE e'), `EVID ${label}: ${evidText}`).toHaveLength(4)
     expect(evidText, `EVID ${label}`).not.toMatch(/MATERIALIZE/)
     expect(evid.filter((l) => /SEARCH x USING/.test(l)), `EVID ${label}: ${evidText}`).toHaveLength(4) // first and last end of the key and of the name
-    expect(evid.filter((l) => /idx_txn_evid_key/.test(l)).every((l) => /SEARCH x USING COVERING INDEX idx_txn_evid_key \(merchant_key=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
+    expect(evid.filter((l) => /idx_txn_evid_key/.test(l)).every((l) => /SEARCH x USING (COVERING )?INDEX idx_txn_evid_key \(merchant_key=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
     expect(count(evidText, /idx_txn_evid_key/), `EVID ${label}`).toBe(2)
     expect(count(evidText, /idx_txn_evid_name/), `EVID ${label}`).toBe(2)
     expect(evid.filter((l) => /idx_txn_evid_name/.test(l)).every((l) => /SEARCH x USING (COVERING )?INDEX idx_txn_evid_name \(<expr>=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
@@ -1042,5 +1044,78 @@ describe('the worst-case run', () => {
     const sql = readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url).href), 'utf8').replace(/\s+/g, ' ')
     const where = EVIDENCE('').replace(/\s+/g, ' ')
     expect(sql.split(`WHERE ${where}`).length - 1).toBe(2) // idx_txn_evid_key and idx_txn_evid_name
+  })
+})
+
+// ---- business accounts (ADR 0015): only evidence and categories of the row's purpose ------------------------------------------------
+describe('business accounts', () => {
+  const editRow = (id: string) => run(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by)
+    VALUES (?, NULL, 'shopping', 'spend', 'spend', NULL, ?, 'owner@example.com')`, id, OLD)
+  beforeEach(() => {
+    run(`UPDATE accounts SET purpose = 'business' WHERE id = 'crd'`)
+    run(`INSERT INTO categories (id, label, sort) VALUES ('bu-supplies', 'Supplies', 200)`)
+  })
+  const onBusiness = (over: Over = {}, account = BA_CRD) => bankRow(ZEBRA, { account_id: 'crd', category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null, ...over }, { account })
+  const businessEvidence = (desc: string, n: number) => {
+    evidence(desc, 'bu-supplies', 'manual', n)
+    run(`UPDATE transactions SET account_id = 'crd' WHERE category_id = 'bu-supplies' AND account_id = 'chk'`)
+  }
+
+  it('business rows auto-filed with a household category are re-picked, and wait in Needs review when nothing fits', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const id = onBusiness()
+    await rec()
+    expect(row(id)).toMatchObject({ category_id: null, category_source: 'none', needs_review: 1, review_reason: 'low_confidence' })
+    const after = row(id)
+    await rec() // nothing left to clear
+    expect(row(id)).toEqual(after)
+  })
+
+  it('a business row takes its category from business filings only', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 5)
+    businessEvidence(ZEBRA, 2)
+    const id = onBusiness()
+    const home = bankRow(ZEBRA)
+    await rec()
+    expect(row(id).category_id).toBe('bu-supplies')
+    expect(row(home).category_id).toBe('shopping')
+  })
+
+  it('a manual or person-edited category on a business row is never changed or cleared', async () => {
+    const ids = [
+      onBusiness({ category_source: 'manual' }),
+      onBusiness({ category_source: 'manual', needs_review: 1, review_reason: 'low_confidence' }),
+      onBusiness({ updated_by: 'owner@example.com', needs_review: 1, review_reason: 'low_confidence' }),
+      onBusiness({ note: 'kept' }),
+      onBusiness(),
+      stmtRow(ZEBRA, { account_id: 'crd', category_id: 'shopping', category_source: 'manual', needs_review: 1 }),
+    ]
+    editRow(ids[4])
+    const before = snap(ids)
+    await rec()
+    await recS(ENV)
+    expect(snap(ids)).toEqual(before)
+  })
+
+  it('statement evidence ignores other-purpose entries', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 3)
+    businessEvidence(QUOKKA, 3)
+    const business = stmtRow(ZEBRA, { account_id: 'crd' })
+    const personal = stmtRow(QUOKKA)
+    const misfiled = stmtRow(ZEBRA, { account_id: 'crd', category_id: 'shopping', category_source: 'auto' })
+    await recS()
+    expect(row(business).category_id).toBeNull()
+    expect(row(personal).category_id).toBeNull()
+    expect(row(misfiled)).toMatchObject({ category_id: null, category_source: 'none', needs_review: 1 })
+  })
+
+  it('a history sample split across both purposes decides nothing', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 35)
+    businessEvidence(ZEBRA, 35)
+    const business = stmtRow(ZEBRA, { account_id: 'crd' })
+    const personal = stmtRow(ZEBRA)
+    await recS()
+    expect(row(business).category_id).toBeNull()
+    expect(row(personal).category_id).toBeNull()
   })
 })
