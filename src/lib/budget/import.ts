@@ -107,7 +107,7 @@ export async function planImportDetailed(req: ImportRequest, ctx: PlanContext, w
       known.add(id)
 
       const { mk, cat, confidence, flags } = classifyRow({ description: row.description, amountCents: row.amountCents, postedDate: row.postedDate, kindHint: row.kindHint },
-        account, accounts, rules, seenKeys, { history: ctx.history })
+        account, accounts, rules, seenKeys, { history: account.purpose === 'business' ? ctx.businessHistory : ctx.history })
 
       let txnDate = row.txnDate ?? null
       if (!txnDate && n.purchaseMmdd) {
@@ -178,6 +178,7 @@ export function extendContext(ctx: PlanContext, plan: ImportPlan): PlanContext {
     accounts: mergeById(ctx.accounts, plan.accounts),
     rules: mergeById(ctx.rules, plan.rules.filter((r) => !ctx.rules.some((x) => x.id === r.id && x.source === 'edit'))),
     history: ctx.history,
+    businessHistory: ctx.businessHistory,
     pairCandidates: [
       ...ctx.pairCandidates.map((c) => (c.pairId === null && partner.has(c.id) ? { ...c, pairId: partner.get(c.id)! } : c)),
       ...plan.txns.map(toCandidate),

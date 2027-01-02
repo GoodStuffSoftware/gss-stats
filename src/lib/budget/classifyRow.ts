@@ -10,6 +10,7 @@ import { SPENDING_KINDS } from './types'
 import { storeSplitReview } from './storeSplit'
 import { reviewFlags } from './review'
 import { PFC_CONFIDENCE } from './plaidCategory'
+import { purposeFits } from './business'
 
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)))
 
@@ -51,6 +52,10 @@ export function classifyRow(
   row: RowToClassify, account: Account, accounts: Account[], rules: readonly MerchantRule[], sameDayAmounts: Set<string>,
   extras: ClassifyExtras = {},
 ): RowClassification {
+  // The account's purpose: only rules and categories of that purpose apply (the caller passes the same purpose's history).
+  const purpose = account.purpose ?? 'personal'
+  const fitRules = rules.filter((r) => purposeFits(r.setCategoryId, purpose))
+  const fit = (id: string | null): string | null => (purposeFits(id, purpose) ? id : null)
   const n = normalizeDescription(row.description)
   const guess = classifyKind(n, row.amountCents, account, accounts, row.kindHint)
   const counterpartyKnown = n.counterpartyLast4 !== null && accounts.some((a) => a.id !== account.id && a.last4 === n.counterpartyLast4)
@@ -64,10 +69,10 @@ export function classifyRow(
   const hint = row.merchantHint ? merchantKey(normalizeDescription(row.merchantHint).clean) : null
   const hintKey = hint && !hint.aggregator && hint.key !== mk.key ? hint : null
   // 1. Rules: the description's key first, then the hint's.
-  let rule = matchRule(input, rules)
+  let rule = matchRule(input, fitRules)
   if (!rule && hintKey) {
     const hinted = { ...input, merchantKey: hintKey.key }
-    const r2 = matchRule(hinted, rules)
+    const r2 = matchRule(hinted, fitRules)
     if (r2) { input = hinted; rule = r2 }
   }
   // 2. History (a spending kind only; transfers, card payments and the like carry no category; a hidden merchant has no identity to look up).
@@ -75,14 +80,19 @@ export function classifyRow(
   const hit = !rule?.setCategoryId && SPENDING_KINDS.includes(guess.kind) && !mk.aggregator
     ? lookupHistory(extras.history, [mk.key, ...(hintKey ? [hintKey.key] : [])], [mk.name, ...(hintKey ? [hintKey.name] : [])])
     : null
-  const plaidId = !hit && extras.plaidCategoryId ? extras.plaidCategoryId : null
-  const autoCat = hit?.categoryId ?? plaidId ?? autoCategory(n.clean) ?? (guess.kind === 'fee' ? 'fees' : null)
-  const cat = categorize(input, rules, { kind: guess.kind, kindSource: guess.source, kindConfidence: guess.confidence, categoryId: autoCat,
+  const plaidId = !hit && extras.plaidCategoryId ? fit(extras.plaidCategoryId) : null
+  const autoCat = fit(hit?.categoryId ?? plaidId ?? autoCategory(n.clean) ?? (guess.kind === 'fee' ? 'fees' : null))
+  const cat = categorize(input, fitRules, { kind: guess.kind, kindSource: guess.source, kindConfidence: guess.confidence, categoryId: autoCat,
     ...(plaidId && autoCat === plaidId ? { categoryConfidence: PFC_CONFIDENCE } : {}) })
-  const split = storeSplitReview(input, cat.rule, rules)
+  const wrong = cat.categorySource !== 'manual' && !purposeFits(cat.categoryId, purpose)
+  if (wrong) { cat.categoryId = null; cat.categorySource = 'none' }
+  const split = storeSplitReview(input, cat.rule, fitRules)
   const confidence = clamp(cat.confidence + split.confidenceDelta)
-  const flags = reviewFlags({ ...cat, ...input, confidence, split, aggregator: mk.aggregator, counterpartyLast4: n.counterpartyLast4,
+  let flags = reviewFlags({ ...cat, ...input, confidence, split, aggregator: mk.aggregator, counterpartyLast4: n.counterpartyLast4,
     counterpartyKnown, postedDate: row.postedDate }, { sameDayAmounts })
+  // A business row with no business category waits in Needs review, where the hourly pass tries it again.
+  const unfiled = purpose === 'business' && cat.categoryId === null && cat.categorySource !== 'manual' && SPENDING_KINDS.includes(cat.kind)
+  if ((wrong || unfiled) && !flags.needsReview) flags = { needsReview: true, reason: 'low_confidence' }
   const usedHistory = hit !== null && cat.categorySource === 'auto' && cat.categoryId === hit.categoryId
   return { n, mk, cat, confidence, flags, historyTier: usedHistory ? hit.tier : null }
 }

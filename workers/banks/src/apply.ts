@@ -50,6 +50,8 @@ export interface State {
   removedFacts: Map<string, { touched: boolean; pairId: string | null }>
   /** What a person or a rule filed this update's merchants under before (history.ts); empty when the update inserts nothing. */
   history: History
+  /** The same evidence from business accounts: a row learns only from accounts of its own purpose. */
+  businessHistory: History
   /** The active Budget categories (id, label), read only when a row this update inserts has a Plaid category the classifier may use; else empty. */
   categories: Array<{ id: string; label: string }>
   /** D1 queries loadState issued (for the per-invocation budget). */
@@ -177,11 +179,11 @@ export const readsOf = (r: { meta?: unknown }): number => {
   return typeof n === 'number' && Number.isFinite(n) ? n : 0
 }
 
-export async function loadHistory(db: D1Database, texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): Promise<{ history: History; queries: number; rowsRead: number }> {
+export async function loadHistory(db: D1Database, texts: Iterable<string | null | undefined>, rules: readonly MerchantRule[]): Promise<{ history: History; businessHistory: History; queries: number; rowsRead: number }> {
   const args = historyArgs(texts, rules)
-  if (args === null) return { history: emptyHistory(), queries: 0, rowsRead: 0 }
+  if (args === null) return { history: emptyHistory(), businessHistory: emptyHistory(), queries: 0, rowsRead: 0 }
   const r = await db.prepare(SQL.history).bind(JSON.stringify(args.keys), JSON.stringify(args.names)).all<Row>()
-  return { history: historyFromRows(r.results ?? []), queries: 1, rowsRead: readsOf(r) }
+  return { history: historyFromRows(r.results ?? []), businessHistory: historyFromRows(r.results ?? [], 'business'), queries: 1, rowsRead: readsOf(r) }
 }
 
 export async function loadState(db: D1Database, itemId: string, norm: Normalized, now: Date): Promise<State> {
@@ -253,7 +255,7 @@ export async function loadState(db: D1Database, itemId: string, norm: Normalized
     queries++
     categories = (c.results ?? []).map((x) => ({ id: s(x.id), label: s(x.label) }))
   }
-  return { now, accounts, budgetAccounts, rules, mapped, candidates, removedFacts, history: h.history, categories, queries }
+  return { now, accounts, budgetAccounts, rules, mapped, candidates, removedFacts, history: h.history, businessHistory: h.businessHistory, categories, queries }
 }
 
 // ---- decide (no D1 access) ------------------------------------------------------------------------------------------
@@ -325,7 +327,7 @@ export async function decide(norm: Normalized, st: State): Promise<Plan> {
     const id = await dedupeKey({ accountId: acct.accountId, postedDate: t.postedDate, amountCents: t.amountCents, clean: '', occurrence: 0, bankRef: t.bankRef })
     const { n, mk, cat, confidence, flags } = classifyRow(
       { description: t.description, amountCents: t.amountCents, postedDate: t.postedDate, merchantHint: t.merchantName },
-      budget, st.budgetAccounts, st.rules, seenSameDay, { history: st.history, plaidCategoryId: resolvePfcCategory(t.pfc, st.categories) })
+      budget, st.budgetAccounts, st.rules, seenSameDay, { history: budget.purpose === 'business' ? st.businessHistory : st.history, plaidCategoryId: resolvePfcCategory(t.pfc, st.categories) })
     seenSameDay.add(sameDayKey(acct.accountId, t.postedDate, t.amountCents))
     const row: NewRow = {
       id, accountId: acct.accountId, bankAccountId: acct.id, plaidTxnId: t.plaidTxnId, bankRef: t.bankRef, ...fieldsOf(t),
