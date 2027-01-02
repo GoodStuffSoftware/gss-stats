@@ -102,8 +102,8 @@ const CANDIDATE_COLS = `t.id, t.account_id, t.posted_date, t.amount_cents, t.des
     t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at,
     b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version`
 const ENV_ACCOUNTS = `b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)`
-/** How far back a pass outside the daily slot looks for a just-marked account: an hour between slots plus a tick of slack, so a flip can be handled twice (harmless, idempotent). */
-export const MISFILED_RECENT_MS = 70 * 60_000
+/** How far back a pass outside the daily slot looks for a just-marked account: a day, so an account with more rows than RECAT_MAX_WRITES finishes at the following hourly slots. */
+export const MISFILED_RECENT_MS = 24 * 3_600_000
 /**
  * The rows of business accounts, synced or statement-loaded, that hold a household category the pass may take back (the unsettled ones are
  * in the first branch or the statement window). ?2 = 1 at the daily slot (every business account); otherwise only accounts marked Business

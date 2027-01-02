@@ -285,7 +285,9 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   rows (one more per write while both key indexes exist), the pessimistic figure is 4,044 (97,056 a day, 1.94%). Once a day, at the daily slot
   tick (10:50 UTC), the synced pass also reads every row of a business account to find household categories to take back, 2 rows each: about
   2,000 rows a day (0.04%) per 1,000 business-account rows. At the other runs it reads only the rows of an account marked Business in the last
-  70 minutes. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
+  24 hours, and one run writes at most 500 rows, so a larger account finishes at the following hourly slots. A synced business row with no
+  category is an unsettled row like any other: every run of the synced pass reads it again (about 6 rows, so 2.9% of the budget a day per
+  1,000 such rows at 24 runs, plus their history read) until it has a category. Business categories are what will settle them. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
   searches) is pinned before and after `ANALYZE`.
 - **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
   made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,

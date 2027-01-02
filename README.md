@@ -2901,7 +2901,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   `npx wrangler d1 execute gss-budget --local --file <file.sql>`. `--context` is required: it says where the load reads
   your rules and past purchases, so statement rows are categorized like bank-synced ones (rules, then how the same
   merchant was filed before, then the keyword map, then Needs review; Plaid's category is not used). `remote` or `local`
-  reads the production or local budget database once before planning (two read-only queries at most, nothing written,
+  reads the production or local budget database once before planning (three read-only queries at most, nothing written,
   and the tool prints counts only); `none` makes no read and plans from the seed's rules and the keyword map alone. If a
   read fails the tool stops before it writes any file. The tool refuses an output path inside a
   git work tree. Remote migrations and loads are run by hand by the owner, never by an agent or by CI. Exception: Mike delegated migrations 0004 (email receipts), 0005 (bank links) and 0006 (receipt photo uploads) to the agent lead, who applies each with a Time Travel bookmark first; 0007 (Plaid category columns, 0.93.0) is delegated the same way (Budget lead, 2026-12-02) to the release writer, who applies it at landing before the merge that deploys the Worker. The steps are in 0007's APPLY RULE header. 0014 (asset rates) is delegated the same way (Budget lead, 2026-12-10) to the release writer. 0015 (asset returns) is delegated the same way (Budget lead, 2026-12-12) to the release writer, who applies it by hand AFTER the merge is live (the assets read treats a missing table as no returns). 0016 (account purpose) is delegated like 0014 (Budget lead, 2027-01-01) to the release writer, who applies it before the merge. 0017 (the evidence index with the account) is delegated the same way (Budget lead, 2027-01-01) to the release writer, who applies it before the merge.
@@ -3057,7 +3057,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     character, a very long name): only a rule or the merchant's own past filings file it, never past purchases under the name or a keyword
     guess; otherwise it stays as it is. A full cycle over U statement rows still stuck takes about U/40 hours at best and U/12 at worst (formula in
     ADR 0009), not one run. One run reads at most 3,684 rows, so about 88,000 rows a day at most, 1.77% of the
-    5 million daily read budget; the synced pass no longer walks statement rows at all. Business accounts are checked for household
+    5 million daily read budget; the synced pass no longer walks statement rows at all. Business accounts are checked for automatic household
     categories once a day, and an account just marked Business within the hour. Either kind: it never changes a category set by
     hand, nor touches a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account).
     Rows synced before 0.93.0 get Plaid's category once per bank link by a read-only fetch, so the pass can re-categorize them.

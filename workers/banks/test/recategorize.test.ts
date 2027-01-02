@@ -1125,7 +1125,7 @@ describe('business accounts', () => {
   const markedBusiness = (account: string, at: string) => run(`UPDATE accounts SET purpose = 'business', purpose_at = ? WHERE id = ?`, at, account)
 
   it('outside the daily slot, an account marked Business long ago keeps its misfiled row', async () => {
-    markedBusiness('crd', '2026-12-06T10:54:00.000Z') // 71 minutes before
+    markedBusiness('crd', '2026-12-05T11:00:00.000Z') // 25 hours before
     const id = onBusiness()
     await rec(HOURLY)
     expect(row(id).category_id).toBe('shopping')

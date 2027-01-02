@@ -740,9 +740,16 @@ export async function applyRules(db: D1Database, merchantKeys: string[] | null, 
       if (res.rule.review) { review = 1; reason = wantReason }
       else if (review === 1 && (reason === null || SETTLED_BY_RULE.has(reason))) { review = 0; reason = null }
     }
+    // A row written here counts as a person's from now on (RECAT_GUARD), so the banks pass could never take back an automatic
+    // category of the other purpose: take it back here.
+    const unfit = res.categorySource === 'auto' && !purposeFits(res.categoryId, purpose)
+    if (unfit) {
+      if (review !== 1 || reason === null) reason = 'low_confidence'
+      review = 1
+    }
     changes.push({
       id: r.id, prev: r.updated_at, stamp: nextStamp(r.updated_at, now), old_cat: r.category_id, old_kind: r.kind, kind: res.kind,
-      kind_source: res.kindSource, cat: res.categoryId, cat_source: res.categorySource, rule_id: res.ruleId, debt: res.debtAccountId,
+      kind_source: res.kindSource, cat: unfit ? null : res.categoryId, cat_source: unfit ? 'none' : res.categorySource, rule_id: res.ruleId, debt: res.debtAccountId,
       conf: res.confidence, review, reason,
     })
   }
