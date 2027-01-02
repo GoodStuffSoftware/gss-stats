@@ -161,7 +161,7 @@ function optionalAccount(sp: URLSearchParams): string | undefined {
 }
 
 /** `sub` narrows a business Schedule C line to one category under it, or (the line's own id) to the rows filed on it. It is
- * only meaningful there; the line condition stays, so an id that is not under the line matches nothing. */
+ * only meaningful there; that the id is under the line is checked with the category (`assertDrill`). */
 function optionalSub(sp: URLSearchParams, purpose: AccountPurpose, category: string | undefined): string | undefined {
   const v = sp.get('sub')
   if (v === null || v === '') return undefined
@@ -321,6 +321,15 @@ export async function assertCategory(db: D1Database, categoryId: string | null |
   const hit = await db.prepare('SELECT archived FROM categories WHERE id = ?').bind(categoryId).first<{ archived: number }>()
   if (!hit) throw badRequest(`${field}: unknown category`)
   if (forWrite && Number(hit.archived) === 1) throw badRequest(`${field}: category is archived`)
+}
+
+/** A read's drill: the category must exist, and `sub` must be the line's own id or a category under it. */
+async function assertDrill(db: D1Database, q: { category?: string; sub?: string }): Promise<void> {
+  if (q.category === undefined) return
+  await assertCategory(db, q.category)
+  if (q.sub === undefined || q.sub === q.category) return
+  const hit = await db.prepare('SELECT 1 AS n FROM categories WHERE id = ? AND parent_id = ?').bind(q.sub, q.category).first()
+  if (!hit) throw badRequest('sub: unknown category')
 }
 
 /** The purpose of an account; one that is not there counts as personal. */
@@ -585,7 +594,7 @@ export function facetsOf(rows: Row[]): TxnFacets {
 // ---------- summary and list runners -------------------------------------------------------------
 
 export async function runSummary(db: D1Database, q: SummaryQuery): Promise<SummaryResponse> {
-  if (q.category !== undefined) await assertCategory(db, q.category)
+  await assertDrill(db, q)
   const ids = await accountIdsFor(db, q.person, q.purpose ?? 'personal')
   const bind = (b: Built) => db.prepare(b.sql).bind(...b.params)
   const { plan, out, needsLabels } = await withHold(async (hold) => {
@@ -622,7 +631,7 @@ export async function runSummary(db: D1Database, q: SummaryQuery): Promise<Summa
 }
 
 export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }): Promise<TxnPage> {
-  if (q.category !== undefined) await assertCategory(db, q.category)
+  await assertDrill(db, q)
   const ids = await accountIdsFor(db, q.person, q.purpose ?? 'personal')
   const idsJson = JSON.stringify(ids)
   // The filter choices ride on the first page only (no cursor), in the same batch: one extra read per load.

@@ -158,6 +158,12 @@ const LOAN_ID_RE = /^[A-Za-z0-9][\w.-]{0,63}$/
 export const LOAN_MARK_KEY = 'gssBudgetLoan'
 /** history.state key of the in-place debt step's own drillHistory instance. */
 export const DEBT_MARK_KEY = 'gssBudgetDebt'
+/** history.state key of the pie page visit an entry belongs to (see `leaveVisit`). */
+const VISIT_KEY = 'gssBudgetVisit'
+const visitOf = (st: unknown): number => {
+  const v = st && typeof st === 'object' ? (st as Record<string, unknown>)[VISIT_KEY] : undefined
+  return typeof v === 'number' ? v : 0
+}
 
 /** The in-place debt step read back from history.state: none or exactly one `{level:'debt', key}` with a plain id, else null. */
 export function parseDebtSteps(raw: unknown): DebtStep[] | null {
@@ -266,9 +272,10 @@ export function hasExplicitViewState(search: string, historyState: unknown): boo
 
 /** The state as a saved view. A path that cannot be saved (a key over the cap) is dropped; the whole block is kept under
  * the byte cap. */
-export function savedViewOfState(state: BudgetViewState, today: IsoDate): SavedView {
+export function savedViewOfState(state: BudgetViewState, today: IsoDate, pathPage: PiePage = state.page === 'business' ? 'business' : 'overview'): SavedView {
   const steps = realSteps(state.path).slice(0, PATH_LEVELS.length)
-  const pathOk = steps.every((s) => s.key.length > 0 && s.key.length <= VIEW_STEP_KEY_MAX)
+  // a Business drill path is saved only with the Business page: under any other page it would come back onto the Overview
+  const pathOk = (state.page === 'business' || pathPage !== 'business') && steps.every((s) => s.key.length > 0 && s.key.length <= VIEW_STEP_KEY_MAX)
   const preset = presetOf(state.from, state.to, today)
   return fitSavedView({
     tab: state.tab,
@@ -468,6 +475,13 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   // crosses its own entries; a deeper one re-marks the entry the user is on instead (drillHistory.ts `canGoBack`).
   let drillBlock = -1 // the spending depth when the debt step last pushed
   let debtBlock = -1 // the debt depth (0 or 1) when a spending level last pushed
+  // Each stay on a pie page is a "visit": what its entries allow going back through (the drill's base and the two blocks)
+  // is kept when it is left and put back when Back or Forward returns to it. A visit's entries carry its number in
+  // history.state (0, the one a section normally opens on, carries none).
+  let visit = visitOf(globalThis.history?.state)
+  let visits = visit
+  const leftVisits = new Map<number, { base: number; drillBlock: number; debtBlock: number }>()
+  const leaveVisit = () => void leftVisits.set(visit, { base: drill?.base ?? 0, drillBlock, debtBlock })
   const tracked = (onPush: () => void): HistoryLike => ({
     get state() {
       return globalThis.history.state
@@ -482,7 +496,7 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   if (getCurrentInstance() && globalThis.history && globalThis.window) {
     const copy = () => state.path.map((x) => ({ ...x }))
     const d = createDrillHistory<DrillStep>({
-      history: tracked(() => void (debtBlock = state.debt ? 1 : 0)),
+      history: tracked(() => void (debtBlock = state.page === 'overview' && state.debt ? 1 : 0)),
       drill: pushStep,
       popTo,
       path: copy,
@@ -600,14 +614,19 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   function syncPage(entryState: unknown) {
     const page = budgetPageOf(globalThis.location?.search ?? '')
     if (page === state.page) return
-    let swapped = false
+    let swapped: { base?: number } | null = null
     pageSwitching = true
     try {
       state.page = page
       if (isPiePage(page) && page !== pathPage) {
+        leaveVisit()
+        visit = visitOf(entryState)
+        const kept = leftVisits.get(visit)
+        drillBlock = kept?.drillBlock ?? -1
+        debtBlock = kept?.debtBlock ?? -1
         pathPage = page
         state.path = readSteps(entryState, parseDrillSteps) ?? []
-        swapped = true
+        swapped = { base: kept?.base }
       }
       const kept = page === 'loans' ? readSteps(entryState, parseLoanSteps, LOAN_MARK_KEY)?.[0] : undefined
       loanFrom.value = kept?.from ?? null
@@ -615,7 +634,7 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
     } finally {
       pageSwitching = false
     }
-    if (swapped) drill?.resume()
+    if (swapped) drill?.resume(swapped.base)
     if (state.page === 'loans') loanHist?.start()
   }
   /** Go to a page. A page change pushes ONE history entry (Back returns to the page as it was); `loan` opens that
@@ -627,6 +646,14 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
       if (page === 'loans' && open !== state.loan) state.loan = open
       return
     }
+    // the other pie page starts a new visit, with nothing of the one left in the way of its cuts
+    const swap = isPiePage(page) && page !== pathPage
+    if (swap) {
+      leaveVisit()
+      visit = ++visits
+      drillBlock = -1
+      debtBlock = -1
+    }
     pageSwitching = true
     try {
       // a loan opened from Overview remembers which debt view it came from, for the page's trail
@@ -635,15 +662,15 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
       if (loc && budgetSectionOpen(loc.search)) {
         const search = searchWithState(loc.search, { ...state, page })
         try {
-          globalThis.history.pushState(null, '', loc.pathname + search + loc.hash)
+          globalThis.history.pushState(visit ? { [VISIT_KEY]: visit } : null, '', loc.pathname + search + loc.hash)
         } catch {
           // history unavailable or sandboxed: the page still changes, the address just isn't kept up to date
         }
       }
       state.page = page
       state.loan = open
-      if (isPiePage(page) && page !== pathPage) {
-        pathPage = page
+      if (swap) {
+        pathPage = page as PiePage
         state.path = []
       }
     } finally {
@@ -750,5 +777,7 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
     state.tab = tab
     return true
   }
-  return { state, loanFrom, backToOverview, summaryQuery, txnQuery, readUrl, setRange, setPerson, pushStep, popTo, setGroupBy, setReviewOnly, setTab, setPage, setDebt, restoreView, applyLegacyTab, today }
+  /** The pie page `state.path` belongs to (for the saved view). */
+  const pathOwner = (): PiePage => pathPage
+  return { state, pathOwner, loanFrom, backToOverview, summaryQuery, txnQuery, readUrl, setRange, setPerson, pushStep, popTo, setGroupBy, setReviewOnly, setTab, setPage, setDebt, restoreView, applyLegacyTab, today }
 }

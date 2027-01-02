@@ -4,11 +4,11 @@
 // the word "Other", which is a real category's name); picking the bucket lists what it holds.
 import type { ChartConfiguration, ChartDataset } from 'chart.js'
 import type { PieSlice } from '../../components/charts/DrillPie.vue'
-import { isLineId } from './business'
+import { isBusinessCategory, isLineId } from './business'
 import { CATEGORY_PALETTE, categoryColor, OTHER_COLOR, paletteSlot, shadeOf } from './colors'
 import { formatAmount } from './tableModel'
 import type { Category, DebtSlice, SummaryResponse, SummarySlice } from './types'
-import type { DrillStep } from './viewState'
+import { realSteps, type DrillStep } from './viewState'
 
 export const MAX_SLICES = 12
 /** The bucket's slice key. */
@@ -54,7 +54,9 @@ export function purchaseLabel(s: SummarySlice, withStore: boolean, thisYear?: nu
 /**
  * The slices of one /summary answer. Only a positive net is drawn (refunds that exceed the spend are left to
  * the table). At the category level each slice has its category's colour; deeper down every slice is a shade
- * of the colour of the category being looked into, so the pie says where you are. `categories` is the list
+ * of the colour of the category being looked into, so the pie says where you are. Under a Business Schedule C
+ * line the slices are categories themselves (each in its own colour, as in the table; the rows filed on the line
+ * have the line's), and the purchases of one of them are shades of it. `categories` is the list
  * from /meta; `path` the current drill steps.
  */
 export function spendingSlices(
@@ -65,12 +67,14 @@ export function spendingSlices(
   groupBy: 'merchant' | 'account' = 'merchant',
 ): PieSlice[] {
   const positive = summary.slices.filter((s) => s.netCents > 0).sort((a, b) => b.netCents - a.netCents || a.key.localeCompare(b.key))
-  const parent = categoryColor(categories, path[0]?.key)
+  const underLine = groupBy === 'merchant' && !!path[0] && isLineId(path[0].key)
+  const child = underLine ? realSteps(path)[1]?.key : undefined
+  const parent = categoryColor(categories, isBusinessCategory(child) ? child : path[0]?.key)
   const slices: PieSlice[] = positive.map((s, i) => ({
     key: s.key,
     label: summary.level === 'purchase' ? purchaseLabel(s, groupBy === 'account') : s.label,
     value: s.netCents,
-    color: summary.level === 'category' ? categoryColor(categories, s.key) : shadeOf(parent, i),
+    color: summary.level === 'category' || (underLine && summary.level === 'merchant' && isBusinessCategory(s.key)) ? categoryColor(categories, s.key) : shadeOf(parent, i),
     detail: summary.level === 'purchase' ? undefined : plural(s.count, 'purchase', 'purchases'),
   }))
   const noun = summary.level === 'category' ? 'categories' : summary.level === 'purchase' ? 'purchases' : groupBy === 'account' ? 'accounts' : path[0] && isLineId(path[0].key) ? 'categories' : 'stores'

@@ -114,9 +114,11 @@ export interface DrillHistory<Step> {
   readonly session: string
   /** Adopt the entry the user is on as the top of this session, at the path's depth. Call once, when mounted. */
   start(): void
+  /** The depth below which entries are not ours to go back through (see the model above). */
+  readonly base: number
   /** The path was swapped for the one of the entry the user is on (another page's drill): adopt it. Unlike `start`, an
-   * entry this session already owns keeps the entries behind it usable. */
-  resume(): void
+   * entry this session already owns keeps the entries behind it usable, down to the `base` that page had when it was left. */
+  resume(base?: number): void
   /** The section is going away: take this session's mark off the entry the user is on. */
   end(): void
   /** The path changed (synchronously, in the same call that changed it). */
@@ -174,13 +176,16 @@ export function createDrillHistory<Step>(opts: DrillHistoryOptions<Step>): Drill
     start() {
       adopt()
     },
-    resume() {
+    get base() {
+      return base
+    },
+    resume(saved) {
       const ours = readMark(h.state, key)?.s === session
       adopt()
       expect = null
       settling = false
       forgotten = false
-      if (ours) base = 0
+      if (ours && saved !== undefined) base = saved // else the adopted depth: nothing behind it is gone back through
     },
     end() {
       if (readMark(h.state, key)?.s === session) h.replaceState(withoutMark(h.state, key), '')

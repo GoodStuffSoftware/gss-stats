@@ -39,7 +39,7 @@ const onNarrow = () => {
   narrow.value = !!narrowQuery?.matches
 }
 
-const { state, loanFrom, backToOverview, summaryQuery, txnQuery, readUrl, setRange, setPerson, pushStep, popTo, setGroupBy, setReviewOnly, setTab, setPage, setDebt, restoreView, applyLegacyTab, today: viewToday } =
+const { state, loanFrom, backToOverview, summaryQuery, txnQuery, readUrl, setRange, setPerson, pushStep, popTo, setGroupBy, setReviewOnly, setTab, setPage, setDebt, restoreView, applyLegacyTab, pathOwner, today: viewToday } =
   useBudgetViewState(props.today, () => defaultTabFor(!narrowQuery?.matches))
 
 // ── Access ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -92,7 +92,7 @@ let pendingStep: DrillStep | null = null // the saved second drill step, checked
 const viewSaver = createPrefsSaver<SavedView>(putServerView, VIEW_SAVE_DELAY_MS, undefined, undefined, sameSavedView)
 let viewSaverArmed = false
 let legacy: LegacyChoice = { tab: null, side: false } // the pre-0.83.0 Side by side / Show choice of this browser
-const currentView = computed(() => savedViewOfState(state, viewToday))
+const currentView = computed(() => savedViewOfState(state, viewToday, pathOwner()))
 watch(currentView, (v) => {
   if (viewSaverArmed) viewSaver.schedule(v)
 })
