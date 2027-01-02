@@ -87,7 +87,7 @@ describe('cursor', () => {
 describe('row mappers', () => {
   it('map every stored column to the contract shape', async () => {
     const acct = mapAccount(db.get('SELECT * FROM accounts WHERE id = ?', 'card-a')!)
-    expect(acct).toEqual({ id: 'card-a', label: 'Card A', kind: 'card', personId: 'pa', last4: '0003', isDebt: true, inSpending: true, creditLimitCents: 500_000, aprBp: 2199 })
+    expect(acct).toEqual({ id: 'card-a', label: 'Card A', kind: 'card', personId: 'pa', last4: '0003', isDebt: true, inSpending: true, creditLimitCents: 500_000, aprBp: 2199, purpose: 'personal' })
     const rule = mapRule(db.get("SELECT * FROM merchant_rules WHERE merchant_key = 'chain-x' AND store_no IS NULL")!)
     expect(rule).toMatchObject({ merchantKey: 'chain-x', storeNo: null, setCategoryId: 'groceries', review: true, reviewReason: 'ambiguous_store', source: 'seed', active: true })
     const txn = await getTxn(db.d1, (db.get<{ id: string }>("SELECT id FROM transactions WHERE store_no = '1001'")!).id)
@@ -108,6 +108,17 @@ describe('person -> account ids', () => {
     expect((await accountIdsFor(db.d1, 'pb')).sort()).toEqual(['chk-b', 'mtg'])
     expect(await accountIdsFor(db.d1, 'pa')).toContain('chk-a')
     expect(await accountIdsFor(db.d1, 'pa')).not.toContain('chk-b')
+  })
+  it('a purpose picks only that purpose; personal is the default (ADR 0015)', async () => {
+    db.exec("UPDATE accounts SET purpose = 'business' WHERE id = 'sav-a'")
+    expect(await accountIdsFor(db.d1, 'all')).not.toContain('sav-a')
+    expect(await accountIdsFor(db.d1, 'all', 'business')).toEqual(['sav-a'])
+  })
+  it('accountIdsFor uses idx_accounts_purpose', async () => {
+    await accountIdsFor(db.d1, 'pa', 'business')
+    const sql = db.statements.filter((s) => s.includes('FROM accounts WHERE purpose')).at(-1)!
+    const plan = db.explain(sql, ['pa', 'business']).join('\n')
+    expect(plan, plan).toContain('idx_accounts_purpose')
   })
   it('leaves archived accounts out and rejects an unknown person', async () => {
     db.exec("UPDATE accounts SET archived = 1 WHERE id = 'sav-a'")

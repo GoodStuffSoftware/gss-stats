@@ -132,6 +132,46 @@ describe('states', () => {
   })
 })
 
+describe('account purpose (ADR 0015)', () => {
+  const mapped = (over: Partial<BankAccountView> = {}) => acct({ sync: 'on', accountId: 'chk-1', purpose: 'personal', ...over })
+
+  it('owner sees Personal | Business and it sends purpose', async () => {
+    R('PATCH /api/budget/banks/accounts/ba-1', { body: { ok: true, accountId: 'chk-1' } })
+    await mountPage(status({ items: [item({}, [mapped()])] }))
+    expect(byId('banks-purpose').exists()).toBe(true)
+    expect(byId('banks-purpose-help').exists()).toBe(false)
+    R('GET /api/budget/banks/status', { body: status({ items: [item({}, [mapped({ purpose: 'business' })])] }) })
+    await byId('banks-purpose-business').trigger('click')
+    await flushPromises()
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ purpose: 'business' }])
+    expect(byId('banks-purpose-help').text()).toBe('Business accounts are left out of household spending.')
+  })
+
+  it('a purpose picked before the account is synced rides with the Sync switch', async () => {
+    R('PATCH /api/budget/banks/accounts/ba-1', { body: { ok: true, accountId: 'chk-2', created: false, syncFrom: null } })
+    await mountPage(status({ items: [item({}, [acct({ purpose: null })])] }))
+    expect(byId('banks-purpose').exists()).toBe(false)
+    await byId('banks-account-select').setValue('chk-2')
+    await byId('banks-purpose-business').trigger('click')
+    await flushPromises()
+    expect(calls.filter((c) => c.method === 'PATCH')).toEqual([])
+    await byId('banks-sync-on').trigger('click')
+    await flushPromises()
+    expect(calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ sync: 'on', accountId: 'chk-2', purpose: 'business' }])
+  })
+
+  it('viewer sees text only', async () => {
+    await mountPage(status({ items: [item({ mine: false }, [mapped({ purpose: 'business' })])] }))
+    expect(byId('banks-purpose').exists()).toBe(false)
+    expect(byId('banks-purpose-text').text()).toBe('Business')
+  })
+
+  it('a debt row has no purpose control', async () => {
+    await mountPage(status({ items: [item({}, [acct({ type: 'credit', subtype: 'credit card', sync: 'on', accountId: 'card-1', purpose: 'personal' })])] }))
+    expect(byId('banks-purpose').exists()).toBe(false)
+  })
+})
+
 describe('slot counter', () => {
   const FIXED = "Plaid's free plan allows 10 bank links for life. Unlinking a bank does not give its link back."
   const slotsOf = async (used: number, over: Partial<BanksStatus> = {}) => {

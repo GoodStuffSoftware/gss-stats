@@ -217,6 +217,11 @@ function accountOptions(row: BankAccountView): SelectOption[] {
   }))
   return [{ value: '', label: 'Choose an account', disabled: true }, ...own, { value: NEW_ACCOUNT, label: 'New account' }]
 }
+/** The read-only Budget account cell (not the link's owner, or the link is not live): the account's name, or a dash. */
+function readAccount(a: BankAccountView, value: string): string {
+  const found = props.accounts.find((x) => x.id === value)
+  return found ? accountOptionLabel(found) : a.accountId ? 'Budget account' : '—'
+}
 const COLUMNS: EditableColumn<BankAccountView>[] = [
   { key: 'name', label: 'Account', editor: null, cardLine: 1, minWidth: 160 },
   { key: 'mask', label: 'Last 4', editor: null, cardLine: 1, value: (r) => (r.mask ? `ending ${r.mask}` : '—'), minWidth: 90 },
@@ -536,7 +541,6 @@ onMounted(async () => {
             </select>
             <template v-if="picked(row) && !isDebtRow(row)">
               <SegmentedControl
-                v-if="item.mine && isLive(item)"
                 :model-value="purposeOf(row)"
                 :options="PURPOSE_OPTIONS"
                 :label="`Purpose of ${row.name}`"
@@ -544,9 +548,14 @@ onMounted(async () => {
                 data-testid="banks-purpose"
                 @update:model-value="(v: string) => setPurpose(row, v)"
               />
-              <span v-else-if="purposeOf(row) === 'business'" class="bp-muted" data-testid="banks-purpose-text">Business</span>
               <span v-if="purposeOf(row) === 'business'" class="bp-muted" data-testid="banks-purpose-help">Business accounts are left out of household spending.</span>
             </template>
+            </div>
+          </template>
+          <template #cell-budgetAccount="{ row, value }">
+            <div class="bp-account">
+              <span class="bp-static">{{ readAccount(row, value) }}</span>
+              <span v-if="row.purpose === 'business'" class="bp-muted" data-testid="banks-purpose-text">Business</span>
             </div>
           </template>
           <template #editor-sync="{ row, disabled, cardLayout }">

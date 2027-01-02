@@ -43,6 +43,14 @@ describe('sqlStr and sqlInt', () => {
   })
 })
 
+describe('account purpose (migration 0016)', () => {
+  it('account write never names purpose', () => {
+    const writes = renderPlanSql(full).split('\n').filter((l) => /\baccounts\b/.test(l) && /^(INSERT|UPDATE|REPLACE)\b/.test(l))
+    expect(writes.length).toBeGreaterThan(0)
+    for (const w of writes) expect(w).not.toMatch(/purpose/i)
+  })
+})
+
 describe('renderPlanSql', () => {
   it('keeps every statement under the 100 KB limit', () => {
     const enc = new TextEncoder()

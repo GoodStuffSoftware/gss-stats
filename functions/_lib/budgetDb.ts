@@ -169,7 +169,8 @@ function optionalCategory(sp: URLSearchParams): string | undefined {
 
 export function parseSummaryQuery(sp: URLSearchParams): SummaryQuery {
   const { from, to } = parseRange(sp)
-  const q: SummaryQuery = { from, to, person: parsePerson(sp), purpose: parsePurpose(sp) }
+  const q: SummaryQuery = { from, to, person: parsePerson(sp) }
+  if (parsePurpose(sp) === 'business') q.purpose = 'business'
   const category = optionalCategory(sp)
   const merchant = optionalText(sp, 'merchant', 80)
   const account = optionalAccount(sp)
@@ -187,7 +188,8 @@ export function parseTxnQuery(sp: URLSearchParams): TxnQuery & { limit: number }
   const { from, to } = parseRange(sp)
   const scope = sp.get('scope') ?? 'spending'
   if (scope !== 'spending' && scope !== 'all') throw badRequest('scope: expected spending or all')
-  const q: TxnQuery & { limit: number } = { from, to, person: parsePerson(sp), purpose: parsePurpose(sp), scope, limit: DEFAULT_LIMIT }
+  const q: TxnQuery & { limit: number } = { from, to, person: parsePerson(sp), scope, limit: DEFAULT_LIMIT }
+  if (parsePurpose(sp) === 'business') q.purpose = 'business'
   const category = optionalCategory(sp)
   const merchant = optionalText(sp, 'merchant', 80)
   const account = optionalAccount(sp)
