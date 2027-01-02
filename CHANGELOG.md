@@ -6,6 +6,8 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.108.0] — 2027-01-01
+
 ### Added
 
 - **Business categories.** Business purchases can be filed under the 2026 Schedule C lines, each with finer categories you add.
