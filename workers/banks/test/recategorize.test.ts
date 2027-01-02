@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createBudgetDb, type FakeBudgetDb } from '../../../functions/_lib/testing/budgetDb'
 import { merchantKey } from '../../../src/lib/budget/merchant'
 import { normalizeDescription } from '../../../src/lib/budget/normalize'
-import { OTHER_TICK_QUERIES, TICK_QUERY_BUDGET } from '../src/sync'
+import { OTHER_TICK_QUERIES, TICK_QUERY_BUDGET, dailySlotDue } from '../src/sync'
 import { SQL } from '../src/apply'
 import { HISTORY_SQL } from '../../../src/lib/budget/historyRead'
 import { SPENDING_KINDS } from '../../../src/lib/budget/types'
@@ -843,13 +843,19 @@ describe('statement backlog across runs', () => {
 describe('the statement pass bound', () => {
   it('every cap constant is pinned', () => {
     expect({ STMT_WINDOW, STMT_ACCOUNTS_MAX, STMT_RULES_MAX, STMT_KEY_LOOKUPS_MAX, STMT_NAME_LOOKUPS_MAX, STMT_EVIDENCE_ENDS, STMT_MAX_QUERIES, STMT_ROWS_READ_MAX })
-      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_KEY_LOOKUPS_MAX: 12, STMT_NAME_LOOKUPS_MAX: 12, STMT_EVIDENCE_ENDS: 30, STMT_MAX_QUERIES: 7, STMT_ROWS_READ_MAX: 4428 })
+      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_KEY_LOOKUPS_MAX: 12, STMT_NAME_LOOKUPS_MAX: 12, STMT_EVIDENCE_ENDS: 30, STMT_MAX_QUERIES: 7, STMT_ROWS_READ_MAX: 3684 })
     expect(STMT_START).toEqual(['9999-99-99', 0])
     expect(stmtRowsReadMax()).toBe(STMT_ROWS_READ_MAX) // the worst case is computed from the caps
-    expect(STMT_ROWS_READ_MAX * 24).toBe(106272) // rows a day at the hourly slot
+    expect(STMT_ROWS_READ_MAX * 24).toBe(88416) // rows a day: the statement pass runs only in the hourly slot (statementsDue, 24 runs)
     expect(STMT_ROWS_READ_MAX * 24 / 5_000_000).toBeLessThan(0.02) // 1.77% of the 5M daily read budget
     expect([RECAT_READ_LIMIT, RECAT_BATCH, RECAT_MAX_WRITES, RECAT_MAX_QUERIES]).toEqual([2000, 100, 500, 10])
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + STMT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThanOrEqual(1000)
+  })
+
+  it('the statement bound assumes 24 runs a day and the full misfiled check 1 (the ten-minute cron)', () => {
+    const ticks = Array.from({ length: 144 }, (_, i) => new Date(Date.UTC(2026, 11, 6, 0, i * 10)))
+    expect(ticks.filter(statementsDue)).toHaveLength(24)
+    expect(ticks.filter(dailySlotDue)).toHaveLength(1)
   })
 
   it('the statement SQL names its limits: three on the window, one on accounts, one on rules, four on the evidence read (two ends of two lookups)', () => {
@@ -964,8 +970,9 @@ describe('the query plans (synced candidates and the statement pass)', () => {
     expect(evid.filter((l) => l === 'CO-ROUTINE e'), `EVID ${label}: ${evidText}`).toHaveLength(4)
     expect(evidText, `EVID ${label}`).not.toMatch(/MATERIALIZE/)
     expect(evid.filter((l) => /SEARCH x USING/.test(l)), `EVID ${label}: ${evidText}`).toHaveLength(4) // first and last end of the key and of the name
-    expect(evid.filter((l) => /idx_txn_evid_key/.test(l)).every((l) => /SEARCH x USING (COVERING )?INDEX idx_txn_evid_key \(merchant_key=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
-    expect(count(evidText, /idx_txn_evid_key/), `EVID ${label}`).toBe(2)
+    // COVERING is required for the key ends: the read bound counts index entries only
+    expect(evid.filter((l) => /idx_txn_evid_key/.test(l)).every((l) => /SEARCH x USING COVERING INDEX idx_txn_evid_key_acct \(merchant_key=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
+    expect(count(evidText, /idx_txn_evid_key_acct/), `EVID ${label}`).toBe(2)
     expect(count(evidText, /idx_txn_evid_name/), `EVID ${label}`).toBe(2)
     expect(evid.filter((l) => /idx_txn_evid_name/.test(l)).every((l) => /SEARCH x USING (COVERING )?INDEX idx_txn_evid_name \(<expr>=\? AND category_id>\?\)/.test(l)), `EVID ${label}: ${evidText}`).toBe(true)
     expect(count(evidText, /SCAN [km] VIRTUAL TABLE INDEX/), `EVID ${label}`).toBe(2) // the two json_each lists
@@ -1045,12 +1052,19 @@ describe('the worst-case run', () => {
     const where = EVIDENCE('').replace(/\s+/g, ' ')
     expect(sql.split(`WHERE ${where}`).length - 1).toBe(2) // idx_txn_evid_key and idx_txn_evid_name
   })
+
+  it("migration 0017's index is idx_txn_evid_key plus account_id, with EVIDENCE('') word for word", () => {
+    const sql = readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0017_evid_key_account.sql', import.meta.url).href), 'utf8').replace(/\s+/g, ' ')
+    expect(sql).toContain('ON transactions (merchant_key, category_id, category_source, kind, account_id)')
+    expect(sql.split(`WHERE ${EVIDENCE('').replace(/\s+/g, ' ')}`).length - 1).toBe(1)
+  })
 })
 
 // ---- business accounts (ADR 0015): only evidence and categories of the row's purpose ------------------------------------------------
 describe('business accounts', () => {
-  // The misfiled rows are read in the hourly slot only.
-  const rec = (at = new Date('2026-11-27T12:05:00Z')) => recategorize(db.d1, ENV, at, { used: 0 })
+  // Every business account's misfiled rows are read at the daily slot tick.
+  const DAILY = new Date('2026-12-06T10:50:00Z')
+  const rec = (at = DAILY) => recategorize(db.d1, ENV, at, { used: 0 })
   const editRow = (id: string) => run(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by)
     VALUES (?, NULL, 'shopping', 'spend', 'spend', NULL, ?, 'owner@example.com')`, id, OLD)
   beforeEach(() => {
@@ -1103,16 +1117,35 @@ describe('business accounts', () => {
     const id = stmtRow(ZEBRA, { account_id: 'crd', category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null })
     await rec()
     expect(row(id).category_id).toBe('shopping')
-    await recategorize(db.d1, PROD, new Date('2026-11-27T12:05:00Z'), { used: 0 })
+    await recategorize(db.d1, PROD, DAILY, { used: 0 })
     expect(row(id)).toMatchObject({ category_id: null, category_source: 'none', needs_review: 1 })
   })
 
-  it('misfiled rows are read in the hourly slot only', async () => {
+  const HOURLY = new Date('2026-12-06T12:05:00Z')
+  const markedBusiness = (account: string, at: string) => run(`UPDATE accounts SET purpose = 'business', purpose_at = ? WHERE id = ?`, at, account)
+
+  it('outside the daily slot, an account marked Business long ago keeps its misfiled row', async () => {
+    markedBusiness('crd', '2026-12-06T10:54:00.000Z') // 71 minutes before
     const id = onBusiness()
-    await rec(NOW)
+    await rec(HOURLY)
     expect(row(id).category_id).toBe('shopping')
-    await rec()
+  })
+
+  it('the daily slot tick clears the misfiled rows of every business account', async () => {
+    markedBusiness('crd', OLD)
+    const id = onBusiness()
+    await rec(DAILY)
     expect(row(id).category_id).toBeNull()
+  })
+
+  it('an account just marked Business is cleared at the next hourly slot, and only that account', async () => {
+    markedBusiness('crd', '2026-12-06T11:35:00.000Z') // 30 minutes before
+    markedBusiness('chk', OLD)
+    const fresh = onBusiness()
+    const old = bankRow(ZEBRA, { category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null })
+    await rec(HOURLY)
+    expect(row(fresh).category_id).toBeNull()
+    expect(row(old).category_id).toBe('shopping')
   })
 
   it('statement evidence ignores other-purpose entries', async () => {
@@ -1125,6 +1158,20 @@ describe('business accounts', () => {
     expect(row(business).category_id).toBeNull()
     expect(row(personal).category_id).toBeNull()
     expect(row(misfiled)).toMatchObject({ category_id: null, category_source: 'none', needs_review: 1 })
+  })
+
+  it('the key ends sample by account within a category, and a cut lookup holding both purposes decides nothing', async () => {
+    evidence(ZEBRA, 'shopping', 'manual', 80)
+    run(`UPDATE transactions SET account_id = 'crd' WHERE rowid IN (SELECT rowid FROM transactions WHERE category_id = 'shopping' ORDER BY rowid LIMIT 40)`)
+    const [key] = (db.sqlite.prepare(STMT_EVIDENCE_SQL) as any).all(JSON.stringify([keyOf(ZEBRA).key]), '[]') as Array<Record<string, any>>
+    const accountsIn = (end: unknown) => (JSON.parse(String(end)) as unknown[][]).map((e) => e[3])
+    expect(accountsIn(key!.lo)).toEqual(Array(STMT_EVIDENCE_ENDS).fill('chk'))
+    expect(accountsIn(key!.hi)).toEqual(Array(STMT_EVIDENCE_ENDS).fill('crd'))
+    const business = stmtRow(ZEBRA, { account_id: 'crd' })
+    const personal = stmtRow(ZEBRA)
+    await recS()
+    expect(row(business).category_id).toBeNull()
+    expect(row(personal).category_id).toBeNull()
   })
 
   it('a history sample split across both purposes decides nothing', async () => {

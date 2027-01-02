@@ -17,7 +17,7 @@ all accounts.
    bank link's owner changes it, on the Banks page. A debt account stays personal in this release.
 2. Household spending, its pies, list and review count, and the Compare panel use personal accounts only. Net worth counts
    business balances in a separate Business group. A row's purpose is its account's, so changing an account rewrites no row.
-3. Business categories have two levels in the `categories` table (migration 0017): a parent is a federal Schedule C expense
+3. Business categories have two levels in the `categories` table (migration 0018): a parent is a federal Schedule C expense
    line (`sc-` ids, seeded, with `tax_line`), a child is a person's finer category (`bu-` ids, `parent_id` set). The id prefix
    is the purpose. No state names or rates.
 4. Automatic categorizing is partitioned by purpose: history evidence comes only from accounts of the row's purpose, a rule
@@ -29,6 +29,8 @@ all accounts.
    transactions table, year-to-date totals per Schedule C line and draws and contributions, built from the existing pie,
    table and range parts. Tax figures carry "An estimate, not tax advice." The page uses facts-only wording (ADR 0012
    decision 4).
+7. The key index behind history evidence holds the account (migration 0017), so decision 4 stays within the statement pass's read
+   bound ([ADR 0009](0009-bank-links-plaid.md)).
 
 ## Consequences
 
@@ -36,7 +38,7 @@ all accounts.
 - Until business categories exist, every business row waits uncategorized.
 - Business accounts are visible to every Budget person until a business allowlist is added.
 
-Built so far (stage 1): the purpose column, the owner's control, and the household and Assets reads. The Business page, business categories and migration 0017 are not built yet.
+Built so far (stage 1): the purpose column, the owner's control, and the household and Assets reads. The Business page, business categories and migration 0018 are not built yet.
 
 ## Rollback
 

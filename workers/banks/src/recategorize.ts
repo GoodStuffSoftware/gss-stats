@@ -14,7 +14,7 @@
 // along idx_txn_recat_stmt, newest first, and wraps to the newest when the window comes back short; so every stuck row is retried, the
 // older ones too, within the cycle bound in docs/adr/0009 (U/40 to U/12 runs for U stuck rows), and one run reads at most STMT_ROWS_READ_MAX
 // rows (stmtRowsReadMax). Every merchant gets the full order, whatever its size: STMT_EVIDENCE_SQL reads only the first and last
-// STMT_EVIDENCE_ENDS entries of its history in idx_txn_evid_key / idx_txn_evid_name (migration 0010). That is exact for a merchant with fewer
+// STMT_EVIDENCE_ENDS entries of its history in idx_txn_evid_key_acct (migration 0017) / idx_txn_evid_name (0010). That is exact for a merchant with fewer
 // than 2 x STMT_EVIDENCE_ENDS history rows and never gives a category the full history would not give; for a big merchant whose other
 // categories are many (EDGE-S in the ADR) it gives none, and a row whose lookup was cut short and stayed undecided is left as it is (no keyword
 // guess HISTORY_SQL might override; a rule still speaks; counted as cut_short in the log). One case it cannot read
@@ -44,7 +44,7 @@ import { BUSINESS_CAT_SQL, purposeFits } from '../../../src/lib/budget/business'
 import { RULES_SQL, historyFromEnds, type CutLookups } from '../../../src/lib/budget/historyRead'
 import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, readsOf, rulesOf, type QueryBudget } from './apply'
 import { log } from './log'
-import { OTHER_TICK_QUERIES } from './sync'
+import { OTHER_TICK_QUERIES, dailySlotDue } from './sync'
 
 /** The one Worker environment whose statement rows the pass may write (a sandbox Worker on the shared database never does). */
 export const RECAT_STMT_ENV = 'production'
@@ -67,10 +67,10 @@ export const STMT_EVIDENCE_ENDS = 30 // evidence entries read at each end of a l
 export const STMT_START: readonly [string, number] = ['9999-99-99', 0] // the cursor "before the newest"
 /** Queries one statement run makes at most: cursor, window, accounts + rules, evidence, cursor write, batch. */
 export const STMT_MAX_QUERIES = 7
-/** Rows read per run, worst case, from the caps (index entry 1, table row 1, an empty probe 1; see ADR 0009): cursor 2; window 80 index entries + 5 per row; accounts, rules (2 per rule); evidence: per lookup 2 ends x (ENDS + 1) entries, each an index entry and its table row (account_id; the purpose comes from the accounts already read), + 1 json_each row. */
+/** Rows read per run, worst case, from the caps (index entry 1, table row 1, an empty probe 1; see ADR 0009): cursor 2; window 80 index entries + 5 per row; accounts, rules (2 per rule); evidence: per key lookup 2 ends x (ENDS + 1) covering index entries of idx_txn_evid_key_acct (it holds account_id) + 1 json_each row, per name lookup twice that (each entry's table row, for account_id). */
 export const stmtRowsReadMax = (): number => 2 + (2 * STMT_WINDOW + 5 * STMT_WINDOW + 1) + (STMT_ACCOUNTS_MAX + 1) + 2 * (STMT_RULES_MAX + 1)
-  + (STMT_KEY_LOOKUPS_MAX + STMT_NAME_LOOKUPS_MAX) * (4 * (STMT_EVIDENCE_ENDS + 1) + 1) + 2 + 6 * STMT_WINDOW
-export const STMT_ROWS_READ_MAX = 4428
+  + STMT_KEY_LOOKUPS_MAX * (2 * (STMT_EVIDENCE_ENDS + 1) + 1) + STMT_NAME_LOOKUPS_MAX * (4 * (STMT_EVIDENCE_ENDS + 1) + 1) + 2 + 6 * STMT_WINDOW
+export const STMT_ROWS_READ_MAX = 3684
 
 const KINDS = SPENDING_KINDS.map((k) => `'${k}'`).join(',')
 /** The review reasons a category settles. Every other reason (possible_duplicate, transfer_to_unknown_account, ...) waits for a person. */
@@ -102,14 +102,17 @@ const CANDIDATE_COLS = `t.id, t.account_id, t.posted_date, t.amount_cents, t.des
     t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at,
     b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version`
 const ENV_ACCOUNTS = `b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)`
+/** How far back a pass outside the daily slot looks for a just-marked account: an hour between slots plus a tick of slack, so a flip can be handled twice (harmless, idempotent). */
+export const MISFILED_RECENT_MS = 70 * 60_000
 /**
  * The rows of business accounts, synced or statement-loaded, that hold a household category the pass may take back (the unsettled ones are
- * in the first branch or the statement window). Reads every business-account row, so it runs in the hourly slot only (?2 = 1); a statement
- * row belongs to the production Worker. Plaid's fields come from the row's own sync mapping only.
+ * in the first branch or the statement window). ?2 = 1 at the daily slot (every business account); otherwise only accounts marked Business
+ * since ?3 (now - MISFILED_RECENT_MS), so a flip is handled at the next hourly slot and an idle run reads only the business rows of
+ * accounts. A statement row belongs to the production Worker. Plaid's fields come from the row's own sync mapping only.
  */
 const MISFILED = `SELECT ${CANDIDATE_COLS.replace(/b\.(pfc_\w+)/g, "CASE WHEN b.role = 'inserted' THEN b.$1 END AS $1")}
   FROM accounts p CROSS JOIN transactions t INDEXED BY idx_txn_account ON t.account_id = p.id LEFT JOIN bank_txns b ON b.txn_id = t.id
-  WHERE ?2 = 1 AND p.purpose = 'business' AND t.category_id IS NOT NULL AND NOT ${BUSINESS_CAT_SQL('t.category_id')}
+  WHERE p.purpose = 'business' AND (?2 = 1 OR p.purpose_at >= ?3) AND t.category_id IS NOT NULL AND NOT ${BUSINESS_CAT_SQL('t.category_id')}
     AND NOT (t.needs_review = 1 AND COALESCE(t.review_reason, '') IN (${REASONS}))
     AND ((t.statement_end IS NULL AND b.role = 'inserted' AND b.state = 'live' AND ${ENV_ACCOUNTS})
       OR (t.statement_end IS NOT NULL AND ?1 = '${RECAT_STMT_ENV}'))
@@ -158,23 +161,23 @@ export const STMT_WINDOW_SQL = `SELECT w.rid, t.id, t.account_id, t.posted_date,
 export const STMT_ACCOUNTS_SQL = `${SQL.accounts} LIMIT ${STMT_ACCOUNTS_MAX + 1}`
 /** The active rules for the statement part: RULES_SQL walking the partial index of active rules, capped. More than STMT_RULES_MAX rows skips the part. */
 export const STMT_RULES_SQL = `${RULES_SQL.replace('FROM merchant_rules WHERE', 'FROM merchant_rules INDEXED BY idx_rules_merchant WHERE')} LIMIT ${STMT_RULES_MAX + 1}`
-/** One end of a lookup's evidence range: its first (dir '') or last (' DESC') STMT_EVIDENCE_ENDS entries, in the evidence index's column order (so no sort), as a JSON array of [rowid, category_id, category_source, account_id]. */
-const ENDS = (idx: string, match: string, dir: '' | ' DESC'): string => `(SELECT json_group_array(json_array(e.rid, e.category_id, e.category_source, e.account_id))
+/** One end of a lookup's evidence range: its first (dir '') or last (' DESC') STMT_EVIDENCE_ENDS entries, in the evidence index's column order (so no sort; acct: idx_txn_evid_key_acct's order includes account_id), as a JSON array of [rowid, category_id, category_source, account_id]. */
+const ENDS = (idx: string, match: string, dir: '' | ' DESC', acct: boolean): string => `(SELECT json_group_array(json_array(e.rid, e.category_id, e.category_source, e.account_id))
     FROM (SELECT x.rowid AS rid, x.category_id, x.category_source, x.account_id FROM transactions x INDEXED BY ${idx}
       WHERE ${match} AND ${EVIDENCE('x.')}
-      ORDER BY x.category_id${dir}, x.category_source${dir}, x.kind${dir}, x.rowid${dir} LIMIT ${STMT_EVIDENCE_ENDS}) e)`
+      ORDER BY x.category_id${dir}, x.category_source${dir}, x.kind${dir}, ${acct ? `x.account_id${dir}, ` : ''}x.rowid${dir} LIMIT ${STMT_EVIDENCE_ENDS}) e)`
 /**
  * The history evidence for the statement pass: per lookup (?1 = JSON array of merchant keys, ?2 = JSON array of shown names in
- * storeNameKey form), the first and the last STMT_EVIDENCE_ENDS entries of its range in idx_txn_evid_key / idx_txn_evid_name (migration
- * 0010), so the read per lookup is bounded however many rows the merchant has. historyFromEnds tallies lo + hi; see ADR 0009 "Amended 0.94.0"
+ * storeNameKey form), the first and the last STMT_EVIDENCE_ENDS entries of its range in idx_txn_evid_key_acct (key, migration 0017) /
+ * idx_txn_evid_name (name, 0010), so the read per lookup is bounded however many rows the merchant has. historyFromEnds tallies lo + hi; see ADR 0009 "Amended 0.94.0"
  * for when that equals HISTORY_SQL's tally (a merchant with fewer than 2 x STMT_EVIDENCE_ENDS evidence rows: always; else the decision is
  * never a category HISTORY_SQL would not give, and a split merchant may stay undecided).
  */
-export const STMT_EVIDENCE_SQL = `SELECT 1 AS by_key, k.value AS v, ${ENDS('idx_txn_evid_key', 'x.merchant_key = k.value', '')} AS lo,
-    ${ENDS('idx_txn_evid_key', 'x.merchant_key = k.value', ' DESC')} AS hi FROM json_each(?1) k
+export const STMT_EVIDENCE_SQL = `SELECT 1 AS by_key, k.value AS v, ${ENDS('idx_txn_evid_key_acct', 'x.merchant_key = k.value', '', true)} AS lo,
+    ${ENDS('idx_txn_evid_key_acct', 'x.merchant_key = k.value', ' DESC', true)} AS hi FROM json_each(?1) k
   UNION ALL
-  SELECT 0, m.value, ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', '')},
-    ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', ' DESC')} FROM json_each(?2) m`
+  SELECT 0, m.value, ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', '', false)},
+    ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', ' DESC', false)} FROM json_each(?2) m`
 
 type Row = Record<string, unknown>
 const str = (v: unknown): string => String(v)
@@ -251,9 +254,9 @@ function planUpdate(db: D1Database, r: Row, c: Ctx, keyOnly = false): D1Prepared
     review ? 1 : 0, reason, nextStamp(str(r.updated_at), c.at), str(r.kind))
 }
 
-/** Re-categorize this Worker's synced candidate rows, and in the hourly slot the misfiled business rows. Returns the number of rows written. The unsettled statement rows are `recategorizeStatements`'. */
+/** Re-categorize this Worker's synced candidate rows, and the misfiled business rows: all once a day, a just-flipped account at any run. Returns the number of rows written. The unsettled statement rows are `recategorizeStatements`'. */
 export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }): Promise<number> {
-  const cand0 = await db.prepare(CANDIDATES).bind(environment, statementsDue(now) ? 1 : 0).all<Row>()
+  const cand0 = await db.prepare(CANDIDATES).bind(environment, dailySlotDue(now) ? 1 : 0, new Date(now.getTime() - MISFILED_RECENT_MS).toISOString()).all<Row>()
   const cand = cand0.results ?? []
   budget.used += 1
   let rowsRead = readsOf(cand0)

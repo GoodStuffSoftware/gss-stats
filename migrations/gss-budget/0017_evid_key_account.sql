@@ -1,0 +1,24 @@
+-- Database gss-budget, binding BUDGET_DB. Keeps the banks Worker's hourly statement pass within its read bound after business accounts
+-- (docs/adr/0009-bank-links-plaid.md "Amended 0.94.0 (capped statement pass)", docs/adr/0015-business-accounts.md). The pass now reads each
+-- evidence entry's account_id (to keep household and business filings apart), and idx_txn_evid_key (0010) has no account_id, so every key
+-- entry also read its table row. idx_txn_evid_key_acct is the same index with account_id last: the key ends read index entries only again.
+-- STMT_EVIDENCE_SQL names it in INDEXED BY and orders by its columns (category_id, category_source, kind, account_id, rowid), so no sort.
+-- The WHERE text must equal EVIDENCE in workers/banks/src/recategorize.ts exactly (a test pins it), else INDEXED BY fails.
+-- APPLY RULE: by hand at landing, never in CI, while nobody edits Budget: a Time Travel bookmark first
+-- (npx wrangler d1 time-travel info gss-budget), one `migrations list` read showing only 0017_evid_key_account.sql pending (anything else
+-- pending: stop, `migrations apply` applies every pending file), one read of `SELECT COUNT(*) FROM transactions`, then apply, BEFORE the
+-- merge to main (the new Worker's statement part names this index; without it that part fails and logs, the synced part is unaffected).
+-- Never a probe sweep over production. gss-budget is shared by Preview and Production.
+-- Additive: one new index. No table, column, constraint or existing index changes. idx_txn_evid_key stays: a Worker rolled back to 0.106.x
+-- names it in INDEXED BY. A later release drops it.
+-- D1 budget: the build reads every transactions row once (about COUNT rows read) and writes one entry per evidence row (manual- or
+-- rule-filed spending rows); go ahead only when COUNT is well under what is left of the day's 5,000,000 row reads. Ongoing: every evidence
+-- row keeps one more index entry, written on insert and delete and on an update that changes category_id, category_source, kind,
+-- merchant_key or account_id (while both key indexes exist, a rule-filed write writes one entry more than before).
+CREATE INDEX IF NOT EXISTS idx_txn_evid_key_acct ON transactions (merchant_key, category_id, category_source, kind, account_id)
+  WHERE category_source IN ('manual','rule') AND category_id IS NOT NULL AND kind IN ('spend','refund','fee');
+--
+-- ROLLBACK (not a second .sql file: wrangler applies every .sql in this directory). Deploy a Worker on 0.106.x first (this release's
+-- statement part names the index; dropping it under that Worker fails the statement part). Then as ONE batch:
+--   DROP INDEX idx_txn_evid_key_acct;
+--   DELETE FROM d1_migrations WHERE name = '0017_evid_key_account.sql';

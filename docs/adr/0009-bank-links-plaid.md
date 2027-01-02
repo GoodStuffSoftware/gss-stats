@@ -237,9 +237,11 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   take, logged as `stopped`; the rest of the window follows next run).
 - **The evidence read.** One query, `STMT_EVIDENCE_SQL`, for every taken row's merchant: per merchant key and per shown name, the first and
   the last `STMT_EVIDENCE_ENDS` (30) entries, in index order, of that merchant's history evidence (a spending row a person or a rule filed:
-  `category_source IN ('manual','rule')`, a category, `kind IN ('spend','refund','fee')`), from two partial indexes added by 0010:
-  `idx_txn_evid_key (merchant_key, category_id, category_source, kind)` and `idx_txn_evid_name (lower(merchant_name), category_id,
-  category_source, kind)`, whose WHERE text equals `EVIDENCE` in `recategorize.ts` (a test pins the two against each other). The read per
+  `category_source IN ('manual','rule')`, a category, `kind IN ('spend','refund','fee')`), from two partial indexes:
+  `idx_txn_evid_key_acct (merchant_key, category_id, category_source, kind, account_id)` (migration 0017) and
+  `idx_txn_evid_name (lower(merchant_name), category_id, category_source, kind)` (0010), each read in its own column order. Their WHERE text
+  equals `EVIDENCE` in `recategorize.ts` (a test pins them against each other). `idx_txn_evid_key` (0010, the same without `account_id`)
+  stays until a later release, for a rolled-back Worker. The read per
   lookup is two index range ends with a LIMIT, so it does not grow with the merchant. `historyFromEnds` tallies the two ends (deduped by
   rowid) and the unchanged `lookupHistory`/`unambiguous` decide, so every merchant now gets rules, then history, then keywords: there is no
   "too big" rules-only path any more (`STMT_MERCHANT_ROWS_MAX`, the size check, `big_rows`/`big_lookups` are gone).
@@ -275,16 +277,16 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   overridden is not said, a rule still files, the log counts it) and pins EDGE-N with a made-up rule whose display name is
   double-spaced (the folded form agrees, the double-spaced form files nothing, a keyword is not said, the row's own key evidence and an own-key
   rule still decide).
-- **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 4,428 rows read a run
+- **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 3,684 rows read a run
   (`STMT_ROWS_READ_MAX`, computed from the caps by `stmtRowsReadMax`: index entry 1, table row 1, an empty probe 1): cursor 2, window 281,
-  accounts 101, rules 802, evidence 24 x 125 per run (per key or name lookup 1 + 2 x 31 x 2: each entry reads its index entry and its table
-  row for the account; the purpose comes from the accounts already read), cursor write 2, batch 240. 24 runs a day is 106,272 rows, 2.13% of
-  the 5M daily budget. The key evidence index is no longer covering since the purpose rule (it has no account column); counting the table rows
-  the window and the guarded UPDATEs touch and the evidence-index writes for rule-filed rows, the pessimistic figure is 4,748 (113,952 a day,
-  2.28%). In the hourly slot the synced pass also reads every row of a business account to find household categories to take back, 2 rows
-  each, uncapped: about 48,000 rows a day (1% of the budget) per 1,000 business-account rows. Every cap is a
-  constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence searches) is pinned
-  before and after `ANALYZE`.
+  accounts 101, rules 802, evidence 12 x 63 per key lookup (1 + 2 x 31, covering `idx_txn_evid_key_acct`, migration 0017, which holds the
+  account) and 12 x 125 per name lookup (each entry's table row, for the account), cursor write 2, batch 240. 24 runs a day is 88,416 rows,
+  1.77% of the 5M daily budget. Counting the table rows the window and the guarded UPDATEs touch and the evidence-index writes for rule-filed
+  rows (one more per write while both key indexes exist), the pessimistic figure is 4,044 (97,056 a day, 1.94%). Once a day, at the daily slot
+  tick (10:50 UTC), the synced pass also reads every row of a business account to find household categories to take back, 2 rows each: about
+  2,000 rows a day (0.04%) per 1,000 business-account rows. At the other runs it reads only the rows of an account marked Business in the last
+  70 minutes. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
+  searches) is pinned before and after `ANALYZE`.
 - **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
   made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,
   and the plan was the pinned one of that time (four `SEARCH x USING COVERING INDEX idx_txn_evid_*`, no sort, no scan of `transactions`). Local D1 reports no

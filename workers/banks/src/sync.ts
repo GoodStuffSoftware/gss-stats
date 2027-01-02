@@ -19,6 +19,11 @@ export function latestSlotMs(now: Date): number {
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) + DAILY_SYNC_SLOT_UTC_MINUTES * 60_000
   return now.getTime() >= today ? today : today - 86_400_000
 }
+/** The one cron tick a day in the daily slot (the ten-minute cron's 10:50 UTC tick). The misfiled-business check runs over every business account only here. */
+export const dailySlotDue = (now: Date): boolean => {
+  const m = now.getUTCHours() * 60 + now.getUTCMinutes()
+  return m >= DAILY_SYNC_SLOT_UTC_MINUTES && m < DAILY_SYNC_SLOT_UTC_MINUTES + 10
+}
 export const CLAIM_WINDOW_MS = 15 * 60_000
 export const RECONNECT_WINDOW_MS = 24 * 3_600_000
 export const PICK_LIMIT = 3

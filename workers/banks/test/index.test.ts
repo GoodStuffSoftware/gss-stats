@@ -291,6 +291,22 @@ describe('a pass with 2,500 statement candidates (production, minute 5)', () => 
     expect(stamped()).toBe(2 * STMT_WINDOW)
   })
 
+  it('the daily slot tick (10:50 UTC) with nothing inserted runs the synced part, which clears a misfiled business row and logs it', async () => {
+    const lines: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.join(' ')))
+    run(`INSERT INTO accounts (id, label, kind, purpose, purpose_at) VALUES ('biz', 'Business Checking', 'checking', 'business', '2026-11-01T00:00:00.000Z')`)
+    run(`INSERT INTO transactions (id, account_id, import_id, posted_date, amount_cents, description, merchant_key, merchant_name, kind, kind_source, category_id,
+       category_source, confidence, needs_review, included, updated_at, updated_by, statement_end)
+       VALUES (?, 'biz', 'imp-stmt', '2026-11-20', -700, 'QQ BIZ', 'qq-biz', 'Qq Biz', 'spend', 'auto', 'shopping', 'auto', 90, 0, 1, '2026-11-20T10:00:00.000Z', 'tool:build-load-sql', '2026-11-30')`,
+      'biz-row'.padEnd(32, '0'))
+    const e: Env = { ...env, BUDGET_DB: fdb.d1, PLAID_ENV: 'production', BANKS_TOKEN_KEY: secret(btoa('0123456789abcdef0123456789abcdef')), PLAID_CLIENT_ID: secret('c'), PLAID_SECRET: secret('s') }
+    await handleScheduled(e, { now: () => new Date('2026-12-02T10:50:00Z') })
+    expect(recategorize).toHaveBeenCalledTimes(1)
+    expect(recategorizeStatements).not.toHaveBeenCalled()
+    expect(fdb.get<{ category_id: string | null }>(`SELECT category_id FROM transactions WHERE account_id = 'biz'`)!.category_id).toBeNull()
+    expect(lines.filter((l) => l.includes('"event":"recategorize"'))).toHaveLength(1)
+  })
+
   it('the same pass at minute 30 (nothing inserted) does not run, so no statement row is written', async () => {
     const e: Env = { ...env, BUDGET_DB: fdb.d1, PLAID_ENV: 'production', BANKS_TOKEN_KEY: secret(btoa('0123456789abcdef0123456789abcdef')), PLAID_CLIENT_ID: secret('c'), PLAID_SECRET: secret('s') }
     await handleScheduled(e, { now: () => new Date('2026-12-02T05:30:00Z') })
