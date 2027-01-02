@@ -672,7 +672,7 @@ export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year:
  * The three transactions reads behind one /business answer, all over the business account ids (`idsJson`). `lines` is the
  * Business pie's own statement, so the table and the pie agree over the same range. `moves` takes the transfers, payments and
  * money back from RETURN_WINDOW_DAYS before the range to its end; shapeBusinessYear keeps the ones in the range, so a January
- * return of a December payment comes off the new year's draws. The pair is a primary key lookup. The `+` on `kind` in all
+ * return of a December payment comes off the new year's draws. The pair and the row's spending line (as `lines` keys it) are primary key lookups. The `+` on `kind` in all
  * three keeps a year's read on the account index (business rows only), not the kind index, which would walk the household's
  * rows of the year too.
  */
@@ -685,7 +685,7 @@ export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): 
       params,
     },
     moves: {
-      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, t.kind, t.debt_account_id, (p.id IS NULL AND ((t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) OR (t.kind = 'transfer_external' AND t.amount_cents > 0))) AS unlinked FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN (${PAYMENT_SQL}) AND COALESCE(pa.purpose, 'personal') = 'personal')) AND t.included = 1 AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
+      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, t.kind, t.debt_account_id, COALESCE(c.parent_id, t.category_id) AS line_key, (p.id IS NULL AND ((t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) OR (t.kind = 'transfer_external' AND t.amount_cents > 0))) AS unlinked FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id LEFT JOIN categories c ON c.id = t.category_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN (${PAYMENT_SQL}) AND COALESCE(pa.purpose, 'personal') = 'personal')) AND t.included = 1 AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
       // From before January 1, so a return early in the year finds the payment it reverses.
       params: [returnLookbackFrom(from), to, idsJson],
     },
@@ -708,7 +708,7 @@ export async function runBusinessYear(db: D1Database, q: { year: number; person:
     grossReceiptsCents: Number((receipts.results[0] as Row | undefined)?.cents ?? 0),
     moveRows: moves.results.map((r) => ({
       id: str(r.id), date: str(r.posted_date), amountCents: Number(r.amount_cents), label: str(r.label), accountId: str(r.account_id),
-      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose), unlinked: Number(r.unlinked) === 1, kind: str(r.kind), debtAccountId: strOrNull(r.debt_account_id),
+      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose), unlinked: Number(r.unlinked) === 1, kind: str(r.kind), debtAccountId: strOrNull(r.debt_account_id), lineKey: strOrNull(r.line_key),
     })),
   })
 }

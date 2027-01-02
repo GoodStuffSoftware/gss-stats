@@ -482,6 +482,16 @@ describe('query plans (the D1 read budget)', () => {
 })
 
 describe('business accounts', () => {
+  it('the list shows the mapped line and the purpose on a business row only', async () => {
+    db.exec("INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')")
+    const work = autoTxn({ account_id: 'biz' })
+    const home = autoTxn()
+    match(receipt(1, CONN_A), work, { cat: 'shopping' })
+    match(receipt(2, CONN_A), home, { cat: 'shopping' })
+    const rows = (await db.d1.prepare(LIST_MATCHES_SQL).bind(JSON.stringify(db.all<{ id: string }>('SELECT id FROM receipts').map((r) => r.id))).all<{ txn_id: string; account_purpose: string }>()).results
+    expect(new Map(rows.map((r) => [r.txn_id, r.account_purpose]))).toEqual(new Map([[work, 'business'], [home, 'personal']]))
+  })
+
   it('business row gets the mapped line', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
     const t = autoTxn({ account_id: 'biz', needs_review: 1, review_reason: 'low_confidence' })

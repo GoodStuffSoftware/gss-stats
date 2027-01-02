@@ -482,6 +482,13 @@ describe('auto-apply (off at launch)', () => {
     expect(db.get('SELECT new_category_id, edited_by FROM category_edits WHERE txn_id = ?', t)).toEqual({ new_category_id: 'fuel', edited_by: 'script:receipts' })
     expect(S.AUTO_CATEGORY_SQL + S.AUTO_LINK_SQL + S.AUTO_AUDIT_SQL).not.toMatch(/\bnote\b/)
   })
+  it('a business row takes the Schedule C line, with one audit row for the line', async () => {
+    db.exec("INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')")
+    const { t, proposals } = await eligible('fuel', { account_id: 'biz' })
+    expect(await S.autoApplyMatches(d1(), proposals, NOW, { enabled: true })).toBe(1)
+    expect(txn(t)).toMatchObject({ category_id: 'sc-car', category_source: 'auto' })
+    expect(db.all('SELECT new_category_id FROM category_edits WHERE txn_id = ?', t)).toEqual([{ new_category_id: 'sc-car' }])
+  })
   it('a row that already has a category is linked but its category is kept', async () => {
     const { r, t, proposals } = await eligible('fuel', { category_id: 'dining', category_source: 'auto' })
     expect(await S.autoApplyMatches(d1(), proposals, NOW, { enabled: true })).toBe(1)

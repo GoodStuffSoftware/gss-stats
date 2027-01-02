@@ -8,7 +8,7 @@ const CATEGORIES = [
   { id: 'bu-flyers', label: 'Flyers', taxLine: null },
 ]
 const move = (n: number, amountCents: number, pairPurpose: string | null): YearMoveRow => ({
-  id: String(n), date: '2026-11-01', amountCents, label: 'Move', accountId: 'biz-a', pairAccountId: pairPurpose ? 'other' : null, pairPurpose, unlinked: false, kind: 'transfer', debtAccountId: null,
+  id: String(n), date: '2026-11-01', amountCents, label: 'Move', accountId: 'biz-a', pairAccountId: pairPurpose ? 'other' : null, pairPurpose, unlinked: false, kind: 'transfer', debtAccountId: null, lineKey: null,
 })
 const shape = (moveRows: YearMoveRow[]) => shapeBusinessYear({
   year: 2026, from: '2026-01-01', to: '2026-12-31', lineRows: [], categories: CATEGORIES, grossReceiptsCents: 0, moveRows,
@@ -83,6 +83,17 @@ describe('business year to date', () => {
       expect([back('2026-03-31').drawsCents, back('2026-03-31').movesCount], kind).toEqual([0, 2])
       expect([back('2026-04-01').drawsCents, back('2026-04-01').movesCount], kind).toEqual([400, 1])
     }
+  })
+
+  it('a refund or income row returns a draw only under the same name, whatever its case and spacing', () => {
+    const back = (paid: string, got: string) => shape([
+      { ...move(1, -400, null), date: '2026-03-01', kind: 'loan_payment', label: paid },
+      { ...move(2, 400, null), date: '2026-03-02', kind: 'income', label: got },
+    ]).drawsCents
+    expect(back('Example Card', '  EXAMPLE   card ')).toBe(0)
+    expect(back('Example Card', 'Example Client')).toBe(400)
+    expect(back('', '')).toBe(400)
+    expect(back('Example Card', '')).toBe(400)
   })
 
   it('carries the unlinked mark onto the move', () => {

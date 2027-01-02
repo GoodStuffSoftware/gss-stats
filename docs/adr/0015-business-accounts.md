@@ -31,8 +31,10 @@ all accounts.
    business account with no linked other side is a contribution, marked in the list; re-kinded Income it counts as gross
    receipts. A payment of the same amount going back the other way on the same account
    within 30 days (a bounce or a refund) comes off the draw or contribution it reverses, marked returned. The money back
-   may be stored as a payment or loan advance, or, for a draw, as a refund or income; a refund or income row still counts
-   in expenses or gross receipts as its kind. The 30 days reach into the year before, so a January return of a December
+   may be stored as a payment or loan advance, or, for a draw, as a refund or income. A refund or income row counts as a
+   return only under the payment's name (merchant, else description; case and spacing ignored), so client pay and shop
+   refunds of the same amount stay what they are. A matched one is counted once: it comes off the draw and is left out of
+   the year's gross receipts and expense lines. The month pie and lists run no match and still net such a refund. The 30 days reach into the year before, so a January return of a December
    payment comes off the new year's draws, which can then be below zero. Otherwise a loan
    advance or overdraft move into a business account is in no bucket: it is borrowing or bank cover, not a transfer the
    owner made or money the business earned. Gross receipts, draws and contributions leave out rows

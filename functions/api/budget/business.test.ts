@@ -164,7 +164,7 @@ describe('GET /api/budget/business', () => {
     expect(await months()).toEqual(before)
   })
 
-  it('a payment returned as a refund or income comes off draws, and keeps counting as its kind', async () => {
+  it('a payment returned as a refund or income comes off draws, and counts only there', async () => {
     const pay = (cents: number, kind: 'loan_payment' | 'refund' | 'income', date: string): string => biz(cents, { kind, merchant_name: 'Payment', posted_date: date })
     const first = pay(-5_000, 'loan_payment', '2026-11-01')
     const asRefund = pay(5_000, 'refund', '2026-11-03')
@@ -175,7 +175,37 @@ describe('GET /api/budget/business', () => {
     expect(y.moves.map((m) => [m.id, m.type, m.returned])).toEqual([
       [asIncome, 'draw', true], [second, 'draw', false], [asRefund, 'draw', true], [first, 'draw', false],
     ])
-    expect([y.drawsCents, y.totalCents, y.grossReceiptsCents]).toEqual([0, -5_000, 6_777])
+    expect([y.drawsCents, y.totalCents, y.grossReceiptsCents]).toEqual([0, 0, 777])
+  })
+
+  const drawTo = (cents: number): string => biz(-cents, { kind: 'loan_payment', merchant_name: 'Example Card Co', posted_date: '2026-11-01' })
+
+  it('a client payment of the same amount as a draw stays in gross receipts', async () => {
+    drawTo(5_000)
+    biz(5_000, { kind: 'income', merchant_name: 'Example Client', posted_date: '2026-11-05' })
+    const y = await read()
+    expect([y.drawsCents, y.grossReceiptsCents, y.movesCount]).toEqual([5_000, 5_000, 1])
+  })
+
+  it('a shop refund of the same amount as a draw stays an expense refund', async () => {
+    drawTo(5_000)
+    filed(-9_000, 'sc-office')
+    filed(5_000, 'sc-office', { kind: 'refund', merchant_name: 'Example Shop', posted_date: '2026-11-05' })
+    const y = await read()
+    expect(line(y, 'sc-office')).toMatchObject({ netCents: 4_000, count: 2 })
+    expect([y.drawsCents, y.totalCents]).toEqual([5_000, 4_000])
+  })
+
+  it('a bounce under the same name offsets the draw and leaves its expense line', async () => {
+    drawTo(5_000)
+    drawTo(300)
+    filed(-100, 'bu-flyers')
+    filed(5_000, 'bu-flyers', { kind: 'refund', merchant_name: 'EXAMPLE CARD  CO', posted_date: '2026-11-05' })
+    filed(300, 'fuel', { kind: 'refund', merchant_name: 'Example Card Co', posted_date: '2026-11-05' }) // its category's only row
+    const y = await read()
+    expect(line(y, 'sc-advertising')).toMatchObject({ netCents: 100, count: 1 })
+    expect(line(y, 'fuel')).toBeUndefined()
+    expect([y.drawsCents, y.totalCents]).toEqual([0, 100])
   })
 
   it('a January return finds a December payment up to 30 days before it, not 31', async () => {

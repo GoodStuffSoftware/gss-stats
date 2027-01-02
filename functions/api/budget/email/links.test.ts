@@ -290,6 +290,21 @@ describe('email/links: suggestions', () => {
     expect(await res.text()).not.toContain('Shop A')
   })
 
+  it('a suggestion on a business row names the Schedule C line, and a household row keeps its category', async () => {
+    conn(CONN_A, A, SECRET_SUB)
+    db.exec("INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')")
+    const home = insertTxn(db)
+    const work = insertTxn(db, { account_id: 'biz' })
+    suggestedReceipt('r0000000000000001', CONN_A, MSG_A, 'Shop A')
+    suggestedReceipt('r0000000000000002', CONN_A, MSG_B, 'Shop B')
+    matchWith('r0000000000000001', home, { proposed: 'shopping' })
+    matchWith('r0000000000000002', work, { proposed: 'shopping' })
+    const body = await (await post(A, { txnIds: [home, work] }, 'fields')).json() as { suggestions: Record<string, Array<{ proposedCategoryId: string; proposedCategoryLabel?: string; proposedLabel?: string }>> }
+    expect(JSON.stringify(body.suggestions[work])).toMatch(/sc-supplies.*Line 22 · |Line 22 · .*sc-supplies/)
+    expect(JSON.stringify(body.suggestions[home])).toContain('shopping')
+    expect(JSON.stringify(body.suggestions[home])).not.toContain('sc-supplies')
+  })
+
   it('the suggestions read is a keyed lookup: no scan of the receipt tables or the match table', () => {
     const plan = db.explain(SUGGESTIONS_SQL, [JSON.stringify([testTxnId(1)]), A]).join('\n')
     expect(plan, plan).not.toMatch(/SCAN (receipt_matches|receipts|receipt_items|email_connections|categories)/)

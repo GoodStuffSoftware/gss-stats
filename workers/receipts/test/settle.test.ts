@@ -279,11 +279,8 @@ describe('business accounts', () => {
   it('a business row settles on a Schedule C line or not at all, and never takes a household category (ADR 0015)', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
     const review = make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
-    await run()
-    expect(String(txnRow(review.txn).category_id ?? 'sc-')).toMatch(/^sc-/)
-    // the household candidate read is untouched: the business one differs only in which accounts it takes
-    expect(Z.BUSINESS_CANDIDATES_SQL).not.toBe(Z.RESOLVE_CANDIDATES_SQL)
-    expect(Z.BUSINESS_CANDIDATES_SQL.replace('t.account_id IN (', 't.account_id NOT IN (')).toBe(Z.RESOLVE_CANDIDATES_SQL)
+    expect((await run()).settled).toBe(1)
+    expect(txnRow(review.txn).category_id).toBe('sc-meals')
 
     const done = make({ txn: { account_id: 'biz', needs_review: 0, review_reason: null, category_id: null, category_source: 'none' } })
     const at = '2026-12-05T10:00:00.000Z'
@@ -296,7 +293,7 @@ describe('business accounts', () => {
     expect(matchStatus(done.match)).toBe('applied')
   })
 
-  it('a personal row never takes a business category, and a business row is not a settle candidate', async () => {
+  it('a personal row never takes a business category, and the candidate read marks a business row', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
     db.exec(`INSERT INTO categories (id, label, sort) VALUES ('bu-supplies', 'Supplies', 200)`)
     const home = make({ txn: { needs_review: 0, review_reason: null, category_id: null, category_source: 'none' } })
@@ -305,7 +302,26 @@ describe('business accounts', () => {
     await db.d1.prepare(S.AUTO_CATEGORY_SQL).bind('bu-supplies', '2026-12-05T10:00:01.000Z', home.txn, at, home.rcpt, at).run()
     expect(txnRow(home.txn).category_id).toBeNull()
     const biz = make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
-    const found = await db.d1.prepare(Z.RESOLVE_CANDIDATES_SQL).bind('2026-01-01', null, 90, 200).all<{ txn_id: string }>()
-    expect(found.results.map((r) => r.txn_id)).not.toContain(biz.txn)
+    const found = await db.d1.prepare(Z.RESOLVE_CANDIDATES_SQL).bind('2026-01-01', null, 90, 200).all<{ txn_id: string; business: number }>()
+    expect(found.results.find((r) => r.txn_id === biz.txn)?.business).toBe(1)
+  })
+
+  const READS = /idx_txn_review|FROM receipts |FROM receipt_items|FROM categories|FROM merchant_rules WHERE active/
+  const reads = () => db.statements.filter((q) => q.trimStart().startsWith('SELECT') && READS.test(q))
+
+  it('one candidate read covers both purposes, and business rows alone read no rules or history', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
+    db.statements.length = 0
+    expect((await run()).settled).toBe(1)
+    expect(reads()).toEqual([Z.RESOLVE_CANDIDATES_SQL, S.ITEMS_SQL, 'SELECT id FROM categories WHERE archived = 0'])
+    make()
+    make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
+    db.statements.length = 0
+    expect((await run()).settled).toBe(2)
+    expect(db.statements.filter((q) => q.includes('idx_txn_review'))).toEqual([Z.RESOLVE_CANDIDATES_SQL])
+    db.statements.length = 0
+    await run()
+    expect(db.statements).toEqual([Z.RESOLVE_CANDIDATES_SQL])
   })
 })
