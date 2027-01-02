@@ -192,8 +192,37 @@ describe('Business page', () => {
     const w = await mountAt()
     const moves = w.findComponent(BusinessYear).get('[data-testid="year-moves"]').text()
     expect(moves).toContain('Owner draw, to an account not linked')
-    expect(moves).not.toContain('Contribution, to')
+    expect(moves).not.toContain('Contribution, from')
+    expect(moves).toContain('Move') // the row's description
   })
+
+  it('money in from an account that is not linked says so', async () => {
+    yearAnswer = { ...YEAR, moves: [{ ...YEAR.moves[1], unlinked: true, label: 'Example Client' }] }
+    const w = await mountAt()
+    const moves = w.findComponent(BusinessYear).get('[data-testid="year-moves"]').text()
+    expect(moves).toContain('Contribution, from an account not linked')
+    expect(moves).toContain('Example Client')
+  })
+
+  it('the year is read again only for an edit dated in it, once for a burst; a note never', async () => {
+    const w = await mountAt()
+    const reads = () => fetchMock.mock.calls.filter((c) => String(c[0]).includes('/api/budget/business')).length
+    const table = w.findComponent(BudgetTable)
+    const wait = async () => {
+      await new Promise((r) => setTimeout(r, 1100))
+      await settle()
+    }
+    const edit = (postedDate?: string) => table.vm.$emit('edited', { txnId: 't1', ruleApplied: false, reapplied: 0, postedDate })
+    const before = reads()
+    edit('2025-03-01')
+    await wait()
+    expect(reads()).toBe(before)
+    edit('2026-03-01')
+    edit('2026-03-02')
+    edit() // several rows at once
+    await wait()
+    expect(reads()).toBe(before + 1)
+  }, 15_000)
 
   it('a year with nothing shows zeros; another year and a person ask again; the household page has no year', async () => {
     yearAnswer = { ...YEAR, lines: YEAR.lines.map((l) => ({ ...l, netCents: 0, count: 0 })), totalCents: 0, grossReceiptsCents: 0, moves: [], movesCount: 0, drawsCents: 0, contributionsCents: 0 }

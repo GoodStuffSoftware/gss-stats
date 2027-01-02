@@ -27,7 +27,9 @@ all accounts.
 5. A transfer between a business and a personal account is an owner draw (out of business) or contribution (into business),
    derived at read time from the business side; it is neither household spending nor a business expense. A card or loan
    payment paired between the two purposes counts the same way. A debt account is never business, so a debt payment from a
-   business account is a draw, as is a card or loan payment from one with no linked other side.
+   business account is a draw, as is a card or loan payment from one with no linked other side. An outside transfer into a
+   business account with no linked other side is a contribution, marked in the list; re-kinded Income it counts as gross
+   receipts. Gross receipts leave out rows switched off.
 6. A Business page shows business spending by month (drill pie by Schedule C line, then category, then purchase), the
    transactions table, year-to-date totals per Schedule C line and draws and contributions, built from the existing pie,
    table and range parts. Tax figures carry "An estimate, not tax advice." The page uses facts-only wording (ADR 0012

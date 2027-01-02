@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // The Business page's year (ADR 0015): totals by Schedule C line, then owner draws and contributions, from one GET
-// /api/budget/business per year and person (and again after an edit in the list, `refreshKey`). Built from EditableTable,
+// /api/budget/business per year and person (and again after an edit of a row in that year, `edited`). Built from EditableTable,
 // SegmentedControl and a facts `dl`: no new widget type. The year is this page's own; the date range above never narrows it.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchBusinessYear } from '../../lib/budget/clientRead'
 import { formatAmount, formatDate } from '../../lib/budget/tableModel'
 import type { Account, BusinessMoveType, BusinessYearResponse, IsoDate, PersonFilter } from '../../lib/budget/types'
@@ -10,7 +10,7 @@ import { todayIso } from '../../lib/budget/viewState'
 import EditableTable, { type EditableColumn } from '../table/EditableTable.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
 
-const props = defineProps<{ person: PersonFilter; accounts: Account[]; firstDate: IsoDate | null; refreshKey: number; today?: IsoDate }>()
+const props = defineProps<{ person: PersonFilter; accounts: Account[]; firstDate: IsoDate | null; today?: IsoDate }>()
 
 const thisYear = computed(() => Number((props.today ?? todayIso()).slice(0, 4)))
 const year = ref(thisYear.value)
@@ -44,7 +44,16 @@ watch(
   },
   { immediate: true },
 )
-watch(() => props.refreshKey, () => void load())
+// A load reads the whole year, so edits made close together share one. `date` is the edited row's (absent: several rows).
+const EDIT_SETTLE_MS = 1000
+let timer: ReturnType<typeof setTimeout> | undefined
+function edited(date?: IsoDate) {
+  if (date && Number(date.slice(0, 4)) !== year.value) return
+  clearTimeout(timer)
+  timer = setTimeout(() => void load(), EDIT_SETTLE_MS)
+}
+onBeforeUnmount(() => clearTimeout(timer))
+defineExpose({ edited })
 
 interface LineRow { key: string; line: string; category: string; amount: string; count: string; strong: boolean }
 const lineRows = computed<LineRow[]>(() => {
@@ -66,17 +75,19 @@ const LINE_COLUMNS: EditableColumn<LineRow>[] = [
 ]
 
 const TYPE_LABELS: Record<BusinessMoveType, string> = { draw: 'Owner draw', contribution: 'Contribution', between_business: 'Between business accounts' }
-interface MoveRow { id: string; date: string; account: string; type: string; amount: string }
+interface MoveRow { id: string; date: string; account: string; description: string; type: string; amount: string }
 const moveRows = computed<MoveRow[]>(() => {
   const names = new Map(props.accounts.map((a) => [a.id, a.label]))
   return (data.value?.moves ?? []).map((m) => ({
     id: m.id, date: formatDate(m.date, thisYear.value), account: names.get(m.accountId) ?? m.accountId,
-    type: m.unlinked ? `${TYPE_LABELS[m.type]}, to an account not linked` : TYPE_LABELS[m.type], amount: formatAmount(m.amountCents),
+    description: m.label,
+    type: m.unlinked ? `${TYPE_LABELS[m.type]}, ${m.amountCents < 0 ? 'to' : 'from'} an account not linked` : TYPE_LABELS[m.type], amount: formatAmount(m.amountCents),
   }))
 })
 const MOVE_COLUMNS: EditableColumn<MoveRow>[] = [
   { key: 'date', label: 'Date', editor: null },
   { key: 'account', label: 'Account', editor: null },
+  { key: 'description', label: 'Description', editor: null },
   { key: 'type', label: 'Type', editor: null },
   { key: 'amount', label: 'Amount', editor: null, align: 'end' },
 ]

@@ -655,11 +655,11 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
 
 const onAccountIndex = (b: Built): Built => ({ sql: b.sql.replace('t.kind IN', '+t.kind IN'), params: b.params })
 
-/** `year` (required, 2000 to this year) and `person`. */
+/** `year` (required, 2000 to this year, or the next: a browser east of UTC reaches January first) and `person`. */
 export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year: number; person: string } {
   const v = sp.get('year') ?? ''
   const year = Number(v)
-  if (!/^\d{4}$/.test(v) || year < 2000 || year > Number(today.slice(0, 4))) throw badRequest('year: expected a year from 2000 to this one (YYYY)')
+  if (!/^\d{4}$/.test(v) || year < 2000 || year > Number(today.slice(0, 4)) + 1) throw badRequest('year: expected a year from 2000 to this one (YYYY)')
   return { year, person: parsePerson(sp) }
 }
 
@@ -674,11 +674,11 @@ export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): 
   return {
     lines: onAccountIndex(buildSummary({ from, to, person: 'all', purpose: 'business' }, idsJson, false).main),
     receipts: {
-      sql: `SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM transactions WHERE +kind = 'income' AND posted_date BETWEEN ? AND ? AND ${IN_ACCOUNTS}`,
+      sql: `SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM transactions WHERE +kind = 'income' AND included = 1 AND posted_date BETWEEN ? AND ? AND ${IN_ACCOUNTS}`,
       params,
     },
     moves: {
-      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, (p.id IS NULL AND t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) AS unlinked FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN ('card_payment','loan_payment') AND (pa.purpose = 'personal' OR (p.id IS NULL AND t.amount_cents < 0))) OR (+t.kind = 'debt_payment' AND t.amount_cents < 0 AND COALESCE(pa.purpose, 'personal') = 'personal')) AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
+      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, (p.id IS NULL AND ((t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) OR (t.kind = 'transfer_external' AND t.amount_cents > 0))) AS unlinked FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN ('card_payment','loan_payment') AND (pa.purpose = 'personal' OR (p.id IS NULL AND t.amount_cents < 0))) OR (+t.kind = 'debt_payment' AND t.amount_cents < 0 AND COALESCE(pa.purpose, 'personal') = 'personal')) AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
       params,
     },
   }

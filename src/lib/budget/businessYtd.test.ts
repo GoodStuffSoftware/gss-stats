@@ -61,5 +61,6 @@ describe('business year to date', () => {
     expect(yearRange(2026, '2027-03-04')).toEqual({ from: '2026-01-01', to: '2026-12-31' })
     expect(yearRange(2027, '2027-03-04')).toEqual({ from: '2027-01-01', to: '2027-03-04' })
     expect(yearRange(2026, '2026-12-31')).toEqual({ from: '2026-01-01', to: '2026-12-31' })
+    expect(yearRange(2027, '2026-12-31')).toEqual({ from: '2027-01-01', to: '2027-01-01' })
   })
 })

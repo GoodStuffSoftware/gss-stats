@@ -5,6 +5,7 @@ import { buildBusinessYear, buildSummary, parseBusinessQuery } from '../../_lib/
 import { callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb, type TxnSeed } from '../../_lib/testing/budgetDb'
 import { onRequest } from './business'
 import { onRequest as summary } from './summary'
+import { onRequest as patchTxn } from './transactions/[id]'
 
 let db: FakeBudgetDb
 const get = (query: Record<string, string | undefined> = {}) => callRoute(onRequest, db, '/api/budget/business', { query: { year: '2026', ...query } })
@@ -41,12 +42,15 @@ describe('GET /api/budget/business', () => {
 
   it('year is required, from 2000 to this one; an unknown person is 400', async () => {
     const next = String(new Date().getUTCFullYear() + 1)
-    for (const year of ['', '26', '1999', 'abcd', next]) expect((await get({ year })).status, year).toBe(400)
+    for (const year of ['', '26', '1999', 'abcd', String(Number(next) + 1)]) expect((await get({ year })).status, year).toBe(400)
+    expect((await get({ year: String(new Date().getUTCFullYear() + 1) })).status).toBe(200)
     expect((await callRoute(onRequest, db, '/api/budget/business')).status).toBe(400)
     expect((await get({ person: 'nobody' })).status).toBe(400)
     const now = new URLSearchParams({ year: '2027', person: 'pa' })
     expect(parseBusinessQuery(now, '2027-01-02')).toEqual({ year: 2027, person: 'pa' })
-    expect(() => parseBusinessQuery(now, '2026-12-31')).toThrow(/year/)
+    // January 1 east of UTC: the browser is already in the next year
+    expect(parseBusinessQuery(now, '2026-12-31')).toEqual({ year: 2027, person: 'pa' })
+    expect(() => parseBusinessQuery(now, '2025-12-31')).toThrow(/year/)
   })
 
   it('sums only business accounts, by Schedule C line, every line with zero', async () => {
@@ -67,6 +71,7 @@ describe('GET /api/budget/business', () => {
     biz(80_000, { kind: 'income' })
     biz(20_000, { kind: 'income', account_id: 'biz-s' })
     biz(12, { kind: 'interest_earned' }) // not a receipt
+    db.exec(`UPDATE transactions SET included = 0 WHERE id = '${biz(7_000, { kind: 'income' })}'`) // switched off
     insertTxn(db, { kind: 'income', amount_cents: 500_000, posted_date: '2026-11-10' }) // household income
 
     const y = await read()
@@ -97,7 +102,7 @@ describe('GET /api/budget/business', () => {
       ['2026-11-04', 'contribution', 25_000], ['2026-11-03', 'draw', -50_000],
     ])
     expect(y.moves.find((m) => m.id === draw)).toEqual({ id: draw, date: '2026-11-03', accountId: 'biz-a', pairAccountId: 'chk-a', label: 'Owner Move', amountCents: -50_000, type: 'draw', unlinked: false })
-    expect(y.moves.find((m) => m.id === back)!.pairAccountId).toBeNull()
+    expect(y.moves.find((m) => m.id === back)).toMatchObject({ pairAccountId: null, unlinked: true })
     expect([y.drawsCents, y.contributionsCents, y.movesCount]).toEqual([50_000, 25_000, 4])
     expect(y.totalCents).toBe(0) // none of it is spending
   })
@@ -158,6 +163,19 @@ describe('GET /api/budget/business', () => {
     ])
     expect([y.drawsCents, y.contributionsCents, y.totalCents]).toEqual([32_760, 0, 0])
     expect(await months()).toEqual(before)
+  })
+
+  it('money transferred in from outside is a marked contribution until its kind is Income', async () => {
+    const client = transfer('biz-a', 90_000, { kind: 'transfer_external', merchant_name: 'Example Client' })
+    const first = await read()
+    expect(first.moves.map((m) => [m.id, m.type, m.unlinked])).toEqual([[client, 'contribution', true]])
+    expect([first.contributionsCents, first.grossReceiptsCents]).toEqual([90_000, 0])
+    const res = await callRoute(patchTxn, db, `/api/budget/transactions/${client}`, {
+      method: 'PATCH', params: { id: client }, body: { kind: 'income', expectedUpdatedAt: '2026-12-05T10:00:00.000Z' },
+    })
+    expect(res.status).toBe(200)
+    const after = await read()
+    expect([after.moves, after.contributionsCents, after.grossReceiptsCents]).toEqual([[], 0, 90_000])
   })
 
   it('personal transfers never listed', async () => {

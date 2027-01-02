@@ -9,10 +9,11 @@ export const ESTIMATE_NOTE = 'An estimate, not tax advice.'
 /** The most moves one answer lists; the totals always cover all of them. */
 export const MAX_MOVES = 500
 
-/** January 1 of the year to its end, or to today while the year is running. */
+/** January 1 of the year to its end, or to today while the year is running (never before January 1). */
 export function yearRange(year: number, today: IsoDate): { from: IsoDate; to: IsoDate } {
   const end = `${year}-12-31`
-  return { from: `${year}-01-01`, to: end < today ? end : today }
+  const from = `${year}-01-01`
+  return { from, to: end < today ? end : today < from ? from : today }
 }
 
 /** A transfer on a business account: to or from another business account (its pair is there), else money out of the business

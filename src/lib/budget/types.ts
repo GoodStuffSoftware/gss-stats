@@ -108,8 +108,8 @@ export interface TxnFacets { merchants: { key: string; label: string }[]; catego
 export interface BusinessLine { id: string; label: string; taxLine: string | null; netCents: Cents; count: number }
 export type BusinessMoveType = 'draw' | 'contribution' | 'between_business'
 /** A transfer on a business account, or a debt, card or loan payment from it or between it and a household account;
- *  `amountCents` is the business row's (negative = out of it). `unlinked`: a card or loan payment whose destination
- *  account is not known. */
+ *  `amountCents` is the business row's (negative = out of it). `unlinked`: a card or loan payment, or money transferred in
+ *  from outside, whose other account is not known. */
 export interface BusinessMove { id: string; date: IsoDate; accountId: string; pairAccountId: string | null; label: string
   amountCents: Cents; type: BusinessMoveType; unlinked: boolean }
 /** GET /api/budget/business?year=&person=. `drawsCents` and `contributionsCents` are positive and cover every move, also past the
@@ -211,7 +211,8 @@ export interface BudgetTableProps { query: TxnQuery; categories: Category[]; acc
   /** Which saved toolbar this table reads and writes (default household). Fixed for the life of the component:
    *  BudgetSection remounts the table on a page change. */
   prefsScope?: 'household' | 'business' }
-export interface BudgetEditedEvent { txnId: string; ruleApplied: boolean; reapplied: number }
+/** `postedDate`: the one row an edit changed; absent when it may have changed more. */
+export interface BudgetEditedEvent { txnId: string; ruleApplied: boolean; reapplied: number; postedDate?: IsoDate }
 
 // Bank links (ADR 0009). Owned by the lead like the rest of this file.
 export type BankItemStatus = 'active' | 'needs_reconnect' | 'pending_disconnect' | 'revoked' | 'removed'

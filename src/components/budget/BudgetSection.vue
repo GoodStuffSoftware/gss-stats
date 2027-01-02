@@ -14,7 +14,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { fetchDebtDetail, fetchDebts, fetchMeta, fetchSummary, probeAccess, resetAccessProbe } from '../../lib/budget/clientRead'
 import { migrateLegacyTab, type LegacyChoice } from '../../lib/budget/panelVisibility'
-import type { Account, Category, DebtDetail, DebtSlice, IsoDate, MetaResponse, SummaryResponse } from '../../lib/budget/types'
+import type { BudgetEditedEvent, Account, Category, DebtDetail, DebtSlice, IsoDate, MetaResponse, SummaryResponse } from '../../lib/budget/types'
 import type { BudgetPage } from '../../lib/budget/sectionLink'
 import { defaultTabFor, isPiePage, realSteps, savedViewOfState, useBudgetViewState, type BudgetTab, type DrillStep, type GroupBy, type PiePage } from '../../lib/budget/viewState'
 import { sameSavedView, type SavedView } from '../../lib/budget/savedView'
@@ -375,7 +375,9 @@ onBeforeUnmount(() => {
 })
 
 // ── Table / edits ─────────────────────────────────────────────────────────────────────────────────────────
-function onEdited() {
+const yearEl = ref<InstanceType<typeof BusinessYear> | null>(null)
+function onEdited(e: BudgetEditedEvent) {
+  yearEl.value?.edited(e.postedDate)
   refreshKey.value++
 }
 /** A category made in the table: every list, dot and pie slice reads `meta.categories`, so it goes in there. */
@@ -596,10 +598,10 @@ onBeforeUnmount(() => {
 
         <BusinessYear
           v-if="isBusiness"
+          ref="yearEl"
           :person="state.person"
           :accounts="meta.accounts"
           :first-date="meta.range.min"
-          :refresh-key="refreshKey"
           :today="today"
         />
         </template>

@@ -175,7 +175,7 @@ describe('BudgetTable editing', () => {
     expect(w.emitted('edited')).toBeUndefined()
     release(json({ txn: txn('t1', { categoryId: 'fuel', categorySource: 'manual', updatedAt: '2026-10-07T00:00:00Z' }) }))
     await flushPromises()
-    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0 } satisfies BudgetEditedEvent]])
+    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0, postedDate: expect.any(String) } satisfies BudgetEditedEvent]])
     expect(w.findAll('[role="status"]').map((s) => s.text()).join(' ')).toContain('Fuel')
   })
 
@@ -261,7 +261,7 @@ describe('BudgetTable "Use for all"', () => {
     expect(w.text()).toContain('Rule saved. 3 other rows changed.')
     expect(w.find('button.et-action').exists()).toBe(false)
     expect(w.emitted('edited')).toEqual([
-      [{ txnId: 't1', ruleApplied: false, reapplied: 0 }],
+      [{ txnId: 't1', ruleApplied: false, reapplied: 0, postedDate: expect.any(String) }],
       [{ txnId: 't1', ruleApplied: true, reapplied: 3 }],
     ])
     expect(comboValue(w, 't2')).toBe('Fuel') // the other row of that merchant on the page followed
@@ -515,7 +515,7 @@ describe('BudgetTable review reason and "Looks right"', () => {
     expect(r.find('.bt-reason').exists()).toBe(false)
     expect(r.find('.bt-confirm').exists()).toBe(false)
     expect(comboValue(w, 't1')).toBe('Dining')
-    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0 }]])
+    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0, postedDate: expect.any(String) }]])
   })
 
   it('confirm on a row that is not spending saves its kind', async () => {
@@ -953,7 +953,7 @@ describe('BudgetTable Included switch', () => {
     expect(w.emitted('edited')).toBeUndefined()
     release(json({ txn: txn('t1', { included: false, updatedAt: '2026-10-07T00:00:00Z' }) }))
     await flushPromises()
-    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0 } satisfies BudgetEditedEvent]])
+    expect(w.emitted('edited')).toEqual([[{ txnId: 't1', ruleApplied: false, reapplied: 0, postedDate: expect.any(String) } satisfies BudgetEditedEvent]])
     expect(checked(w, 't1')).toBe(false)
     expect(comboValue(w, 't1')).toBe('Groceries')
     expect(rowEl(w, 't1').text()).toContain('Chain X')

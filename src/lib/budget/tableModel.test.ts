@@ -159,7 +159,7 @@ describe('edits', () => {
     expect(model.rows.value[0].updatedAt).toBe('NEW')
     expect(model.rowState.t1.pending).toBeFalsy()
     expect(model.rowState.t1.action?.label).toBe('Use for all Chain X')
-    expect(edited).toEqual([{ txnId: 't1', ruleApplied: false, reapplied: 0 }])
+    expect(edited).toEqual([{ txnId: 't1', ruleApplied: false, reapplied: 0, postedDate: expect.any(String) }])
     expect(model.status.value).toContain('Fuel')
   })
 

@@ -470,7 +470,7 @@ export function createTxnTable(
       const offer = patch.categoryId != null && !!res.txn.merchantKey && res.txn.ruleSafe === true
       if (offer) setState(id, { ...rowState[id], action: { id: 'rule', label: `Use for all ${res.txn.merchantName || res.txn.merchantKey}` } })
       status.value = `Saved. ${res.txn.merchantName || 'Row'} is now ${categoryLabel(cats, res.txn)}.`
-      onEdited({ txnId: id, ruleApplied: false, reapplied: 0 })
+      onEdited({ txnId: id, ruleApplied: false, reapplied: 0, postedDate: res.txn.postedDate })
       if (!confirm && patch.categoryId !== undefined) void offerSimilar(id, patch.categoryId)
     } catch (e) {
       const j = indexOf(id)
@@ -554,7 +554,7 @@ export function createTxnTable(
       if (j >= 0) rows.value[j] = res.txn
       setState(id, null)
       status.value = on ? `Saved. ${name} counts in spending again.` : `Saved. ${name} is excluded from spending.`
-      onEdited({ txnId: id, ruleApplied: false, reapplied: 0 })
+      onEdited({ txnId: id, ruleApplied: false, reapplied: 0, postedDate: res.txn.postedDate })
     } catch (e) {
       const j = indexOf(id)
       if (e instanceof BudgetApiError && e.status === 409) {
