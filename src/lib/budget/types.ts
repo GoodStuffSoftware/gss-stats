@@ -66,8 +66,10 @@ export interface PlanContext { accounts: Account[]; rules: MerchantRule[]; pairC
   existingIds?: ReadonlySet<string>
   /** Earlier person- or rule-made categories (history.ts), so a statement row is categorized the way a synced row is. Optional: none = rules only. */
   history?: import('./history').History
-  /** The same evidence from business accounts, for a seed account marked business. */
-  businessHistory?: import('./history').History | null }
+  /** The same evidence from business accounts, for a business account's statement. */
+  businessHistory?: import('./history').History | null
+  /** The target database's business accounts. When given it decides each account's purpose (the load never writes it). */
+  businessAccountIds?: ReadonlySet<string> }
 export interface ImportPlan { importId: string; sourceLabel: string; createdBy: string; createdAt: string; rowsIn: number
   people: Person[]; accounts: Account[]; categories: Category[]; rules: MerchantRule[]
   statements: StatementFacts[]; txns: TxnInsert[]; pairs: Array<[string, string]> }

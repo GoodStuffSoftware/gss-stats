@@ -7,7 +7,7 @@
 // test (personEditSql) of the rule engine, and never moves a manual or person-edited row (it links the receipt only).
 
 import { nextStamp, EDITS_FROM_JSON_SQL, personEditSql, badRequest } from './budgetDb'
-import { isBusinessCategory } from '../../src/lib/budget/business'
+import { purposeFits } from '../../src/lib/budget/business'
 
 export const MAX_APPLY = 50
 export const MAX_LIST = 100
@@ -310,8 +310,8 @@ export async function applyReceipts(
     const kept = r.category_source === 'manual' ? 'manual' : Number(r.person_edit) === 1 ? 'person_edit' : null
     let cat: string | null = item.categoryId === undefined ? s(r.proposed_category_id) : item.categoryId
     if (cat === '' || cat === 'uncategorized') cat = null
-    // A business row never takes a household category from a receipt; the link is still made.
-    if (kept || cat === s(r.category_id) || (r.purpose === 'business' && !isBusinessCategory(cat))) cat = null
+    // A receipt never gives a row the other purpose's category; the link is still made.
+    if (kept || cat === s(r.category_id) || !purposeFits(cat, r.purpose === 'business' ? 'business' : 'personal')) cat = null
     if (cat !== null) validCategory(cat)
     txnTaken.add(String(r.txn_id))
     receiptTaken.set(String(r.receipt_id), rTag)

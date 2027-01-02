@@ -21,11 +21,11 @@ describe('history and the account purpose', () => {
   })
 
   it('the statement read skips other-purpose entries and marks a cut lookup that held them', () => {
-    const rows = [{ v: 'zebra-widgets', by_key: 1, merchant_name: null, lo: JSON.stringify([[1, 'bu-supplies', 'manual', 'business']]), hi: JSON.stringify([[9, 'shopping', 'manual']]) }]
+    const rows = [{ v: 'zebra-widgets', by_key: 1, merchant_name: null, lo: JSON.stringify([[1, 'bu-supplies', 'manual', 'shop-card']]), hi: JSON.stringify([[9, 'shopping', 'manual']]) }]
     const newCut = (): Required<CutLookups> => ({ byKey: new Set(), byName: new Set(), mixed: { byKey: new Set(), byName: new Set() } })
     for (const [purpose, want] of [['personal', { shopping: 1 }], ['business', { 'bu-supplies': 1 }]] as const) {
       const cut = newCut()
-      expect(counted(historyFromEnds(rows, cut, purpose))).toEqual(want)
+      expect(counted(historyFromEnds(rows, cut, purpose, new Set(['shop-card'])))).toEqual(want)
       expect([...cut.mixed.byKey]).toEqual(['zebra-widgets'])
     }
   })

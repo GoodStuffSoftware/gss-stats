@@ -294,4 +294,17 @@ describe('business accounts', () => {
     expect(count('category_edits', `txn_id = '${done.txn}'`)).toBe(0)
     expect(matchStatus(done.match)).toBe('applied')
   })
+
+  it('a personal row never takes a business category, and a business row is not a settle candidate', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    db.exec(`INSERT INTO categories (id, label, sort) VALUES ('bu-supplies', 'Supplies', 200)`)
+    const home = make({ txn: { needs_review: 0, review_reason: null, category_id: null, category_source: 'none' } })
+    const at = '2026-12-05T10:00:00.000Z'
+    await db.d1.prepare(S.AUTO_LINK_SQL).bind(at, home.rcpt, home.txn, at).run()
+    await db.d1.prepare(S.AUTO_CATEGORY_SQL).bind('bu-supplies', '2026-12-05T10:00:01.000Z', home.txn, at, home.rcpt, at).run()
+    expect(txnRow(home.txn).category_id).toBeNull()
+    const biz = make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
+    const found = await db.d1.prepare(Z.RESOLVE_CANDIDATES_SQL).bind('2026-01-01', null, 90, 200).all<{ txn_id: string }>()
+    expect(found.results.map((r) => r.txn_id)).not.toContain(biz.txn)
+  })
 })

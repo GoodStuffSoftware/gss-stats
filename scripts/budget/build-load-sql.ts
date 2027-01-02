@@ -49,7 +49,9 @@ const FAILED = 'context read failed'
 
 /** The columns each context read must return. A row missing one (a changed wrangler output) fails the read closed instead of filing rows under "undefined". */
 const RULE_COLUMNS = ['id', 'merchant_key', 'confidence', 'review', 'source', 'active']
-const HISTORY_COLUMNS = ['merchant_key', 'merchant_name', 'category_id', 'category_source', 'by_key', 'n']
+const HISTORY_COLUMNS = ['merchant_key', 'merchant_name', 'category_id', 'category_source', 'purpose', 'by_key', 'n']
+/** The accounts the app marked business (ADR 0015): their statement rows take business rules and categories only, as synced rows do. */
+export const BUSINESS_ACCOUNTS_SQL = `SELECT id FROM accounts WHERE purpose = 'business'`
 function checked(rows: Array<Record<string, unknown>>, columns: readonly string[]): Array<Record<string, unknown>> {
   if (!Array.isArray(rows) || rows.some((r) => r === null || typeof r !== 'object' || columns.some((c) => !(c in r)))) throw new Error(FAILED)
   return rows
@@ -112,7 +114,7 @@ function sortKey(r: ImportRequest, file: string): string {
 export interface RunSummary {
   requests: number; rowsIn: number; inserted: number; duplicates: number; paired: number; needsReview: number
   perAccount: Record<string, number>
-  /** Database reads made for the context (0 for --context none, at most 2). */
+  /** Database reads made for the context (0 for --context none, at most 3). */
   reads: number
 }
 
@@ -126,6 +128,12 @@ async function readContext(target: 'remote' | 'local', readDb: ReadDb, seeds: Im
   let dbRules: MerchantRule[]
   try {
     dbRules = rulesOf(checked(await readDb(target, RULES_SQL), RULE_COLUMNS))
+    reads++
+  } catch { throw new Error(FAILED) }
+
+  let businessAccountIds: Set<string>
+  try {
+    businessAccountIds = new Set(checked(await readDb(target, BUSINESS_ACCOUNTS_SQL), ['id']).map((r) => String(r.id)))
     reads++
   } catch { throw new Error(FAILED) }
 
@@ -149,7 +157,7 @@ async function readContext(target: 'remote' | 'local', readDb: ReadDb, seeds: Im
       reads++
     } catch { throw new Error(FAILED) }
   }
-  return { ctx: { accounts: [], rules: dbRules, pairCandidates: [], existingIds: new Set(), history, businessHistory }, reads, ruleCount: dbRules.length, merchants: history.byKey.size }
+  return { ctx: { accounts: [], rules: dbRules, pairCandidates: [], existingIds: new Set(), history, businessHistory, businessAccountIds }, reads, ruleCount: dbRules.length, merchants: history.byKey.size }
 }
 
 export async function run(argv: readonly string[], log: (line: string) => void = console.log, deps: Deps = { readDb: wranglerRead }): Promise<RunSummary> {

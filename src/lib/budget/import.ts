@@ -95,7 +95,8 @@ export async function planImportDetailed(req: ImportRequest, ctx: PlanContext, w
     const { rows, ...f } = st
     facts.push(f)
     rowsIn += rows.length
-    const account = accountMap.get(st.accountId)!
+    const seeded = accountMap.get(st.accountId)!
+    const account: Account = ctx.businessAccountIds ? { ...seeded, purpose: ctx.businessAccountIds.has(seeded.id) ? 'business' : 'personal' } : seeded
     const norms = rows.map((r) => normalizeDescription(r.description))
     const occ = occurrences(rows.map((r, i) => ({ postedDate: r.postedDate, amountCents: r.amountCents, clean: norms[i].clean })))
     const stmtKeys = new Set<string>()

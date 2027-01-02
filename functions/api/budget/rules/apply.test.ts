@@ -121,4 +121,12 @@ describe('business accounts', () => {
     expect(row(empty)).toMatchObject({ category_id: null, category_source: 'none' })
     expect(row(manual)).toMatchObject({ category_id: 'gifts', category_source: 'manual' })
   })
+
+  it('a rule that sets only a kind leaves the automatic category of a business row for the hourly pass', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    db.exec(`INSERT INTO merchant_rules (id, merchant_key, set_kind, source, created_at, created_by) VALUES ('rule-kind-0000001', 'made-up-vendor', 'fee', 'seed', '2026-12-01', 'test')`)
+    const held = paws({ merchant_key: 'made-up-vendor', account_id: 'biz', category_id: 'gifts', category_source: 'auto' })
+    expect(await json(await apply({ merchantKeys: ['made-up-vendor'] }))).toEqual({ changed: 1 })
+    expect(row(held)).toMatchObject({ kind: 'fee', category_id: 'gifts', category_source: 'auto' })
+  })
 })

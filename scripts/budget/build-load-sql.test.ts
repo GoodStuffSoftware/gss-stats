@@ -194,36 +194,45 @@ describe('run with --context remote|local', () => {
     expect(filed(loaded(out))).toMatchObject({ c: null, s: 'none' })
   })
 
-  it('a load with text makes exactly 2 reads, rules first, then one keyed history read, and files the row from past purchases', async () => {
+  it('a load with text makes exactly 3 reads: rules, the business accounts, then one keyed history read, and files the row from past purchases', async () => {
     const { readDb, calls } = reader(histDb)
     const out = join(ctxRoot, 'remote.sql')
     const lines: string[] = []
     const sum = await run(baseArgs(newDir, out, 'remote'), (l) => lines.push(l), { readDb })
-    expect(sum.reads).toBe(2)
-    expect(calls).toHaveLength(2)
-    expect(calls.map((c) => c.target)).toEqual(['remote', 'remote'])
+    expect(sum.reads).toBe(3)
+    expect(calls).toHaveLength(3)
+    expect(calls.map((c) => c.target)).toEqual(['remote', 'remote', 'remote'])
     expect(calls[0].sql).toBe(RULES_SQL)
-    expect(calls[1].sql).toContain('json_each(') // the keyed history read, with its two arrays spliced in
-    expect(calls[1].sql).not.toMatch(/\?[12]/)
-    expect(calls[1].sql).toContain('made-up-grocer') // the keys are in the SQL sent to the database ...
+    expect(calls[2].sql).toContain('json_each(') // the keyed history read, with its two arrays spliced in
+    expect(calls[2].sql).not.toMatch(/\?[12]/)
+    expect(calls[2].sql).toContain('made-up-grocer') // the keys are in the SQL sent to the database ...
     expect(filed(loaded(out))).toEqual({ c: 'shopping', s: 'auto', conf: 55 })
     // ... but never in what the tool prints.
     const rules = (histDb.prepare('SELECT COUNT(*) AS n FROM merchant_rules WHERE active = 1').get() as { n: number }).n
     expect(lines).toContain(`context: remote, rules ${rules}, history merchants 1`)
   })
 
+  it('an account the target database marks business takes no household history on its statement rows', async () => {
+    const businessDb = loaded(join(ctxRoot, 'past.sql'))
+    businessDb.exec("UPDATE transactions SET category_id = 'shopping', category_source = 'manual' WHERE merchant_name <> ''")
+    businessDb.exec("UPDATE accounts SET purpose = 'business' WHERE id = 'chk-a'")
+    const out = join(ctxRoot, 'business.sql')
+    await run(baseArgs(newDir, out, 'remote'), () => {}, { readDb: reader(businessDb).readDb })
+    expect(filed(loaded(out))).toMatchObject({ c: null, s: 'none' })
+  })
+
   it('--context local reads the local target', async () => {
     const { readDb, calls } = reader(histDb)
     await run(baseArgs(newDir, join(ctxRoot, 'local.sql'), 'local'), () => {}, { readDb })
-    expect(calls.map((c) => c.target)).toEqual(['local', 'local'])
+    expect(calls.map((c) => c.target)).toEqual(['local', 'local', 'local'])
   })
 
-  it('a load with no row text makes 1 read (the rules) and no history read', async () => {
+  it('a load with no row text makes 2 reads (the rules, the business accounts) and no history read', async () => {
     const { readDb, calls } = reader(histDb)
     const lines: string[] = []
     const sum = await run(baseArgs(emptyDir, join(ctxRoot, 'empty.sql'), 'local'), (l) => lines.push(l), { readDb })
-    expect(sum.reads).toBe(1)
-    expect(calls).toHaveLength(1)
+    expect(sum.reads).toBe(2)
+    expect(calls).toHaveLength(2)
     expect(calls[0].sql).toBe(RULES_SQL)
     expect(lines.find((l) => l.startsWith('context:'))).toMatch(/^context: local, rules \d+, history merchants 0$/)
   })
@@ -273,7 +282,7 @@ describe('run with --context remote|local', () => {
     expect(existsSync(out)).toBe(false)
   })
 
-  it('too many merchants for one literal read: names the cause, no file, and only the rules read was made', async () => {
+  it('too many merchants for one literal read: names the cause, no file, and only the rules and business accounts reads were made', async () => {
     const letters = (i: number) => String.fromCharCode(97 + (i % 26), 97 + (Math.floor(i / 26) % 26), 97 + (Math.floor(i / 676) % 26))
     const rows = Array.from({ length: 1000 }, (_, i) => row('2026-11-12', -1234, `MKTEST${letters(i).toUpperCase()} STORE${letters(i).toUpperCase()} SHOP${letters(i).toUpperCase()}`))
     const bigDir = join(ctxRoot, 'big')
@@ -283,7 +292,7 @@ describe('run with --context remote|local', () => {
     const out = join(ctxRoot, 'big.sql')
     const err = await run(baseArgs(bigDir, out, 'remote'), () => {}, { readDb }).catch((e: Error) => e)
     expect((err as Error).message).toMatch(/too many merchants for one context read/)
-    expect(calls).toHaveLength(1)
+    expect(calls).toHaveLength(2)
     expect(existsSync(out)).toBe(false)
   })
 })

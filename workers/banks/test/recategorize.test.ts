@@ -843,10 +843,10 @@ describe('statement backlog across runs', () => {
 describe('the statement pass bound', () => {
   it('every cap constant is pinned', () => {
     expect({ STMT_WINDOW, STMT_ACCOUNTS_MAX, STMT_RULES_MAX, STMT_KEY_LOOKUPS_MAX, STMT_NAME_LOOKUPS_MAX, STMT_EVIDENCE_ENDS, STMT_MAX_QUERIES, STMT_ROWS_READ_MAX })
-      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_KEY_LOOKUPS_MAX: 12, STMT_NAME_LOOKUPS_MAX: 12, STMT_EVIDENCE_ENDS: 30, STMT_MAX_QUERIES: 7, STMT_ROWS_READ_MAX: 5916 })
+      .toEqual({ STMT_WINDOW: 40, STMT_ACCOUNTS_MAX: 100, STMT_RULES_MAX: 400, STMT_KEY_LOOKUPS_MAX: 12, STMT_NAME_LOOKUPS_MAX: 12, STMT_EVIDENCE_ENDS: 30, STMT_MAX_QUERIES: 7, STMT_ROWS_READ_MAX: 4428 })
     expect(STMT_START).toEqual(['9999-99-99', 0])
     expect(stmtRowsReadMax()).toBe(STMT_ROWS_READ_MAX) // the worst case is computed from the caps
-    expect(STMT_ROWS_READ_MAX * 24).toBe(141984) // rows a day at the hourly slot
+    expect(STMT_ROWS_READ_MAX * 24).toBe(106272) // rows a day at the hourly slot
     expect(STMT_ROWS_READ_MAX * 24 / 5_000_000).toBeLessThan(0.02) // 1.77% of the 5M daily read budget
     expect([RECAT_READ_LIMIT, RECAT_BATCH, RECAT_MAX_WRITES, RECAT_MAX_QUERIES]).toEqual([2000, 100, 500, 10])
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + STMT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThanOrEqual(1000)
@@ -1049,6 +1049,8 @@ describe('the worst-case run', () => {
 
 // ---- business accounts (ADR 0015): only evidence and categories of the row's purpose ------------------------------------------------
 describe('business accounts', () => {
+  // The misfiled rows are read in the hourly slot only.
+  const rec = (at = new Date('2026-11-27T12:05:00Z')) => recategorize(db.d1, ENV, at, { used: 0 })
   const editRow = (id: string) => run(`INSERT INTO category_edits (txn_id, old_category_id, new_category_id, old_kind, new_kind, rule_id, edited_at, edited_by)
     VALUES (?, NULL, 'shopping', 'spend', 'spend', NULL, ?, 'owner@example.com')`, id, OLD)
   beforeEach(() => {
@@ -1095,6 +1097,22 @@ describe('business accounts', () => {
     await rec()
     await recS(ENV)
     expect(snap(ids)).toEqual(before)
+  })
+
+  it('a settled statement row with a household category is unfiled too, by the production Worker only', async () => {
+    const id = stmtRow(ZEBRA, { account_id: 'crd', category_id: 'shopping', category_source: 'auto', needs_review: 0, review_reason: null })
+    await rec()
+    expect(row(id).category_id).toBe('shopping')
+    await recategorize(db.d1, PROD, new Date('2026-11-27T12:05:00Z'), { used: 0 })
+    expect(row(id)).toMatchObject({ category_id: null, category_source: 'none', needs_review: 1 })
+  })
+
+  it('misfiled rows are read in the hourly slot only', async () => {
+    const id = onBusiness()
+    await rec(NOW)
+    expect(row(id).category_id).toBe('shopping')
+    await rec()
+    expect(row(id).category_id).toBeNull()
   })
 
   it('statement evidence ignores other-purpose entries', async () => {

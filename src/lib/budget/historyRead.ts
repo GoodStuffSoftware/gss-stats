@@ -23,11 +23,13 @@ export const HISTORY_GUARD = `category_source IN ('manual','rule') AND category_
  * the spending kinds. Two disjoint branches (an OR of the two lookups makes SQLite fall back to the kind index, so each lookup is its
  * own branch, the second excluding the keys the first already read, so no row counts twice).
  */
+// The business accounts are listed once per statement (not looked up per evidence row): the rows read stay those of the evidence.
+const PURPOSE = `CASE WHEN account_id IN (SELECT id FROM accounts WHERE purpose = 'business') THEN 'business' ELSE 'personal' END`
 export const HISTORY_SQL = `SELECT merchant_key, merchant_name, category_id, category_source, purpose, by_key, COUNT(*) AS n FROM (
-      SELECT merchant_key, merchant_name, category_id, category_source, (SELECT purpose FROM accounts WHERE id = account_id) AS purpose, 1 AS by_key FROM transactions
+      SELECT merchant_key, merchant_name, category_id, category_source, ${PURPOSE} AS purpose, 1 AS by_key FROM transactions
         WHERE merchant_key IN (SELECT value FROM json_each(?1)) AND ${HISTORY_GUARD}
       UNION ALL
-      SELECT merchant_key, merchant_name, category_id, category_source, (SELECT purpose FROM accounts WHERE id = account_id) AS purpose, 0 AS by_key FROM transactions
+      SELECT merchant_key, merchant_name, category_id, category_source, ${PURPOSE} AS purpose, 0 AS by_key FROM transactions
         WHERE lower(merchant_name) IN (SELECT value FROM json_each(?2)) AND merchant_key NOT IN (SELECT value FROM json_each(?1)) AND ${HISTORY_GUARD}
     ) GROUP BY merchant_key, merchant_name, category_id, category_source, purpose, by_key`
 
@@ -53,7 +55,7 @@ export const historyFromRows = (rows: Row[], purpose: AccountPurpose = 'personal
 
 /**
  * STMT_EVIDENCE_SQL rows (workers/banks/src/recategorize.ts) -> History. Each row is one lookup (by_key = 1: merchant key v; else shown
- * name v) with lo and hi, JSON arrays of [rowid, category_id, category_source, purpose]: the first and the last entries of that lookup's evidence
+ * name v) with lo and hi, JSON arrays of [rowid, category_id, category_source, account_id]: the first and the last entries of that lookup's evidence
  * index range. The tally is lo and hi together, deduplicated by rowid (a short range appears in both), with buildHistory's filters: only
  * 'manual' and 'rule' rows, never an empty category. A lookup with no evidence rows gets no tally (the next tier may then decide).
  * `cut`, when given, collects the lookups cut short (EDGE-S): both ends hold entries and share none, so the range has 60 or more entries
@@ -65,7 +67,7 @@ export interface CutLookups {
   /** Cut lookups that also held entries of the other purpose: the purpose's own sample may be lopsided, so they decide nothing. */
   mixed?: { byKey: Set<string>; byName: Set<string> }
 }
-export function historyFromEnds(rows: Row[], cut?: CutLookups, purpose: AccountPurpose = 'personal'): History {
+export function historyFromEnds(rows: Row[], cut?: CutLookups, purpose: AccountPurpose = 'personal', business: ReadonlySet<string> = new Set()): History {
   const h = emptyHistory()
   for (const x of rows) {
     const seen = new Set<string>()
@@ -75,7 +77,7 @@ export function historyFromEnds(rows: Row[], cut?: CutLookups, purpose: AccountP
       return Array.isArray(l) ? (l as unknown[]) : []
     })
     const ridOf = (e: unknown): string => (Array.isArray(e) ? s((e as unknown[])[0]) : '')
-    const otherPurpose = (e: unknown): boolean => Array.isArray(e) && purposeOf((e as unknown[])[3]) !== purpose
+    const otherPurpose = (e: unknown): boolean => Array.isArray(e) && (business.has(s((e as unknown[])[3])) ? 'business' : 'personal') !== purpose
     if (cut && lists[0].length > 0 && lists[1].length > 0 && !lists[1].some((e) => lists[0].some((f) => ridOf(f) === ridOf(e)))) {
       ;(Number(x.by_key) === 1 ? cut.byKey : cut.byName).add(s(x.v))
       if (cut.mixed && lists.some((l) => l.some(otherPurpose))) (Number(x.by_key) === 1 ? cut.mixed.byKey : cut.mixed.byName).add(s(x.v))

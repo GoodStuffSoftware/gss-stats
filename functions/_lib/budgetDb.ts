@@ -721,7 +721,7 @@ export async function applyRules(db: D1Database, merchantKeys: string[] | null, 
           debtAccountId: r.debt_account_id, confidence: Number(r.confidence) } },
       fitRules,
       { kind: r.kind, kindSource: r.kind_source === 'hint' ? 'hint' : 'auto', kindConfidence: Number(r.confidence),
-        categoryId: r.category_source === 'auto' && purposeFits(r.category_id, purpose) ? r.category_id : null },
+        categoryId: r.category_source === 'auto' ? r.category_id : null },
     )
     if (!res.rule || (!res.rule.setCategoryId && !res.rule.setKind)) continue
     const sameFields = res.kind === r.kind && res.kindSource === r.kind_source && res.categoryId === r.category_id

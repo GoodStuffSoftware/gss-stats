@@ -11,7 +11,7 @@
 //    reads only when a candidate needs them. At most MAX_SETTLES settles per call; stops at the caller's deadline.
 //  - No private data in logs: counts and fixed codes only.
 import { SETTLE_MIN_SCORE, SETTLE_REASONS, NEVER_SETTLE_REASONS, chooseSettleCategory, isSettleEligible, sellerIdentity, type OptInRules, type SettleCandidate } from '../../../src/lib/budget/receiptResolve'
-import { BUSINESS_CAT_SQL } from '../../../src/lib/budget/business'
+import { BUSINESS_CAT_SQL, purposeFits } from '../../../src/lib/budget/business'
 import { AUTO_MIN_SCORE, type ReceiptItem } from '../../../src/lib/budget/receiptMatch'
 import { HISTORY_SQL, RULES_SQL, historyArgs, historyFromRows, rulesOf } from '../../../src/lib/budget/historyRead'
 import { addDays } from '../../../src/lib/budget/dates'
@@ -68,6 +68,7 @@ WHERE t.needs_review = 1 AND t.pending = 0 AND t.posted_date >= ?1
   AND (?2 IS NULL OR t.id IN (SELECT value FROM json_each(?2)))
   AND t.kind IN ('spend','fee') AND t.kind_source <> 'manual' AND t.category_source <> 'manual'
   AND ${SETTLE_REASON_SQL}
+  AND t.account_id NOT IN (SELECT id FROM accounts WHERE purpose = 'business')
   AND m.rule = 'exact' AND m.score >= ?3 AND m.share_cents = abs(t.amount_cents)
   AND NOT EXISTS (SELECT 1 FROM receipt_matches o WHERE o.txn_id = t.id AND o.status IN ('suggested','applied') AND o.id <> m.id)
   AND NOT EXISTS (SELECT 1 FROM receipt_matches o WHERE o.receipt_id = m.receipt_id AND o.status IN ('suggested','applied') AND o.id <> m.id)
@@ -82,7 +83,7 @@ ORDER BY t.posted_date DESC LIMIT ?4`
 export const SETTLE_TXN_SQL = `UPDATE transactions AS t SET category_id = ?2, category_source = 'auto', rule_id = NULL, confidence = ?3, needs_review = 0,
   review_reason = NULL, updated_at = ?4, updated_by = '${ACTOR}'
 WHERE t.id = ?1 AND t.updated_at = ?5 AND t.needs_review = 1 AND t.pending = 0 AND ${AUTO_ROW_GUARD}
-  AND NOT (t.account_id IN (SELECT id FROM accounts WHERE purpose = 'business') AND NOT ${BUSINESS_CAT_SQL('?2')})
+  AND (t.account_id IN (SELECT id FROM accounts WHERE purpose = 'business')) = ${BUSINESS_CAT_SQL('?2')}
   AND EXISTS (SELECT 1 FROM receipt_matches m WHERE m.id = ?6 AND m.status = 'suggested')
   AND EXISTS (SELECT 1 FROM receipts r WHERE r.id = ?7 AND r.source = 'email' AND r.status IN ('unmatched','suggested'))`
 const STAMPED = `EXISTS (SELECT 1 FROM transactions x WHERE x.id = ?1 AND x.updated_at = ?4 AND x.updated_by = '${ACTOR}')`
@@ -174,7 +175,8 @@ export async function resolveReviewMatches(env: SettleEnv, now: Date, opts: Sett
 
   // Rules, categories and seller history, once, and only now that something needs them.
   const categoryIds = new Set((await db.prepare(`SELECT id FROM categories WHERE archived = 0`).all<{ id: string }>()).results.map((r) => r.id))
-  const rules: MerchantRule[] = rulesOf((await db.prepare(RULES_SQL).all<Row>()).results)
+  // Candidates are personal rows (RESOLVE_CANDIDATES_SQL), so only personal rules reach the chooser.
+  const rules: MerchantRule[] = rulesOf((await db.prepare(RULES_SQL).all<Row>()).results).filter((r) => purposeFits(r.setCategoryId, 'personal'))
   let history: History = emptyHistory()
   const args = historyArgs(eligible.map((c) => sn(c.r_merchant)).filter((x) => sellerIdentity(x) !== null), rules)
   if (args) history = historyFromRows((await db.prepare(HISTORY_SQL).bind(JSON.stringify(args.keys), JSON.stringify(args.names)).all<Row>()).results)

@@ -67,10 +67,10 @@ export const STMT_EVIDENCE_ENDS = 30 // evidence entries read at each end of a l
 export const STMT_START: readonly [string, number] = ['9999-99-99', 0] // the cursor "before the newest"
 /** Queries one statement run makes at most: cursor, window, accounts + rules, evidence, cursor write, batch. */
 export const STMT_MAX_QUERIES = 7
-/** Rows read per run, worst case, from the caps (index entry 1, table row 1, an empty probe 1; see ADR 0009): cursor 2; window 80 index entries + 5 per row; accounts, rules (2 per rule); evidence: per lookup 2 ends x (ENDS + 1) entries, each an index entry, its table row (account_id) and its account (purpose), + 1 json_each row. */
+/** Rows read per run, worst case, from the caps (index entry 1, table row 1, an empty probe 1; see ADR 0009): cursor 2; window 80 index entries + 5 per row; accounts, rules (2 per rule); evidence: per lookup 2 ends x (ENDS + 1) entries, each an index entry and its table row (account_id; the purpose comes from the accounts already read), + 1 json_each row. */
 export const stmtRowsReadMax = (): number => 2 + (2 * STMT_WINDOW + 5 * STMT_WINDOW + 1) + (STMT_ACCOUNTS_MAX + 1) + 2 * (STMT_RULES_MAX + 1)
-  + STMT_KEY_LOOKUPS_MAX * (6 * (STMT_EVIDENCE_ENDS + 1) + 1) + STMT_NAME_LOOKUPS_MAX * (6 * (STMT_EVIDENCE_ENDS + 1) + 1) + 2 + 6 * STMT_WINDOW
-export const STMT_ROWS_READ_MAX = 5916
+  + (STMT_KEY_LOOKUPS_MAX + STMT_NAME_LOOKUPS_MAX) * (4 * (STMT_EVIDENCE_ENDS + 1) + 1) + 2 + 6 * STMT_WINDOW
+export const STMT_ROWS_READ_MAX = 4428
 
 const KINDS = SPENDING_KINDS.map((k) => `'${k}'`).join(',')
 /** The review reasons a category settles. Every other reason (possible_duplicate, transfer_to_unknown_account, ...) waits for a person. */
@@ -102,12 +102,17 @@ const CANDIDATE_COLS = `t.id, t.account_id, t.posted_date, t.amount_cents, t.des
     t.rule_id, t.confidence, t.needs_review, t.review_reason, t.updated_at,
     b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version`
 const ENV_ACCOUNTS = `b.bank_account_id IN (SELECT a.id FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE i.environment = ?1)`
-/** The synced rows of business accounts that hold a household category the pass may take back (the rows with none are in the first branch). */
-const MISFILED = `SELECT ${CANDIDATE_COLS}
-  FROM accounts p CROSS JOIN transactions t INDEXED BY idx_txn_account ON t.account_id = p.id CROSS JOIN bank_txns b ON b.txn_id = t.id
-  WHERE p.purpose = 'business' AND t.statement_end IS NULL AND t.category_id IS NOT NULL AND NOT ${BUSINESS_CAT_SQL('t.category_id')}
+/**
+ * The rows of business accounts, synced or statement-loaded, that hold a household category the pass may take back (the unsettled ones are
+ * in the first branch or the statement window). Reads every business-account row, so it runs in the hourly slot only (?2 = 1); a statement
+ * row belongs to the production Worker. Plaid's fields come from the row's own sync mapping only.
+ */
+const MISFILED = `SELECT ${CANDIDATE_COLS.replace(/b\.(pfc_\w+)/g, "CASE WHEN b.role = 'inserted' THEN b.$1 END AS $1")}
+  FROM accounts p CROSS JOIN transactions t INDEXED BY idx_txn_account ON t.account_id = p.id LEFT JOIN bank_txns b ON b.txn_id = t.id
+  WHERE ?2 = 1 AND p.purpose = 'business' AND t.category_id IS NOT NULL AND NOT ${BUSINESS_CAT_SQL('t.category_id')}
     AND NOT (t.needs_review = 1 AND COALESCE(t.review_reason, '') IN (${REASONS}))
-    AND b.role = 'inserted' AND b.state = 'live' AND ${ENV_ACCOUNTS}
+    AND ((t.statement_end IS NULL AND b.role = 'inserted' AND b.state = 'live' AND ${ENV_ACCOUNTS})
+      OR (t.statement_end IS NOT NULL AND ?1 = '${RECAT_STMT_ENV}'))
     AND ${RECAT_GUARD('t.', 't.id')}`
 export const CANDIDATES = `SELECT * FROM (SELECT ${CANDIDATE_COLS}
   FROM transactions t INDEXED BY idx_txn_recat_sync CROSS JOIN bank_txns b ON b.txn_id = t.id
@@ -153,9 +158,9 @@ export const STMT_WINDOW_SQL = `SELECT w.rid, t.id, t.account_id, t.posted_date,
 export const STMT_ACCOUNTS_SQL = `${SQL.accounts} LIMIT ${STMT_ACCOUNTS_MAX + 1}`
 /** The active rules for the statement part: RULES_SQL walking the partial index of active rules, capped. More than STMT_RULES_MAX rows skips the part. */
 export const STMT_RULES_SQL = `${RULES_SQL.replace('FROM merchant_rules WHERE', 'FROM merchant_rules INDEXED BY idx_rules_merchant WHERE')} LIMIT ${STMT_RULES_MAX + 1}`
-/** One end of a lookup's evidence range: its first (dir '') or last (' DESC') STMT_EVIDENCE_ENDS entries, in the evidence index's column order (so no sort), as a JSON array of [rowid, category_id, category_source]. */
-const ENDS = (idx: string, match: string, dir: '' | ' DESC'): string => `(SELECT json_group_array(json_array(e.rid, e.category_id, e.category_source, e.purpose))
-    FROM (SELECT x.rowid AS rid, x.category_id, x.category_source, (SELECT purpose FROM accounts WHERE id = x.account_id) AS purpose FROM transactions x INDEXED BY ${idx}
+/** One end of a lookup's evidence range: its first (dir '') or last (' DESC') STMT_EVIDENCE_ENDS entries, in the evidence index's column order (so no sort), as a JSON array of [rowid, category_id, category_source, account_id]. */
+const ENDS = (idx: string, match: string, dir: '' | ' DESC'): string => `(SELECT json_group_array(json_array(e.rid, e.category_id, e.category_source, e.account_id))
+    FROM (SELECT x.rowid AS rid, x.category_id, x.category_source, x.account_id FROM transactions x INDEXED BY ${idx}
       WHERE ${match} AND ${EVIDENCE('x.')}
       ORDER BY x.category_id${dir}, x.category_source${dir}, x.kind${dir}, x.rowid${dir} LIMIT ${STMT_EVIDENCE_ENDS}) e)`
 /**
@@ -220,7 +225,7 @@ function planUpdate(db: D1Database, r: Row, c: Ctx, keyOnly = false): D1Prepared
   const k = classifyRow({ description: str(r.description), amountCents: Number(r.amount_cents), postedDate: str(r.posted_date) },
     acct, c.accounts, c.rules, new Set<string>(), { history, plaidCategoryId: c.plaid ? resolvePfcCategory(pfcOf(r), c.categories) : null })
   // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
-  if (k.cat.kind !== str(r.kind)) return null
+  if (k.cat.kind !== str(r.kind)) return unfile()
   if (!k.cat.categoryId) return unfile()
   // keyOnly (EDGE-N): the shown-name history is not readable exactly for this row, so only a rule, or the row's own key's evidence (decided or not: it
   // is exact and stops the lookup there), may speak. A keyword guess that the exact history would have overridden is left unsaid; the row stays as it is.
@@ -246,9 +251,9 @@ function planUpdate(db: D1Database, r: Row, c: Ctx, keyOnly = false): D1Prepared
     review ? 1 : 0, reason, nextStamp(str(r.updated_at), c.at), str(r.kind))
 }
 
-/** Re-categorize this Worker's synced candidate rows. Returns the number of rows written. The statement rows are `recategorizeStatements`'. */
+/** Re-categorize this Worker's synced candidate rows, and in the hourly slot the misfiled business rows. Returns the number of rows written. The unsettled statement rows are `recategorizeStatements`'. */
 export async function recategorize(db: D1Database, environment: string, now: Date, budget: QueryBudget = { used: 0 }): Promise<number> {
-  const cand0 = await db.prepare(CANDIDATES).bind(environment).all<Row>()
+  const cand0 = await db.prepare(CANDIDATES).bind(environment, statementsDue(now) ? 1 : 0).all<Row>()
   const cand = cand0.results ?? []
   budget.used += 1
   let rowsRead = readsOf(cand0)
@@ -366,8 +371,9 @@ export async function recategorizeStatements(db: D1Database, environment: string
     const e0 = await db.prepare(STMT_EVIDENCE_SQL).bind(JSON.stringify([...keys]), JSON.stringify([...names])).all<Row>()
     budget.used += 1
     rowsRead += readsOf(e0)
-    history = historyFromEnds(e0.results ?? [], cut)
-    businessHistory = historyFromEnds(e0.results ?? [], businessCut, 'business')
+    const business = new Set(accounts.filter((a) => a.purpose === 'business').map((a) => a.id))
+    history = historyFromEnds(e0.results ?? [], cut, 'personal', business)
+    businessHistory = historyFromEnds(e0.results ?? [], businessCut, 'business', business)
   }
   // 6. classify as the synced pass does (no Plaid category, ever)
   const ctx: Ctx = { accounts, byId: new Map(accounts.map((a) => [a.id, a])), rules, at: now.getTime(), history, categories: [], plaid: false, cut, held, businessHistory, businessCut }
