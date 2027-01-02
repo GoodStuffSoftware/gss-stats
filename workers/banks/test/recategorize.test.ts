@@ -1206,6 +1206,22 @@ describe('business accounts', () => {
     expect(MISFILED_DAYS).toBe(45)
   })
 
+  const internet = (id: string) => run(`UPDATE bank_txns SET pfc_primary = 'RENT_AND_UTILITIES', pfc_detailed = 'RENT_AND_UTILITIES_INTERNET_AND_CABLE', pfc_confidence = 'HIGH', pfc_version = 'v2' WHERE txn_id = ?`, id)
+
+  it('a misfiled business row moves straight to its Schedule C line from its Plaid code', async () => {
+    const id = onBusiness()
+    internet(id)
+    await rec()
+    expect(row(id)).toMatchObject({ category_id: 'sc-utilities', category_source: 'auto', confidence: 50, needs_review: 0, review_reason: null })
+  })
+
+  it('a misfiled business row with a household-only code is only cleared', async () => {
+    const id = onBusiness()
+    setPfc(id) // groceries: no business line
+    await rec()
+    expect(row(id)).toMatchObject({ category_id: null, needs_review: 1 })
+  })
+
   it('statement evidence ignores other-purpose entries', async () => {
     evidence(ZEBRA, 'shopping', 'manual', 3)
     businessEvidence(QUOKKA, 3)

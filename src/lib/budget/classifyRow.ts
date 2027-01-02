@@ -90,7 +90,7 @@ export function classifyRow(
   const confidence = clamp(cat.confidence + split.confidenceDelta)
   let flags = reviewFlags({ ...cat, ...input, confidence, split, aggregator: mk.aggregator, counterpartyLast4: n.counterpartyLast4,
     counterpartyKnown, postedDate: row.postedDate }, { sameDayAmounts })
-  // A business row with no business category waits in Needs review, where the hourly pass tries it again.
+  // A business row with no business category waits in Needs review, where a rule, Apply to similar or a person files it.
   const unfiled = purpose === 'business' && cat.categoryId === null && cat.categorySource !== 'manual' && SPENDING_KINDS.includes(cat.kind)
   if ((wrong || unfiled) && !flags.needsReview) flags = { needsReview: true, reason: 'low_confidence' }
   const usedHistory = hit !== null && cat.categorySource === 'auto' && cat.categoryId === hit.categoryId

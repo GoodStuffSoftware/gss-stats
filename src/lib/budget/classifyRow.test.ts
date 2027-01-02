@@ -1,9 +1,11 @@
 // The account-purpose rule in the row classifier (ADR 0015). Made-up merchants only.
 import { describe, expect, it } from 'vitest'
 import { classifyRow } from './classifyRow'
+import { buildHistory } from './history'
 import { historyFromRows } from './historyRead'
 import { merchantKey } from './merchant'
 import { normalizeDescription } from './normalize'
+import { resolvePfcFor } from './plaidCategory'
 import type { Account, MerchantRule } from './types'
 
 const account = (id: string, purpose: Account['purpose']): Account => ({
@@ -45,5 +47,26 @@ describe('classifyRow and the account purpose', () => {
     const alone = run(description, personal)
     const beside = run(description, personal, [rule(description, 'bu-supplies')], filed(description, 'shopping'), [personal, business])
     expect(beside).toEqual(alone)
+  })
+})
+
+describe('business rows and Plaid', () => {
+  const account = (purpose: Account['purpose']): Account => ({ id: 'crd', label: 'Card', kind: 'card', personId: null, last4: '0002', isDebt: true, inSpending: true, creditLimitCents: null, aprBp: null, purpose })
+  const plaid = { primary: 'RENT_AND_UTILITIES', detailed: 'RENT_AND_UTILITIES_INTERNET_AND_CABLE', confidence: 'HIGH', version: 'v2' }
+  const LINES = [{ id: 'sc-utilities', label: 'Utilities' }, { id: 'utilities', label: 'Utilities' }]
+  const row = { description: 'ACME HOSTING', amountCents: -2500, postedDate: '2026-12-01' }
+  const cls = (purpose: Account['purpose'], history?: ReturnType<typeof buildHistory>) =>
+    classifyRow(row, account(purpose), [account(purpose)], [], new Set(), { history, plaidCategoryId: resolvePfcFor(purpose, plaid, LINES) })
+
+  it('business row gets sc- line from Plaid', () => {
+    expect(cls('business').cat).toMatchObject({ categoryId: 'sc-utilities', categorySource: 'auto' })
+  })
+  it('business history beats Plaid', () => {
+    const mk = cls('business').mk
+    const history = buildHistory([{ merchantKey: mk.key, merchantName: mk.name, categoryId: 'bu-web-hosting', source: 'manual' }])
+    expect(cls('business', history).cat.categoryId).toBe('bu-web-hosting')
+  })
+  it('personal rows still use the household map', () => {
+    expect(cls('personal').cat.categoryId).toBe('utilities')
   })
 })

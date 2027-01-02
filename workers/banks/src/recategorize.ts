@@ -40,7 +40,7 @@ import { SPENDING_KINDS } from '../../../src/lib/budget/types'
 import { classifyRow } from '../../../src/lib/budget/classifyRow'
 import { emptyHistory, lookupOf, unambiguous, type History } from '../../../src/lib/budget/history'
 import { STORE_NAME_KEY_MAX, storeNameKey } from '../../../src/lib/budget/merchant'
-import { pfcCategoryName, resolvePfcCategory } from '../../../src/lib/budget/plaidCategory'
+import { pfcUsable, resolvePfcFor } from '../../../src/lib/budget/plaidCategory'
 import { BUSINESS_CAT_SQL, purposeFits } from '../../../src/lib/budget/business'
 import { RULES_SQL, historyFromEnds, type CutLookups } from '../../../src/lib/budget/historyRead'
 import { SQL, accountsOf, loadHistory, nextStamp, pfcOf, readsOf, rulesOf, type QueryBudget } from './apply'
@@ -231,7 +231,7 @@ function planUpdate(db: D1Database, r: Row, c: Ctx, keyOnly = false): D1Prepared
   // An empty same-day set: the candidates are a slice of the day's rows, so a "duplicate" found among them would be an artifact of
   // the read order, and possible_duplicate is a reason only a person clears.
   const k = classifyRow({ description: str(r.description), amountCents: Number(r.amount_cents), postedDate: str(r.posted_date) },
-    acct, c.accounts, c.rules, new Set<string>(), { history, plaidCategoryId: c.plaid ? resolvePfcCategory(pfcOf(r), c.categories) : null })
+    acct, c.accounts, c.rules, new Set<string>(), { history, plaidCategoryId: c.plaid ? resolvePfcFor(purpose, pfcOf(r), c.categories) : null })
   // A different kind means the classifier's view of the row changed (a rule now sets a kind): that is not this pass's call.
   if (k.cat.kind !== str(r.kind)) return unfile()
   if (!k.cat.categoryId) return unfile()
@@ -277,7 +277,7 @@ export async function recategorize(db: D1Database, environment: string, now: Dat
   // Plaid's category as stored on each candidate's mapping (the same join, no extra read): the hint after rules and history. The
   // categories it resolves against are read once, and only when some candidate has a category the classifier may use.
   let categories: Array<{ id: string; label: string }> = []
-  if (cand.some((r) => pfcCategoryName(pfcOf(r)) !== null)) {
+  if (cand.some((r) => pfcUsable(pfcOf(r)))) {
     const cr = await db.prepare(SQL.categories).all<Row>()
     rowsRead += readsOf(cr)
     categories = (cr.results ?? []).map((x) => ({ id: str(x.id), label: str(x.label) }))
