@@ -240,8 +240,9 @@ describe('Business page by month (ADR 0015)', () => {
     const own = await read({ category: 'sc-advertising', sub: 'sc-advertising' })
     expect(own.slices.map((s) => s.merchant)).toEqual(['Ad Board'])
     expect(own.totalCents).toBe(1_000)
-    // a category that is not under the line matches nothing
-    expect((await read({ category: 'sc-advertising', sub: 'sc-office' })).slices).toEqual([])
+    // a category that is not under the line, or not there at all, is refused like an unknown category
+    for (const sub of ['sc-office', 'bu-nope']) expect((await get({ ...MONTH, category: 'sc-advertising', sub })).status, sub).toBe(400)
+    expect(await (await get({ ...MONTH, category: 'sc-advertising', sub: 'bu-nope' })).text()).toContain('sub: unknown category')
     // grouped by account, the line still covers its categories
     const acc = await read({ category: 'sc-advertising', groupBy: 'account' })
     expect(acc.slices).toEqual([{ key: 'biz-a', label: 'Example Business', netCents: 9_000, count: 3 }])

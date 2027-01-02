@@ -16,6 +16,22 @@ const sum = (level: SummaryResponse['level'], slices: Array<[string, number, num
 })
 
 describe('spendingSlices', () => {
+  it('under a Business line each category has the colour of its table dot, the rows on the line the line\'s', () => {
+    const biz: Category[] = [
+      { id: 'sc-advertising', label: 'Advertising', color: null, sort: 10, parentId: null, taxLine: '8' },
+      { id: 'sc-office', label: 'Office', color: null, sort: 20, parentId: null, taxLine: '18' },
+      { id: 'bu-flyers', label: 'Flyers', color: null, sort: 3000, parentId: 'sc-advertising', taxLine: null },
+    ]
+    const dot = (categoryId: string) => rowDotColor(biz, { kind: 'spend', categoryId } as Txn)
+    const line = { level: 'category' as const, key: 'sc-advertising', label: 'Line 8' }
+    const s = spendingSlices(sum('merchant', [['bu-flyers', 300], ['sc-advertising', 100]]), biz, [line])
+    expect(s.map((x) => x.color)).toEqual([dot('bu-flyers'), dot('sc-advertising')])
+    // its purchases are shades of the category, not of the line
+    const p = spendingSlices(sum('purchase', [['t1', 300]]), biz, [line, { level: 'merchant', key: 'bu-flyers', label: 'Flyers' }])
+    expect(p[0].color).toBe(dot('bu-flyers'))
+    // grouped by account the slices are accounts: shades of the line, as before
+    expect(spendingSlices(sum('merchant', [['acct-biz', 300]]), biz, [line], undefined, 'account')[0].color).toBe(dot('sc-advertising'))
+  })
   it('category level: biggest first, each slice in its category colour, refunds above spend dropped', () => {
     const s = spendingSlices(sum('category', [['fuel', 5000, 2], ['groceries', 12000, 3], ['dining', -400]]), CATS, [])
     expect(s.map((x) => [x.key, x.value])).toEqual([['groceries', 12000], ['fuel', 5000]])

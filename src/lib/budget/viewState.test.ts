@@ -969,6 +969,108 @@ describe('Budget pages: Overview and Loans', () => {
       w.unmount()
     })
 
+    describe('Overview and Business keep their own Back state', () => {
+      const AD = { level: 'category', key: 'sc-advertising', label: 'Line 8' } as const
+      const FLYERS = { level: 'merchant', key: 'bu-flyers', label: 'Flyers' } as const
+
+      it('a debt opened on Overview: after a Business drill and Back twice, closing it goes back and the next Back leaves', async () => {
+        const b = simBrowser()
+        const { view, w } = mountSection()
+        await nextTick()
+        view.setDebt('acct-1')
+        await nextTick()
+        view.setPage('business')
+        await nextTick()
+        view.pushStep(AD)
+        await nextTick()
+        await b.go(-1)
+        await b.go(-1)
+        expect(view.state.page).toBe('overview')
+        expect(view.state.debt).toBe('acct-1')
+        view.setDebt(null)
+        await new Promise((r) => setTimeout(r, 20))
+        expect(b.at).toBe(0)
+        expect(view.state.debt).toBeNull()
+        w.unmount()
+      })
+
+      it('what a debt left on Overview never gets in the way on Business: "All spending" goes back', async () => {
+        const b = simBrowser()
+        const { view, w } = mountSection()
+        await nextTick()
+        view.pushStep(FUEL)
+        await nextTick()
+        view.setDebt('acct-1')
+        await nextTick()
+        view.setPage('business')
+        await nextTick()
+        view.pushStep(AD)
+        await nextTick()
+        view.pushStep(FLYERS)
+        await nextTick()
+        const deepest = b.at
+        view.popTo(0)
+        await new Promise((r) => setTimeout(r, 20))
+        expect(b.at).toBe(deepest - 2)
+        expect(view.state.path).toEqual([])
+        w.unmount()
+      })
+
+      it('back on Overview, a crumb still does not go back over the debt entry pushed before the visit', async () => {
+        const b = simBrowser()
+        const { view, w } = mountSection()
+        await nextTick()
+        view.pushStep(FUEL)
+        await nextTick()
+        view.setDebt('acct-1')
+        await nextTick()
+        view.setPage('business')
+        await nextTick()
+        await b.go(-1)
+        const at = b.at
+        view.popTo(0)
+        await new Promise((r) => setTimeout(r, 20))
+        expect(b.at).toBe(at)
+        expect(view.state.debt).toBe('acct-1')
+        w.unmount()
+      })
+
+      it('after a reload on a drilled Overview, Business then Back: "All spending" never goes back past the reload', async () => {
+        const b = simBrowser()
+        const first = mountSection()
+        await nextTick()
+        first.view.pushStep(FUEL)
+        await nextTick()
+        b.reload(first.w)
+        const { view, w } = mountSection()
+        await nextTick()
+        view.setPage('business')
+        await nextTick()
+        await b.go(-1)
+        expect(view.state.page).toBe('overview')
+        view.popTo(0)
+        await new Promise((r) => setTimeout(r, 20))
+        expect(b.at).toBe(1)
+        expect(view.state.path).toEqual([])
+        w.unmount()
+      })
+
+      it('without a reload, Business then Back: "All spending" still goes back', async () => {
+        const b = simBrowser()
+        const { view, w } = mountSection()
+        await nextTick()
+        view.pushStep(FUEL)
+        await nextTick()
+        view.setPage('business')
+        await nextTick()
+        await b.go(-1)
+        view.popTo(0)
+        await new Promise((r) => setTimeout(r, 20))
+        expect(b.at).toBe(0)
+        w.unmount()
+      })
+    })
+
     describe('the debt drill (a debt opened in place from the debt pie)', () => {
       const debtOf = () => readSteps(history.state, parseDebtSteps, DEBT_MARK_KEY)?.map((x) => x.key)
 
@@ -1114,6 +1216,12 @@ describe('saved view: build and restore patch', () => {
     expect(savedViewOfState(state, TODAY)).toEqual({
       tab: 'debts', page: 'overview', path: [{ level: 'category', key: 'fun', label: 'Fun' }], groupBy: 'merchant', review: false, debt: 'acct-1', range: { preset: 'this-month' }, person: 'pat',
     })
+  })
+  it('a Business drill is saved only with the Business page, so it never comes back onto the Overview', () => {
+    const state: BudgetViewState = { ...defaultViewState(TODAY), page: 'loans', path: [{ level: 'category', key: 'sc-advertising', label: 'Line 8' }] }
+    expect(savedViewOfState(state, TODAY, 'business').path).toEqual([])
+    expect(savedViewOfState(state, TODAY, 'overview').path).toHaveLength(1)
+    expect(savedViewOfState({ ...state, page: 'business' }, TODAY, 'business').path).toHaveLength(1)
   })
   it('savedViewOfState never saves Needs review (the toggle starts off on every open)', () => {
     expect(savedViewOfState({ ...defaultViewState(TODAY), reviewOnly: true }, TODAY).review).toBe(false)

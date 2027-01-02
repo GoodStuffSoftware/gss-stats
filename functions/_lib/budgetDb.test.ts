@@ -179,7 +179,12 @@ describe('every query shape is index-backed (EXPLAIN QUERY PLAN)', () => {
   it('the household statements are unchanged: no join, and a line id is a plain match', () => {
     const where = "kind IN ('spend','refund','fee') AND included = 1 AND posted_date BETWEEN ? AND ? AND account_id IN (SELECT value FROM json_each(?))"
     expect(buildSummary({ ...RANGE, person: 'all' }, ALL).main.sql).toBe(`SELECT category_id AS key, -SUM(amount_cents) AS net, COUNT(*) AS n FROM transactions WHERE ${where} GROUP BY category_id`)
-    expect(buildSummary({ ...RANGE, person: 'all', category: 'sc-advertising' }, ALL).main.sql).toContain(`WHERE category_id = ? AND ${where}`)
+    const drilled: TxnQuery & { limit: number } = { ...TXN_BASE, category: 'sc-advertising' }
+    const summary = buildSummary({ ...RANGE, person: 'all', category: 'sc-advertising' }, ALL, false)
+    expect(summary.main.sql).toBe(`SELECT substr(COALESCE(NULLIF(merchant_name, ''), merchant_key), 1, 80) AS key, -SUM(amount_cents) AS net, COUNT(*) AS n FROM transactions WHERE category_id = ? AND ${where} GROUP BY substr(COALESCE(NULLIF(merchant_name, ''), merchant_key), 1, 80)`)
+    expect(summary.review.sql).toBe('SELECT COUNT(*) AS n FROM transactions WHERE needs_review = 1 AND posted_date BETWEEN ? AND ? AND account_id IN (SELECT value FROM json_each(?)) AND category_id = ?')
+    expect(buildTxnList(drilled, ALL, false).sql.replace(/^SELECT .*? FROM transactions WHERE/s, 'SELECT * FROM transactions WHERE')).toBe("SELECT * FROM transactions WHERE posted_date BETWEEN ? AND ? AND account_id IN (SELECT value FROM json_each(?)) AND kind IN ('spend','refund','fee') AND category_id = ? ORDER BY posted_date DESC, id DESC LIMIT ?")
+    expect(buildTxnFacets(drilled, ALL).sql).toBe("SELECT lower(trim(COALESCE(NULLIF(merchant_name, ''), description))) AS name_key, MIN(COALESCE(NULLIF(merchant_name, ''), description)) AS label, category_id FROM transactions INDEXED BY idx_txn_date WHERE posted_date BETWEEN ? AND ? AND account_id IN (SELECT value FROM json_each(?)) AND kind IN ('spend','refund','fee') AND category_id = ? GROUP BY name_key, category_id LIMIT ?")
   })
   it.each<[string, SummaryQuery]>([
     ['line level', BIZ],
