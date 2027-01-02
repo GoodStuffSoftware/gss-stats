@@ -2959,7 +2959,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
   SQL file the tool writes goes there too. Tests use only the made-up data in
   `src/lib/budget/__fixtures__/synthetic.ts`, run against an in-memory SQLite stand-in for D1
   (`functions/_lib/testing/budgetDb.ts`, which also enforces D1's 100-parameter and 100 KB statement limits).
-- **Email receipts.** Each listed Budget person can connect Gmail (read-only) so receipt emails are read once a day,
+- **Email receipts.** Each listed Budget person can connect Gmail (read-only) so receipt emails are read once a day, a receipt on a business purchase files it on the matching Schedule C line (or leaves it in review),
   matched to transactions and offered as category suggestions. The design, sharing and safety rules are in
   [ADR 0008](docs/adr/0008-email-receipts.md); this is only how to run it.
   - **Connect.** A Budget person opens the connect step in Budget, reads the consent text, and approves on Google's

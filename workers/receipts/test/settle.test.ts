@@ -276,13 +276,14 @@ describe('what else sees a settled row', () => {
 })
 
 describe('business accounts', () => {
-  it('neither settle nor auto-apply gives a business row a household category (ADR 0015)', async () => {
+  it('a business row settles on a Schedule C line or not at all, and never takes a household category (ADR 0015)', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
     const review = make({ txn: { account_id: 'biz', category_id: null, category_source: 'none' } })
-    const before = txnRow(review.txn)
-    expect((await run()).settled).toBe(0)
-    expect(txnRow(review.txn)).toEqual(before)
-    expect(matchStatus(review.match)).toBe('suggested')
+    await run()
+    expect(String(txnRow(review.txn).category_id ?? 'sc-')).toMatch(/^sc-/)
+    // the household candidate read is untouched: the business one differs only in which accounts it takes
+    expect(Z.BUSINESS_CANDIDATES_SQL).not.toBe(Z.RESOLVE_CANDIDATES_SQL)
+    expect(Z.BUSINESS_CANDIDATES_SQL.replace('t.account_id IN (', 't.account_id NOT IN (')).toBe(Z.RESOLVE_CANDIDATES_SQL)
 
     const done = make({ txn: { account_id: 'biz', needs_review: 0, review_reason: null, category_id: null, category_source: 'none' } })
     const at = '2026-12-05T10:00:00.000Z'

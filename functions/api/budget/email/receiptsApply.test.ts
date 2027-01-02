@@ -482,11 +482,29 @@ describe('query plans (the D1 read budget)', () => {
 })
 
 describe('business accounts', () => {
-  it('links the receipt but never puts a household category on a business row (ADR 0015)', async () => {
+  it('business row gets the mapped line', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    const t = autoTxn({ account_id: 'biz', needs_review: 1, review_reason: 'low_confidence' })
+    const m = match(receipt(1, CONN_A), t, { cat: 'shopping' })
+    const body = await json(await post({ items: [{ matchId: m, expectedUpdatedAt: NOW, categoryId: 'shopping' }] }))
+    expect(body.applied[0]).toMatchObject({ matchId: m, categorySet: true })
+    expect(txn(t).category_id).toBe('sc-supplies')
+  })
+
+  it('manual category on a business row wins', async () => {
+    db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
+    const t = autoTxn({ account_id: 'biz', category_id: 'sc-office', category_source: 'manual' })
+    const m = match(receipt(1, CONN_A), t, { cat: 'shopping' })
+    const body = await json(await post({ items: [{ matchId: m, expectedUpdatedAt: NOW }] }))
+    expect(body.applied[0]).toMatchObject({ categorySet: false, categoryKept: 'manual' })
+    expect(txn(t).category_id).toBe('sc-office')
+  })
+
+  it('unmapped hint leaves a business row in review', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, purpose) VALUES ('biz', 'Business Checking', 'checking', 'business')`)
     const t = autoTxn({ account_id: 'biz', needs_review: 1, review_reason: 'low_confidence' })
     const r = receipt(1, CONN_A)
-    const m = match(r, t, { cat: 'shopping' })
+    const m = match(r, t, { cat: 'groceries' })
     const body = await json(await post({ items: [{ matchId: m, expectedUpdatedAt: NOW }] }))
     expect(body.applied[0]).toMatchObject({ matchId: m, categorySet: false })
     expect(txn(t).category_id).toBeNull()
