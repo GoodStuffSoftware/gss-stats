@@ -26,6 +26,7 @@
 //   select-purchase(id)    a purchase slice was picked: the table scrolls to and highlights that row.
 //   jump-to-list           the "Transactions ↓" link under the Total (shown while `jump` is on).
 import { computed, ref, watch } from 'vue'
+import { isLineId } from '../../lib/budget/business'
 import { donutSizeKey, readLegendSide, writeLegendSide, type LegendSide } from '../../lib/budget/panelVisibility'
 import { OTHER_KEY, spendingSlices } from '../../lib/budget/pieModel'
 import { formatAmount } from '../../lib/budget/tableModel'
@@ -34,11 +35,6 @@ import { FOLD_STEP_KEY, realSteps, type DrillStep, type GroupBy } from '../../li
 import DrillPie, { type PieTransition } from '../charts/DrillPie.vue'
 import Crumbs from '../nav/Crumbs.vue'
 import SegmentedControl, { type SegOption } from '../ui/SegmentedControl.vue'
-
-const GROUP_OPTIONS: SegOption[] = [
-  { value: 'merchant', label: 'Stores', testid: 'group-merchant' },
-  { value: 'account', label: 'Accounts', testid: 'group-account' },
-]
 
 const props = defineProps<{
   /** One chart has the whole width: the donut is bigger, beside its legend. */
@@ -71,8 +67,18 @@ function onLegendSide(side: LegendSide) {
   writeLegendSide('spending', side)
 }
 
+// Under a Schedule C line (the Business page) the next level is its categories, not stores.
+const GROUP_OPTIONS = computed<SegOption[]>(() => [
+  { value: 'merchant', label: props.path[0] && isLineId(props.path[0].key) ? 'Categories' : 'Stores', testid: 'group-merchant' },
+  { value: 'account', label: 'Accounts', testid: 'group-account' },
+])
+
 const TOP_LABEL = 'All spending'
-const crumbItems = computed(() => [{ key: '', label: TOP_LABEL }, ...props.path.map((s) => ({ key: s.key, label: s.label }))])
+// "Filed on the line itself" has its line's key, so a repeated key is told apart for the crumb list.
+const crumbItems = computed(() => [
+  { key: '', label: TOP_LABEL },
+  ...props.path.map((s, i) => ({ key: props.path.findIndex((x) => x.key === s.key) < i ? `${s.key}#${i}` : s.key, label: s.label })),
+])
 // Inside a folded bucket (the last step is the bucket's own): the pie is the slices the bucket holds, each of them
 // drillable like any other. The answer is the parent level's, so nothing is fetched for it.
 const inFold = computed(() => props.path[props.path.length - 1]?.key === FOLD_STEP_KEY)

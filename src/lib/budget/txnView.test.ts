@@ -218,3 +218,26 @@ describe('the 4 KB prefs budget', () => {
     expect(fitPrefs(defaultTxnViewPrefs())).toEqual(defaultTxnViewPrefs())
   })
 })
+
+describe('Schedule C lines in the Category filter', () => {
+  const ctx = {
+    accounts: [],
+    categories: [
+      { id: 'sc-advertising', label: 'Advertising', color: null, sort: 1, parentId: null, taxLine: '8' },
+      { id: 'bu-flyers', label: 'Flyers', color: null, sort: 2, parentId: 'sc-advertising', taxLine: null },
+    ],
+  }
+  const rows = [
+    { id: 'a', categoryId: 'bu-flyers', accountId: 'x', postedDate: '2026-11-02', merchantName: 'Maple Print', merchantKey: 'k', description: '' },
+    { id: 'b', categoryId: 'sc-advertising', accountId: 'x', postedDate: '2026-11-03', merchantName: 'Maple Ads', merchantKey: 'k2', description: '' },
+    { id: 'c', categoryId: null, accountId: 'x', postedDate: '2026-11-04', merchantName: 'Maple Mart', merchantKey: 'k3', description: '' },
+  ] as unknown as Parameters<typeof filterTxns>[0]
+  it('a picked line keeps the rows of its categories; a picked category only its own', () => {
+    const ids = (categories: string[]) => filterTxns(rows, { ...defaultTxnViewPrefs(), categories }, ctx).map((t) => t.id)
+    expect(ids(['sc-advertising'])).toEqual(['a', 'b'])
+    expect(ids(['bu-flyers'])).toEqual(['a'])
+  })
+  it('offers the line when only a category under it has rows', () => {
+    expect(categoryOptions(rows.slice(0, 1), null, ctx, defaultTxnViewPrefs()).map((c) => c.value)).toEqual(['sc-advertising', 'bu-flyers'])
+  })
+})

@@ -5,7 +5,7 @@
 // URL (`?section=budget` plus `b_*` params; every other param is left alone, see sectionLink.ts):
 //   b_from, b_to (YYYY-MM-DD, always written), b_person (omitted = all), b_group=account (omitted = merchant),
 //   b_review=1, b_tab=spending|debts|both (always written; absent reads as the width's default tab),
-//   b_page=assets|loans|receipts|banks (Overview is the default and writes nothing; anything else reads as Overview).
+//   b_page=business|assets|loans|receipts|banks (Overview is the default and writes nothing; anything else reads as Overview).
 // The drill path (category and store names) is NOT in the URL: the repo is public and URLs reach logs and synced
 // history. It lives in history.state (drillHistory.ts), which also puts it back after a reload; an old link that
 // still carries a `b_path` has it ignored and removed (searchWithoutPath). Likewise the open loan on the Loans
@@ -18,6 +18,7 @@ import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref
 import { createDrillHistory, readMark, readSteps, type DrillHistory, type HistoryLike } from './drillHistory'
 import { fitSavedView, VIEW_STEP_KEY_MAX, VIEW_STEP_LABEL_MAX, type SavedView } from './savedView'
 import { BUDGET_PARAM_PREFIX, PAGE_PARAM, budgetPageOf, budgetSectionOpen, type BudgetPage } from './sectionLink'
+import { isLineId } from './business'
 import type { IsoDate, PersonFilter, SummaryQuery, TxnQuery } from './types'
 
 export type BudgetTab = 'spending' | 'debts' | 'both'
@@ -42,7 +43,7 @@ export interface BudgetViewState {
   groupBy: GroupBy
   reviewOnly: boolean
   tab: BudgetTab
-  /** Overview (the default) or Loans (`b_page=loans`). */
+  /** Overview (the default) or another of the section's pages (`b_page`). */
   page: BudgetPage
   /** The loan open on the Loans page (an account id): history.state only, never the URL. Null on Overview. */
   loan: string | null
@@ -55,6 +56,9 @@ export const MAX_RANGE_DAYS = 400
 /** The key of a drill step that is the pie's folded bucket ("9 smaller categories"): it shows the slices the bucket
  * holds, and asks the server for nothing of its own (the answer is its parent level's). Same as pieModel's OTHER_KEY. */
 export const FOLD_STEP_KEY = '__other__'
+/** The pages with a spending pie and the drill path behind it: Overview (household) and Business (ADR 0015). */
+export type PiePage = 'overview' | 'business'
+export const isPiePage = (page: BudgetPage): page is PiePage => page === 'overview' || page === 'business'
 export const PATH_LEVELS: ReadonlyArray<DrillStep['level']> = ['category', 'merchant']
 /** The path without its folded-bucket steps: the levels the server is asked about (a fold step is a view of its parent
  * level's answer, so it adds a crumb and a history entry but no level). */
@@ -268,7 +272,7 @@ export function savedViewOfState(state: BudgetViewState, today: IsoDate): SavedV
   const preset = presetOf(state.from, state.to, today)
   return fitSavedView({
     tab: state.tab,
-    page: state.page === 'loans' || state.page === 'assets' ? state.page : 'overview', // Receipts is not part of the saved view (the page is remembered by lastPage.ts)
+    page: state.page === 'business' || state.page === 'loans' || state.page === 'assets' ? state.page : 'overview', // Receipts is not part of the saved view (the page is remembered by lastPage.ts)
     path: pathOk ? steps.map((s) => ({ level: s.level, key: s.key, label: s.label.slice(0, VIEW_STEP_LABEL_MAX) })) : [],
     groupBy: state.groupBy,
     review: false, // Needs review is never remembered per login: a review-only list that returns on its own looks like missing rows
@@ -320,33 +324,44 @@ export function restorePatch(view: SavedView, ctx: { today: IsoDate; categoryIds
 // The second drill step's key is a merchant when slices are grouped by merchant and an account id when they
 // are grouped by account. Each goes in its own field (`merchant` / `account`) of BOTH queries, so the pie
 // and the table always show the same slice.
-function levelKeys(state: BudgetViewState): { category?: string; merchant?: string; account?: string } {
+// On the Business page both queries say `purpose=business`, and under a Schedule C line the second step is a category
+// (the line itself or one under it), sent as `sub`.
+function levelKeys(state: BudgetViewState): { category?: string; merchant?: string; account?: string; sub?: string; purpose?: 'business' } {
   const steps = realSteps(state.path)
+  const first = steps[0]?.key
   const second = steps[1]?.key
+  const business = state.page === 'business'
+  const underLine = business && !!first && isLineId(first)
   return {
-    category: steps[0]?.key,
-    merchant: state.groupBy === 'merchant' ? second : undefined,
+    category: first,
+    merchant: state.groupBy === 'merchant' && !underLine ? second : undefined,
     account: state.groupBy === 'account' ? second : undefined,
+    sub: state.groupBy === 'merchant' && underLine ? second : undefined,
+    purpose: business ? 'business' : undefined,
   }
 }
 export function summaryQueryOf(state: BudgetViewState): SummaryQuery {
-  const { category, merchant, account } = levelKeys(state)
+  const { category, merchant, account, sub, purpose } = levelKeys(state)
   const q: SummaryQuery = { from: state.from, to: state.to, person: state.person }
+  if (purpose) q.purpose = purpose
   if (category !== undefined) {
     q.category = category
     q.groupBy = state.groupBy
   }
   if (merchant !== undefined) q.merchant = merchant
   if (account !== undefined) q.account = account
+  if (sub !== undefined) q.sub = sub
   return q
 }
 export function txnQueryOf(state: BudgetViewState): TxnQuery {
-  const { category, merchant, account } = levelKeys(state)
+  const { category, merchant, account, sub, purpose } = levelKeys(state)
   // Review mode lists every flagged row, whatever its kind (the server ignores `scope` for it), like the count.
   const q: TxnQuery = { from: state.from, to: state.to, person: state.person, scope: state.reviewOnly ? 'all' : 'spending' }
   if (category !== undefined) q.category = category
   if (merchant !== undefined) q.merchant = merchant
   if (account !== undefined) q.account = account
+  if (sub !== undefined) q.sub = sub
+  if (purpose) q.purpose = purpose
   if (state.reviewOnly) q.review = true
   return q
 }
@@ -443,6 +458,8 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   let loanHist: DrillHistory<LoanStep> | null = null
   let debtHist: DrillHistory<DebtStep> | null = null
   let pageSwitching = false // setPage / a popstate is changing page and loan together: the loan step must not push
+  // The pie page `state.path` belongs to: each keeps its own drill, so going to the other one never carries it over.
+  let pathPage: PiePage = isPiePage(state.page) ? state.page : 'overview'
   const loanPath = (): LoanStep[] => (state.loan ? [loanFrom.value ? { level: 'loan', key: state.loan, label: state.loan, from: loanFrom.value } : { level: 'loan', key: state.loan, label: state.loan }] : [])
   const debtPath = (): DebtStep[] => (state.debt ? [{ level: 'debt', key: state.debt, label: state.debt }] : [])
   // The spending drill and the in-place debt drill push entries into the same history list, so a path cut of one that
@@ -476,13 +493,16 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
     })
     drill = d
     // sync: the entry is pushed before writeUrl (later in the flush) stamps the new level on the address bar
-    watch(() => state.path.length, () => d.pathChanged(copy()), { flush: 'sync' })
+    watch(() => state.path.length, () => {
+      if (!pageSwitching) d.pathChanged(copy())
+    }, { flush: 'sync' })
     // the steps kept for Forward mean nothing under another range, person, grouping or review filter
     watch(() => [state.from, state.to, state.person, state.groupBy, state.reviewOnly], () => d.forgetForward())
-    // the drill path is Overview's: on the Loans page its entries are not acted on (the path stays as it was)
+    // the drill path is a pie page's: elsewhere its entries are not acted on (the path stays as it was). Landing on the
+    // OTHER pie page is syncPage's: it takes that entry's own path.
     const onPop = (e: PopStateEvent) => {
       const search = globalThis.location?.search ?? ''
-      d.popped(e.state, budgetSectionOpen(search) && budgetPageOf(search) === 'overview')
+      d.popped(e.state, budgetSectionOpen(search) && budgetPageOf(search) === pathPage)
     }
     // The open loan: one level, own mark key, active on the Loans page only.
     const l = createDrillHistory<LoanStep>({
@@ -580,15 +600,22 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
   function syncPage(entryState: unknown) {
     const page = budgetPageOf(globalThis.location?.search ?? '')
     if (page === state.page) return
+    let swapped = false
     pageSwitching = true
     try {
       state.page = page
+      if (isPiePage(page) && page !== pathPage) {
+        pathPage = page
+        state.path = readSteps(entryState, parseDrillSteps) ?? []
+        swapped = true
+      }
       const kept = page === 'loans' ? readSteps(entryState, parseLoanSteps, LOAN_MARK_KEY)?.[0] : undefined
       loanFrom.value = kept?.from ?? null
       state.loan = kept?.key ?? null
     } finally {
       pageSwitching = false
     }
+    if (swapped) drill?.resume()
     if (state.page === 'loans') loanHist?.start()
   }
   /** Go to a page. A page change pushes ONE history entry (Back returns to the page as it was); `loan` opens that
@@ -615,16 +642,18 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
       }
       state.page = page
       state.loan = open
+      if (isPiePage(page) && page !== pathPage) {
+        pathPage = page
+        state.path = []
+      }
     } finally {
       pageSwitching = false
     }
     if (state.page === 'loans') loanHist?.start()
-    // the new Overview entry carries no drill mark yet: mark it with the path still on screen, so crumbing to the top
+    // the new pie page entry carries no drill mark yet: mark it with the path still on screen, so crumbing to the top
     // re-marks instead of go(-1) onto the Loans entry, and Back onto it restores the drill
-    if (state.page === 'overview') {
-      drill?.start()
-      debtHist?.start()
-    }
+    if (isPiePage(state.page)) drill?.start()
+    if (state.page === 'overview') debtHist?.start()
   }
   /** The trail of a loan opened from Overview (`loanFrom`): one step back to the Overview entry the loan came from (that
    * is browser Back), and with `clearDebt` also out of the open debt to the debt list. The open debt is closed after the
@@ -705,8 +734,13 @@ export function useBudgetViewState(today: IsoDate = todayIso(), defaultTab: () =
       if (page === 'loans') loanHist?.start()
     }
     state.debt = state.page === 'overview' ? p.debt : null
-    if (state.page === 'overview') state.path = p.path
-    return { applied: true, pendingStep: state.page === 'overview' ? p.pendingStep : null }
+    // a saved drill goes back only onto its own side: a link can name the other pie page
+    const drillFits = isPiePage(state.page) && (state.page === 'business') === (p.page === 'business')
+    if (drillFits) {
+      pathPage = state.page as PiePage
+      state.path = p.path
+    }
+    return { applied: true, pendingStep: drillFits ? p.pendingStep : null }
   }
   /** The tab a pre-0.83.0 browser left behind (lib/budget/panelVisibility.ts `migrateLegacyTab`), used when the address and
    * history said nothing, and (unless `overSaved`) only when the server holds no view: same precedence as the saved view.

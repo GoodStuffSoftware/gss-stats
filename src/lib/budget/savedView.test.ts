@@ -105,3 +105,10 @@ describe('size', () => {
     expect(sameSavedView(full, { ...full, review: false })).toBe(false)
   })
 })
+
+describe('the Business page', () => {
+  it('business page round-trips', () => {
+    const v = { ...defaultSavedView(), page: 'business' as const, path: [{ level: 'category' as const, key: 'sc-advertising', label: 'Advertising' }] }
+    expect(parseSavedView(v, true)).toEqual(v)
+  })
+})

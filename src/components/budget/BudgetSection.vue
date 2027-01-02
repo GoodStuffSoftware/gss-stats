@@ -16,7 +16,7 @@ import { fetchDebtDetail, fetchDebts, fetchMeta, fetchSummary, probeAccess, rese
 import { migrateLegacyTab, type LegacyChoice } from '../../lib/budget/panelVisibility'
 import type { Account, Category, DebtDetail, DebtSlice, IsoDate, MetaResponse, SummaryResponse } from '../../lib/budget/types'
 import type { BudgetPage } from '../../lib/budget/sectionLink'
-import { defaultTabFor, realSteps, savedViewOfState, useBudgetViewState, type BudgetTab, type DrillStep, type GroupBy } from '../../lib/budget/viewState'
+import { defaultTabFor, isPiePage, realSteps, savedViewOfState, useBudgetViewState, type BudgetTab, type DrillStep, type GroupBy, type PiePage } from '../../lib/budget/viewState'
 import { sameSavedView, type SavedView } from '../../lib/budget/savedView'
 import { createPrefsSaver, fetchServerView, putServerView, VIEW_SAVE_DELAY_MS } from '../../lib/budget/txnPrefsStore'
 import BudgetFilters from './BudgetFilters.vue'
@@ -51,9 +51,11 @@ const accountEmail = ref('') // from the access probe: the key of the pre-0.83.0
 // Spending and Debts show one chart; Both shows the two (side by side from 1024 px, stacked below). The table sits under
 // Spending and under Both. A chart that has the whole row (one chart, or Both stacked) draws its donut beside its legend
 // and keeps its own size per chart; in Both side by side the two donuts share ONE size (donutSizeKey).
-const showSpending = computed(() => state.tab !== 'debts')
-const showDebts = computed(() => state.tab !== 'spending')
-const isBoth = computed(() => state.tab === 'both')
+// The Business page (ADR 0015) is the spending pane and the list alone: no tabs and no debts, whatever the tab says.
+const isBusiness = computed(() => state.page === 'business')
+const showSpending = computed(() => isBusiness.value || state.tab !== 'debts')
+const showDebts = computed(() => !isBusiness.value && state.tab !== 'spending')
+const isBoth = computed(() => !isBusiness.value && state.tab === 'both')
 const solo = computed(() => narrow.value || !isBoth.value)
 const TABS: { id: BudgetTab; label: string }[] = [
   { id: 'spending', label: 'Spending' },
@@ -168,6 +170,20 @@ function onDrill(step: DrillStep) {
 // Opening or leaving a folded bucket changes the path but not the question: the answer on screen is reused, so the
 // pie follows the path without a fetch.
 let askedQuery = ''
+// Household and business spending are different questions: the one page's pie is never shown, even dimmed, on the other.
+let summaryPage: PiePage | null = null
+watch(
+  () => state.page,
+  (page) => {
+    if (!isPiePage(page) || !summaryPage || page === summaryPage) return
+    summarySeq++
+    summary.value = null
+    shown.value = null
+    summaryError.value = false
+    highlightId.value = null
+  },
+  { flush: 'sync' },
+)
 watch(
   () => state.path.map((s) => s.key).join('/'),
   () => {
@@ -183,6 +199,7 @@ async function loadSummary() {
   askedQuery = JSON.stringify(summaryQuery.value)
   summaryLoading.value = true
   summaryError.value = false
+  if (isPiePage(state.page)) summaryPage = state.page
   try {
     const r = await fetchSummary(summaryQuery.value)
     if (seq !== summarySeq) return
@@ -206,7 +223,7 @@ async function loadSummary() {
 }
 // One fetch per distinct query (and per refreshKey bump); the key is null until the data may be read.
 watch(
-  () => (ready.value && state.page === 'overview' ? JSON.stringify(summaryQuery.value) + '|' + refreshKey.value : null),
+  () => (ready.value && isPiePage(state.page) ? JSON.stringify(summaryQuery.value) + '|' + refreshKey.value : null),
   (key) => {
     if (key !== null) void loadSummary()
   },
@@ -328,7 +345,7 @@ const headingEl = ref<HTMLElement | null>(null)
 const listBelowFold = ref(false)
 function measureList() {
   const el = tableEl.value
-  if (!el || state.page !== 'overview' || !showSpending.value) {
+  if (!el || !isPiePage(state.page) || !showSpending.value) {
     listBelowFold.value = false
     return
   }
@@ -434,7 +451,7 @@ onBeforeUnmount(() => {
           :person="state.person"
           :people="meta.people"
           :today="today"
-          :range-hidden="state.page !== 'overview'"
+          :range-hidden="!isPiePage(state.page)"
           @range="(r) => setRange(r.from, r.to)"
           @person="setPerson"
         />
@@ -466,7 +483,7 @@ onBeforeUnmount(() => {
         <BanksPage v-else-if="state.page === 'banks'" :accounts="meta.accounts" :people="meta.people" @account-added="onAccountAdded" />
 
         <template v-else>
-        <div class="b-tabs" role="tablist" aria-label="Budget view">
+        <div v-if="!isBusiness" class="b-tabs" role="tablist" aria-label="Budget view">
           <button
             v-for="t in TABS"
             :key="t.id"
@@ -499,6 +516,7 @@ onBeforeUnmount(() => {
             </p>
             <SpendingPanel
               v-else
+              :key="state.page"
               :summary="summary"
               :categories="meta.categories"
               :path="shownPath"
@@ -519,6 +537,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div
+            v-if="!isBusiness"
             class="b-pane"
             :class="{ active: showDebts, 'has-panel': debtPanelUp }"
             data-pane="debts"
@@ -558,6 +577,7 @@ onBeforeUnmount(() => {
           </div>
           <BudgetTable
             v-else
+            :key="state.page"
             :query="txnQuery"
             :categories="meta.categories"
             :accounts="meta.accounts"

@@ -43,8 +43,8 @@ all accounts.
 
 Built so far: the purpose column, the owner's control, the household and Assets reads, purpose-partitioned categorizing, and
 business categories (migration 0018), and suggested business categories from Plaid's category, and a one-time walk that files the business purchases already
-waiting (migration 0019). The Business page is not
-built yet.
+waiting (migration 0019), and the Business page with its monthly pie and transactions list. Its year-to-date totals and the
+draws and contributions are not built yet.
 
 ## Rollback
 

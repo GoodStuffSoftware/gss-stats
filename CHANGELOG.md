@@ -6,6 +6,10 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Business page.** Business spending by month, drilled by Schedule C line and category, with its own transactions list and review.
+
 ## [0.109.0] — 2027-01-02
 
 ### Added

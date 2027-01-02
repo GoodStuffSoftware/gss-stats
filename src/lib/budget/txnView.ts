@@ -3,6 +3,7 @@
 // (lib/budget/txnPrefsStore.ts on the client, functions/api/budget/prefs.ts on the server, which validates with
 // `parseTxnViewPrefs(raw, true)`), so the schema lives here once. Nothing from it ever goes in the URL.
 import type { Account, Category, Person, Txn, TxnFacets } from './types'
+import { isLineId } from './business'
 import { storeNameKey } from './merchant'
 import { defaultColumnPrefs, normalizeColumns, parseColumnsStrict, type TxnColumnPrefs } from './txnColumns'
 import { UNCATEGORIZED } from './types'
@@ -174,6 +175,8 @@ const merchantLabel = (t: Txn) => t.merchantName || t.description
 /** What the Merchant filter matches on: the shown name with case and spacing folded (one name can sit on several merchant keys). */
 const merchantValue = (t: Txn) => storeNameKey(merchantLabel(t))
 const categoryValue = (t: Txn) => t.categoryId ?? UNCATEGORIZED
+/** Child category id to its Schedule C line: picking a line keeps the rows filed under it too. */
+const lineParents = (categories: readonly Category[]) => new Map(categories.flatMap((c) => (c.parentId && isLineId(c.parentId) ? [[c.id, c.parentId] as const] : [])))
 
 function categoryLabelOf(ctx: TxnViewContext, id: string): string {
   if (id === UNCATEGORIZED) return 'Uncategorized'
@@ -196,9 +199,10 @@ export function filterTxns(rows: readonly Txn[], p: TxnViewPrefs, ctx: TxnViewCo
   // A pick is a shown name; a merchant key saved by an earlier version becomes the name its loaded row shows, so it
   // keeps every row of that name, as its chip says.
   const picked = new Set(p.merchants.length ? canonMerchantPicks(p.merchants, rows) : [])
+  const lineOf = lineParents(ctx.categories)
   return rows.filter((t) => {
     if (p.merchants.length && !picked.has(merchantValue(t))) return false
-    if (p.categories.length && !p.categories.includes(categoryValue(t))) return false
+    if (p.categories.length && !p.categories.includes(categoryValue(t)) && !p.categories.includes(lineOf.get(categoryValue(t)) ?? '')) return false
     if (p.accounts.length && !p.accounts.includes(t.accountId)) return false
     if (p.people.length) {
       const who = personOf.get(t.accountId)
@@ -275,11 +279,17 @@ export function merchantOptions(rows: readonly Txn[], facets: TxnFacets | null |
   const loaded = new Map(rows.map((t) => [merchantValue(t), merchantLabel(t)]))
   return withPicks(base, canonMerchantPicks(p.merchants, rows), (v) => loaded.get(v) ?? v)
 }
-/** The Category filter's choices, the same way: every category with a row in the range and drill, 'Uncategorized' included. */
+/** The Category filter's choices, the same way: every category with a row in the range and drill, 'Uncategorized' included,
+ * plus the Schedule C line of any business child among them. */
 export function categoryOptions(rows: readonly Txn[], facets: TxnFacets | null | undefined, ctx: TxnViewContext, p: Pick<TxnViewPrefs, 'from' | 'to' | 'categories'>): Choice[] {
   const ids = new Set<string>()
   if (facets) for (const id of facets.categories) ids.add(id)
   for (const t of inFilterDates(rows, p)) ids.add(categoryValue(t))
+  const lineOf = lineParents(ctx.categories)
+  for (const id of [...ids]) {
+    const line = lineOf.get(id)
+    if (line) ids.add(line)
+  }
   const base = [...ids].map((value) => ({ value, label: categoryLabelOf(ctx, value) })).sort(byLabel)
   return withPicks(base, p.categories, (v) => categoryLabelOf(ctx, v))
 }

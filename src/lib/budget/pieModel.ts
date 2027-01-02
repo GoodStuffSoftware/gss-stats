@@ -4,6 +4,7 @@
 // the word "Other", which is a real category's name); picking the bucket lists what it holds.
 import type { ChartConfiguration, ChartDataset } from 'chart.js'
 import type { PieSlice } from '../../components/charts/DrillPie.vue'
+import { isLineId } from './business'
 import { CATEGORY_PALETTE, categoryColor, OTHER_COLOR, paletteSlot, shadeOf } from './colors'
 import { formatAmount } from './tableModel'
 import type { Category, DebtSlice, SummaryResponse, SummarySlice } from './types'
@@ -72,7 +73,7 @@ export function spendingSlices(
     color: summary.level === 'category' ? categoryColor(categories, s.key) : shadeOf(parent, i),
     detail: summary.level === 'purchase' ? undefined : plural(s.count, 'purchase', 'purchases'),
   }))
-  const noun = summary.level === 'category' ? 'categories' : summary.level === 'purchase' ? 'purchases' : groupBy === 'account' ? 'accounts' : 'stores'
+  const noun = summary.level === 'category' ? 'categories' : summary.level === 'purchase' ? 'purchases' : groupBy === 'account' ? 'accounts' : path[0] && isLineId(path[0].key) ? 'categories' : 'stores'
   return foldSlices(slices, max, noun)
 }
 
