@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../session', async (orig) => ({ ...(await orig<typeof import('../../session')>()), checkSessionExpired: vi.fn(async () => {}) }))
 import {
   BudgetApiError, createManualAsset, fetchArchivedAssets, deleteManualAsset, deleteManualAssetValue, fetchManualAssetValues, patchLinkedAsset, patchManualAsset,
-  putManualAssetValue,
+  putManualAssetValue, txnQueryString,
 } from './clientEdit'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -63,5 +63,15 @@ describe('assets writes', () => {
     const e = await deleteManualAssetValue('m0123456789abcdef', '2026-11-30').catch((x) => x)
     expect(e).toBeInstanceOf(BudgetApiError)
     expect(e).toMatchObject({ status: 409, message: 'budget 409: archive instead' })
+  })
+})
+
+describe('the Business list query', () => {
+  it('sends purpose and sub, and neither for the household list', () => {
+    const base = { from: '2026-11-01', to: '2026-11-30', person: 'all', scope: 'spending' as const }
+    const q = new URLSearchParams(txnQueryString({ ...base, purpose: 'business', category: 'sc-office', sub: 'sc-office' }))
+    expect([q.get('purpose'), q.get('sub')]).toEqual(['business', 'sc-office'])
+    const home = new URLSearchParams(txnQueryString(base))
+    expect([home.has('purpose'), home.has('sub')]).toEqual([false, false])
   })
 })

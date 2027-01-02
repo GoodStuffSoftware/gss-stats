@@ -196,3 +196,98 @@ describe('account purpose (ADR 0015)', () => {
     expect((await get({ ...RANGE, purpose: 'personal' })).status).toBe(200)
   })
 })
+
+describe('Business page by month (ADR 0015)', () => {
+  const MONTH = { from: '2026-11-01', to: '2026-11-30', person: 'all', purpose: 'business' }
+  const read = async (query: Record<string, string | undefined> = {}) => json<SummaryResponse>(await get({ ...MONTH, ...query }))
+
+  beforeEach(() => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business')`)
+    db.exec(`INSERT INTO categories (id, label, sort, parent_id) VALUES ('bu-flyers', 'Flyers', 3000, 'sc-advertising'), ('bu-banners', 'Banners', 3001, 'sc-advertising')`)
+    const add = (cents: number, category: string | null, merchant: string) => insertTxn(db, {
+      account_id: 'biz-a', amount_cents: cents, category_id: category, category_source: category ? 'manual' : 'none',
+      merchant_key: merchant.toLowerCase().replace(/ /g, '-'), merchant_name: merchant,
+    })
+    add(-5_000, 'bu-flyers', 'Print House')
+    add(-3_000, 'bu-banners', 'Sign Shop')
+    add(-1_000, 'sc-advertising', 'Ad Board')
+    add(-2_000, 'sc-office', 'Paper Depot')
+    add(-400, null, 'Mystery Vendor')
+  })
+
+  it('business summary groups children under their line', async () => {
+    const body = await read()
+    expect(body.level).toBe('category')
+    expect(body.slices).toEqual([
+      { key: 'sc-advertising', label: 'Line 8 · Advertising', netCents: 9_000, count: 3 },
+      { key: 'sc-office', label: 'Line 18 · Office expense', netCents: 2_000, count: 1 },
+      { key: '__none__', label: 'Uncategorized', netCents: 400, count: 1 },
+    ])
+    expect(body.totalCents).toBe(11_400)
+  })
+
+  it('a line lists its categories and the rows filed on the line; each drills to purchases with `sub`', async () => {
+    const line = await read({ category: 'sc-advertising' })
+    expect(line.level).toBe('merchant')
+    expect(line.slices).toEqual([
+      { key: 'bu-flyers', label: 'Flyers', netCents: 5_000, count: 1 },
+      { key: 'bu-banners', label: 'Banners', netCents: 3_000, count: 1 },
+      { key: 'sc-advertising', label: 'Filed on the line itself', netCents: 1_000, count: 1 },
+    ])
+    const child = await read({ category: 'sc-advertising', sub: 'bu-flyers' })
+    expect(child.level).toBe('purchase')
+    expect(child.slices.map((s) => [s.merchant, s.netCents])).toEqual([['Print House', 5_000]])
+    const own = await read({ category: 'sc-advertising', sub: 'sc-advertising' })
+    expect(own.slices.map((s) => s.merchant)).toEqual(['Ad Board'])
+    expect(own.totalCents).toBe(1_000)
+    // a category that is not under the line matches nothing
+    expect((await read({ category: 'sc-advertising', sub: 'sc-office' })).slices).toEqual([])
+    // grouped by account, the line still covers its categories
+    const acc = await read({ category: 'sc-advertising', groupBy: 'account' })
+    expect(acc.slices).toEqual([{ key: 'biz-a', label: 'Example Business', netCents: 9_000, count: 3 }])
+    // a category with no line keeps the store level
+    expect((await read({ category: '__none__' })).slices.map((s) => s.key)).toEqual(['Mystery Vendor'])
+  })
+
+  it('the review count follows the drill through the line', async () => {
+    db.exec("UPDATE transactions SET needs_review = 1, review_reason = 'low_confidence' WHERE category_id = 'bu-flyers'")
+    expect((await read()).reviewCount).toBe(1)
+    expect((await read({ category: 'sc-advertising' })).reviewCount).toBe(1)
+    expect((await read({ category: 'sc-advertising', sub: 'bu-banners' })).reviewCount).toBe(0)
+  })
+
+  it('owner draws, contributions and moves to or from household accounts are not spending on either side', async () => {
+    const business = await read()
+    const household = await json<SummaryResponse>(await get({ ...RANGE }))
+    for (const [account, cents] of [['biz-a', -50_000], ['biz-a', 25_000], ['chk-a', 50_000], ['chk-a', -25_000]] as const) {
+      for (const kind of ['transfer', 'transfer_external']) insertTxn(db, { account_id: account, amount_cents: cents, kind, merchant_key: 'owner-move', merchant_name: 'Owner Move' })
+    }
+    expect((await read()).slices).toEqual(business.slices)
+    expect((await json<SummaryResponse>(await get({ ...RANGE }))).slices).toEqual(household.slices)
+  })
+
+  it('reads one aggregate, one review count and the category names, as the household view does', async () => {
+    const shape = async (query: Record<string, string | undefined>) => {
+      const from = db.statements.length
+      await read(query)
+      return db.statements.slice(from)
+    }
+    for (const query of [{}, { category: 'sc-advertising' }]) {
+      const ran = await shape(query)
+      expect(ran.filter((s) => s.includes('FROM accounts WHERE purpose')).length).toBe(1)
+      expect(ran.filter((s) => s.includes('transactions')).length).toBe(2)
+      expect(ran.length).toBe(query.category ? 5 : 4) // a drilled level also checks the category exists
+    }
+  })
+
+  it('`sub` is only for a business line', async () => {
+    for (const query of [
+      { ...RANGE, category: 'fuel', sub: 'fuel' }, { ...RANGE, category: 'sc-advertising', sub: 'bu-flyers' },
+      { ...MONTH, sub: 'bu-flyers' }, { ...MONTH, category: 'bu-flyers', sub: 'bu-flyers' }, { ...MONTH, category: 'sc-advertising', sub: 'No Good' },
+    ]) expect((await get(query)).status, JSON.stringify(query)).toBe(400)
+  })
+
+  it('403 without an identity', async () => {
+    expect((await callRoute(onRequest, db, '/api/budget/summary', { query: MONTH, email: null })).status).toBe(403)
+  })
+})

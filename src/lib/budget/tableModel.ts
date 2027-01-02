@@ -6,7 +6,7 @@ import type { EditableColumn, RowStatus, SelectOption } from '../../components/t
 import { BudgetApiError } from './clientEdit'
 import { skipText, type ApplyResponse, type ApplyItem, type ReceiptData, type ReceiptLink, type ReceiptSuggestion } from './receiptsClient'
 import { arrangeColumns, defaultColumnPrefs, isDefaultColumns, type TxnColumnPrefs } from './txnColumns'
-import { isBusinessCategory } from './business'
+import { isBusinessCategory, lineLabel } from './business'
 import { takenNameText } from './categoryName'
 import { categoryColor, NONE_COLOR } from './colors'
 import {
@@ -55,9 +55,6 @@ export function selectValueFor(t: Txn): string {
   return KIND_CHOICE[t.kind] ?? `kind:${t.kind}`
 }
 
-/** A Schedule C line as a picker shows it, with the line number printed on the form. */
-const lineLabel = (c: Category) => (c.taxLine ? `Line ${c.taxLine} · ${c.label}` : c.label)
-
 /** Choices for one row: the categories of `purpose` (ADR 0015), "Uncategorized", then the "Not spending" group (plus the
  *  row's own kind when it is another non-spending one, e.g. a card payment, so the select can show it). A business list is
  *  each Schedule C line followed by its children (CategorySelect reads that order). The row's current category is listed
@@ -67,7 +64,7 @@ export function categoryOptions(categories: Category[], row?: Txn, purpose: Acco
   const choice = (c: Category) => ({ value: c.id, label: c.label })
   const listed: SelectOption[] = purpose === 'business'
     ? cats.filter((c) => c.id.startsWith('sc-')).flatMap((line) => [
-        { value: line.id, label: lineLabel(line), name: line.label },
+        { value: line.id, label: lineLabel(line.label, line.taxLine), name: line.label },
         ...cats.filter((c) => c.parentId === line.id).map((c) => ({ value: c.id, label: `${line.label} › ${c.label}`, name: c.label })),
       ])
     : cats.filter((c) => !isBusinessCategory(c.id)).map(choice)
@@ -630,7 +627,7 @@ export function createTxnTable(
     // A business name is one category whatever its line: one found under another line files nothing, and says where it is.
     if (parentId && !made.created && made.category.parentId !== parentId) {
       const line = getCategories().find((c) => c.id === made.category.parentId) ?? made.category
-      const msg = takenNameText(lineLabel(line))
+      const msg = takenNameText(lineLabel(line.label, line.taxLine))
       setState(id, { error: msg })
       status.value = msg
       return

@@ -321,3 +321,31 @@ describe('business rows filed by hand with a household category', () => {
     expect((await listed({})).rows.some((r) => 'purposeMismatch' in r)).toBe(false)
   })
 })
+
+describe('Business page list (ADR 0015)', () => {
+  const listed = async (query: Record<string, string>) => json<TxnPage>(await get({ ...RANGE, purpose: 'business', ...query }))
+
+  beforeEach(() => {
+    db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business')`)
+    db.exec(`INSERT INTO categories (id, label, sort, parent_id) VALUES ('bu-flyers', 'Flyers', 3000, 'sc-advertising')`)
+    for (const [category, merchant] of [['bu-flyers', 'Print House'], ['sc-advertising', 'Ad Board'], ['sc-office', 'Paper Depot']]) {
+      insertTxn(db, { account_id: 'biz-a', category_id: category, category_source: 'manual', merchant_key: category, merchant_name: merchant })
+    }
+  })
+
+  it('a line lists its own rows and its categories; `sub` narrows to one of them', async () => {
+    const line = await listed({ category: 'sc-advertising', facets: '1' })
+    expect(line.rows.map((r) => r.merchantName).sort()).toEqual(['Ad Board', 'Print House'])
+    expect(line.facets!.categories.sort()).toEqual(['bu-flyers', 'sc-advertising'])
+    const child = await listed({ category: 'sc-advertising', sub: 'bu-flyers', facets: '1' })
+    expect(child.rows.map((r) => r.merchantName)).toEqual(['Print House'])
+    expect(child.facets!.categories).toEqual(['bu-flyers'])
+    expect((await listed({ category: 'sc-advertising', sub: 'sc-advertising' })).rows.map((r) => r.merchantName)).toEqual(['Ad Board'])
+  })
+
+  it('`sub` is only for a business line, and an unsigned request is 403', async () => {
+    expect((await get({ ...RANGE, category: 'fuel', sub: 'fuel' })).status).toBe(400)
+    expect((await get({ ...RANGE, purpose: 'business', sub: 'bu-flyers' })).status).toBe(400)
+    expect((await callRoute(onRequest, db, '/api/budget/transactions', { query: { ...RANGE, purpose: 'business' }, email: null })).status).toBe(403)
+  })
+})

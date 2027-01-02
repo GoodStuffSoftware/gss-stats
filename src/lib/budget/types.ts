@@ -85,7 +85,9 @@ export interface SummaryQuery { from: IsoDate; to: IsoDate; person: PersonFilter
   /** A store's display name (the store-level slice key), not a merchant key: several keys can share one name. */
   merchant?: string; groupBy?: 'merchant' | 'account'
   /** Account id; second drill level when the pie is grouped by account. */
-  account?: string; purpose?: AccountPurpose }
+  account?: string; purpose?: AccountPurpose
+  /** Business only, under a Schedule C line: one category under it, or the line's own id for rows filed on the line. */
+  sub?: string }
 /** `date` and `merchant` come only with purchase slices (the pie builds a short legend label from them). */
 export interface SummarySlice { key: string; label: string; netCents: Cents; count: number; date?: IsoDate; merchant?: string }
 export interface SummaryResponse { level: 'category' | 'merchant' | 'purchase'; slices: SummarySlice[]
@@ -95,7 +97,9 @@ export interface TxnQuery { from: IsoDate; to: IsoDate; person: PersonFilter; ca
   /** Ask for `TxnPage.facets` with the first page (no cursor). */
   facets?: boolean
   /** Account id; second drill level when the pie is grouped by account. */
-  account?: string; purpose?: AccountPurpose }
+  account?: string; purpose?: AccountPurpose
+  /** As `SummaryQuery.sub`. */
+  sub?: string }
 /** The table's Merchant and Category filter choices over the whole range (not just the loaded pages): stores by merchant key
  *  (the value the filter keeps) with a display name, and category ids ('__none__' = uncategorized). */
 export interface TxnFacets { merchants: { key: string; label: string }[]; categories: string[] }

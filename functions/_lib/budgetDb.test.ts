@@ -175,6 +175,22 @@ function assertIndexed(plan: string[]): void {
 }
 
 describe('every query shape is index-backed (EXPLAIN QUERY PLAN)', () => {
+  const BIZ = { ...RANGE, person: 'all', purpose: 'business' as const }
+  it.each<[string, SummaryQuery]>([
+    ['line level', BIZ],
+    ['under a line', { ...BIZ, category: 'sc-advertising' }],
+    ['under a line, by account', { ...BIZ, category: 'sc-advertising', groupBy: 'account' }],
+    ['one category under a line', { ...BIZ, category: 'sc-advertising', sub: 'bu-flyers' }],
+  ])('business summary: %s', (_name, q) => {
+    const plan = buildSummary(q, ALL)
+    for (const b of [plan.main, plan.review, ...(plan.total ? [plan.total] : [])]) {
+      const lines = db.explain(b.sql, b.params)
+      assertIndexed(lines)
+      expect(lines.join('\n'), lines.join('\n')).not.toMatch(/SCAN (t\b|c\b|categories)/)
+    }
+    const built = buildTxnList({ ...q, scope: 'spending', limit: 100 }, ALL)
+    assertIndexed(db.explain(built.sql, built.params))
+  })
   it.each(SUMMARY_SHAPES)('summary: %s', (_name, q) => {
     const plan = buildSummary(q, ALL)
     assertIndexed(db.explain(plan.main.sql, plan.main.params))

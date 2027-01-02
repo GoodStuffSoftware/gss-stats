@@ -17,7 +17,7 @@ import type {
   MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
-import { BUSINESS_CAT_SQL, isBusinessCategory, purposeFits } from '../../src/lib/budget/business'
+import { BUSINESS_CAT_SQL, ON_LINE_LABEL, isBusinessCategory, isLineId, lineLabel, purposeFits } from '../../src/lib/budget/business'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
@@ -160,6 +160,16 @@ function optionalAccount(sp: URLSearchParams): string | undefined {
   return v
 }
 
+/** `sub` narrows a business Schedule C line to one category under it, or (the line's own id) to the rows filed on it. It is
+ * only meaningful there; the line condition stays, so an id that is not under the line matches nothing. */
+function optionalSub(sp: URLSearchParams, purpose: AccountPurpose, category: string | undefined): string | undefined {
+  const v = sp.get('sub')
+  if (v === null || v === '') return undefined
+  if (!ID_RE.test(v)) throw badRequest('sub: not a valid category id')
+  if (purpose !== 'business' || category === undefined || !isLineId(category)) throw badRequest('sub: only under a business Schedule C line')
+  return v
+}
+
 /** `category` is a category id or '__none__' (uncategorized); its existence is checked by `assertCategory`. */
 function optionalCategory(sp: URLSearchParams): string | undefined {
   const v = sp.get('category')
@@ -171,8 +181,11 @@ function optionalCategory(sp: URLSearchParams): string | undefined {
 export function parseSummaryQuery(sp: URLSearchParams): SummaryQuery {
   const { from, to } = parseRange(sp)
   const q: SummaryQuery = { from, to, person: parsePerson(sp) }
-  if (parsePurpose(sp) === 'business') q.purpose = 'business'
+  const purpose = parsePurpose(sp)
+  if (purpose === 'business') q.purpose = 'business'
   const category = optionalCategory(sp)
+  const sub = optionalSub(sp, purpose, category)
+  if (sub) q.sub = sub
   const merchant = optionalText(sp, 'merchant', 80)
   const account = optionalAccount(sp)
   const groupBy = sp.get('groupBy')
@@ -190,8 +203,11 @@ export function parseTxnQuery(sp: URLSearchParams): TxnQuery & { limit: number }
   const scope = sp.get('scope') ?? 'spending'
   if (scope !== 'spending' && scope !== 'all') throw badRequest('scope: expected spending or all')
   const q: TxnQuery & { limit: number } = { from, to, person: parsePerson(sp), scope, limit: DEFAULT_LIMIT }
-  if (parsePurpose(sp) === 'business') q.purpose = 'business'
+  const purpose = parsePurpose(sp)
+  if (purpose === 'business') q.purpose = 'business'
   const category = optionalCategory(sp)
+  const sub = optionalSub(sp, purpose, category)
+  if (sub) q.sub = sub
   const merchant = optionalText(sp, 'merchant', 80)
   const account = optionalAccount(sp)
   if (category) q.category = category
@@ -360,11 +376,19 @@ const IN_ACCOUNTS = 'account_id IN (SELECT value FROM json_each(?))'
  */
 export const STORE_SQL = `substr(COALESCE(NULLIF(merchant_name, ''), merchant_key), 1, 80)`
 
-function categoryFragment(category: string): { sql: string; params: string[] } {
-  return category === UNCATEGORIZED ? { sql: 'category_id IS NULL', params: [] } : { sql: 'category_id = ?', params: [category] }
+/** The condition for a drilled or picked category. On the Business page a Schedule C line covers the categories under it,
+ * and `sub` narrows it to one of them (or to the line's own rows). Every other case is a plain match. */
+function categoryFragment(q: { category?: string; sub?: string; purpose?: AccountPurpose }): { sql: string; params: string[] } {
+  const category = q.category as string
+  if (category === UNCATEGORIZED) return { sql: 'category_id IS NULL', params: [] }
+  if (q.purpose !== 'business' || !isLineId(category)) return { sql: 'category_id = ?', params: [category] }
+  // An IN list, not an OR: it stays a set of idx_txn_cat probes (idx_categories_parent finds the children).
+  const line = 'category_id IN (SELECT ? UNION ALL SELECT id FROM categories WHERE parent_id = ?)'
+  return q.sub === undefined ? { sql: line, params: [category, category] } : { sql: `${line} AND category_id = ?`, params: [category, category, q.sub] }
 }
 
-export type SummaryShape = 'category' | 'merchant' | 'account' | 'purchase'
+/** `line` and `under` are the Business shapes: Schedule C lines at the top, then the categories under one line. */
+export type SummaryShape = 'category' | 'line' | 'under' | 'merchant' | 'account' | 'purchase'
 
 export interface SummaryPlan {
   level: SummaryResponse['level']
@@ -429,22 +453,38 @@ export function buildSummary(q: SummaryQuery, idsJson: string, hold: boolean = t
   const reviewParams: Array<string | number> = [q.from, q.to, idsJson]
   if (hold) reviewWhere.push(`NOT ${reviewHoldSql('transactions')}`)
   if (q.category !== undefined) {
-    const c = categoryFragment(q.category)
+    const c = categoryFragment(q)
     reviewWhere.push(c.sql)
     reviewParams.push(...c.params)
   }
   if (q.merchant !== undefined) { reviewWhere.push(`${STORE_SQL} = ?`); reviewParams.push(q.merchant) }
   if (q.account !== undefined) { reviewWhere.push('account_id = ?'); reviewParams.push(q.account) }
   const review: Built = { sql: `SELECT COUNT(*) AS n FROM transactions WHERE ${reviewWhere.join(' AND ')}`, params: reviewParams }
+  if (q.category === undefined && q.purpose === 'business') {
+    // By Schedule C line: a category under a line counts in its line. The join is one categories primary key probe per row.
+    return {
+      level: 'category', shape: 'line', total: null, review,
+      main: {
+        sql: `SELECT COALESCE(c.parent_id, t.category_id) AS key, -SUM(t.amount_cents) AS net, COUNT(*) AS n FROM transactions t LEFT JOIN categories c ON c.id = t.category_id WHERE t.kind IN (${SPENDING_SQL}) AND t.included = 1 AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} GROUP BY COALESCE(c.parent_id, t.category_id)`,
+        params: baseParams,
+      },
+    }
+  }
   if (q.category === undefined) {
     return {
       level: 'category', shape: 'category', total: null, review,
       main: { sql: `SELECT category_id AS key, -SUM(amount_cents) AS net, COUNT(*) AS n FROM transactions WHERE ${base} GROUP BY category_id`, params: baseParams },
     }
   }
-  const cat = categoryFragment(q.category)
-  if (q.merchant === undefined && q.account === undefined) {
+  const cat = categoryFragment(q)
+  if (q.merchant === undefined && q.account === undefined && q.sub === undefined) {
     const byAccount = q.groupBy === 'account'
+    if (!byAccount && q.purpose === 'business' && isLineId(q.category)) {
+      return {
+        level: 'merchant', shape: 'under', total: null, review,
+        main: { sql: `SELECT category_id AS key, -SUM(amount_cents) AS net, COUNT(*) AS n FROM transactions WHERE ${cat.sql} AND ${base} GROUP BY category_id`, params: [...cat.params, ...baseParams] },
+      }
+    }
     return {
       level: 'merchant', shape: byAccount ? 'account' : 'merchant', total: null, review,
       main: {
@@ -477,7 +517,7 @@ export function buildTxnList(q: TxnQuery & { limit: number }, idsJson: string, h
   // review list matches the summary's reviewCount.
   if (q.scope === 'spending' && !q.review) where.push(`kind IN (${SPENDING_SQL})`)
   if (q.category !== undefined) {
-    const c = categoryFragment(q.category)
+    const c = categoryFragment(q)
     where.push(c.sql)
     params.push(...c.params)
   }
@@ -514,7 +554,7 @@ export function buildTxnFacets(q: TxnQuery, idsJson: string): Built {
   if (q.review) where.push(`(kind IN (${SPENDING_SQL}) OR ${reviewSql(q.purpose)})`)
   else if (q.scope === 'spending') where.push(`kind IN (${SPENDING_SQL})`)
   if (q.category !== undefined) {
-    const c = categoryFragment(q.category)
+    const c = categoryFragment(q)
     where.push(c.sql)
     params.push(...c.params)
   }
@@ -550,22 +590,24 @@ export async function runSummary(db: D1Database, q: SummaryQuery): Promise<Summa
   const bind = (b: Built) => db.prepare(b.sql).bind(...b.params)
   const { plan, out, needsLabels } = await withHold(async (hold) => {
     const plan = buildSummary(q, JSON.stringify(ids), hold)
-    const needsLabels = plan.shape === 'category' || plan.shape === 'account'
+    const needsLabels = plan.shape !== 'merchant' && plan.shape !== 'purchase'
     const stmts = [bind(plan.main), bind(plan.review)]
-    if (needsLabels) stmts.push(db.prepare(plan.shape === 'account' ? 'SELECT id, label FROM accounts' : 'SELECT id, label FROM categories'))
+    if (needsLabels) stmts.push(db.prepare(plan.shape === 'account' ? 'SELECT id, label FROM accounts' : plan.shape === 'line' ? 'SELECT id, label, tax_line FROM categories' : 'SELECT id, label FROM categories'))
     if (plan.total) stmts.push(bind(plan.total))
     return { plan, out: await db.batch<Row>(stmts), needsLabels }
   })
   const [main, review] = out
   const labels = needsLabels ? out[2] : null
   const total = plan.total ? out[out.length - 1] : null
-  const labelOf = new Map((labels?.results ?? []).map((r) => [str(r.id), str(r.label)]))
+  // Only the line level selects tax_line, so only it gets the "Line 8" prefix.
+  const labelOf = new Map((labels?.results ?? []).map((r) => [str(r.id), lineLabel(str(r.label), strOrNull(r.tax_line))]))
   const reviewCount = Number((review.results[0] as Row | undefined)?.n ?? 0)
   let slices: SummarySlice[]
-  if (plan.shape === 'category') {
+  if (plan.shape === 'category' || plan.shape === 'line' || plan.shape === 'under') {
     slices = main.results.map((r) => {
       const key = r.key === null ? UNCATEGORIZED : str(r.key)
-      return { key, label: key === UNCATEGORIZED ? 'Uncategorized' : (labelOf.get(key) ?? key), netCents: Number(r.net), count: Number(r.n) }
+      const label = key === UNCATEGORIZED ? 'Uncategorized' : plan.shape === 'under' && key === q.category ? ON_LINE_LABEL : (labelOf.get(key) ?? key)
+      return { key, label, netCents: Number(r.net), count: Number(r.n) }
     })
   } else if (plan.shape === 'merchant') {
     slices = main.results.map((r) => ({ key: str(r.key), label: str(r.key), netCents: Number(r.net), count: Number(r.n) }))

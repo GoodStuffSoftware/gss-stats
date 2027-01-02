@@ -31,6 +31,8 @@ export function txnQueryString(q: TxnQuery): string {
   if (q.category) p.set('category', q.category)
   if (q.merchant) p.set('merchant', q.merchant)
   if (q.account) p.set('account', q.account)
+  if (q.purpose) p.set('purpose', q.purpose)
+  if (q.sub) p.set('sub', q.sub)
   if (q.review) p.set('review', '1')
   if (q.cursor) p.set('cursor', q.cursor)
   if (q.limit) p.set('limit', String(q.limit))
