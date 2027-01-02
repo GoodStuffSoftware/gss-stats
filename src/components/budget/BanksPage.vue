@@ -525,7 +525,7 @@ onMounted(async () => {
           @edit="(k: string, f: string, v: string) => onEdit(item, k, f, v)"
         >
           <template #editor-budgetAccount="{ row, disabled, label, cardLayout }">
-            <div class="bp-account">
+            <div class="bp-account" :class="{ 'bp-account-card': cardLayout }">
             <span v-if="row.sync === 'on'" class="bp-static">{{ accounts.find((a) => a.id === row.accountId)?.label ?? 'Budget account' }}</span>
             <select
               v-else
@@ -764,6 +764,10 @@ onMounted(async () => {
   align-items: flex-start;
   gap: 4px;
   min-width: 0;
+}
+/* In a card, the next field's label would otherwise sit flush under this one: the card grid's row gap. */
+.bp-account-card {
+  padding-bottom: 6px;
 }
 .bp-account > .bp-select-card {
   align-self: stretch;
