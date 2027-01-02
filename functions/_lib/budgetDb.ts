@@ -13,11 +13,12 @@
 //  - every response is `private, no-store` (budgetJson); nothing here touches the shared edge cache.
 
 import type {
-  AccountPurpose, Account, AccountKind, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
+  AccountPurpose, Account, AccountKind, BusinessYearResponse, Category, Cents, DebtDetail, DebtSlice, DebtTerms, IsoDate, LatestStatement, LoanRow, LoansResponse, MerchantRule,
   MinPaymentSource, Person, ReviewReason, SimilarMixedReason, SimilarResponse, SimilarRow, StatementPromo, SummaryQuery, SummaryResponse, SummarySlice, Txn, TxnFacets, TxnKind, TxnPage, TxnQuery,
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { BUSINESS_CAT_SQL, ON_LINE_LABEL, isBusinessCategory, isLineId, lineLabel, purposeFits } from '../../src/lib/budget/business'
+import { shapeBusinessYear, yearRange } from '../../src/lib/budget/businessYtd'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
@@ -648,6 +649,58 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
     : listed)
   const next = results.length > q.limit && page.length > 0 ? encodeCursor(page[page.length - 1].postedDate, page[page.length - 1].id) : null
   return withFacets ? { rows: page, nextCursor: next, facets: facetsOf(out[1].results) } : { rows: page, nextCursor: next }
+}
+
+// ---------- business year to date (ADR 0015) -------------------------------------------------------
+
+/** `year` (required, 2000 to this year) and `person`. */
+export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year: number; person: string } {
+  const v = sp.get('year') ?? ''
+  const year = Number(v)
+  if (!/^\d{4}$/.test(v) || year < 2000 || year > Number(today.slice(0, 4))) throw badRequest('year: expected a year from 2000 to this one (YYYY)')
+  return { year, person: parsePerson(sp) }
+}
+
+/**
+ * The three transactions reads behind one /business answer, all over the business account ids (`idsJson`). `lines` is the
+ * Business pie's own statement, so the table and the pie agree over the same range. `moves` takes every transfer of the range
+ * (the totals cover all of them); the pair is a primary key lookup. `+t.kind` keeps that read on the account index, so it
+ * never walks the household's transfers.
+ */
+export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): { lines: Built; receipts: Built; moves: Built } {
+  const params = [from, to, idsJson]
+  return {
+    lines: buildSummary({ from, to, person: 'all', purpose: 'business' }, idsJson, false).main,
+    receipts: {
+      sql: `SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM transactions WHERE +kind = 'income' AND posted_date BETWEEN ? AND ? AND ${IN_ACCOUNTS}`,
+      params,
+    },
+    moves: {
+      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE +t.kind IN ('transfer','transfer_external') AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
+      params,
+    },
+  }
+}
+
+export async function runBusinessYear(db: D1Database, q: { year: number; person: string }, today: IsoDate): Promise<BusinessYearResponse> {
+  const ids = await accountIdsFor(db, q.person, 'business')
+  const { from, to } = yearRange(q.year, today)
+  const built = buildBusinessYear(from, to, JSON.stringify(ids))
+  const bind = (b: Built) => db.prepare(b.sql).bind(...b.params)
+  const [lines, receipts, moves, categories] = await db.batch<Row>([
+    bind(built.lines), bind(built.receipts), bind(built.moves),
+    db.prepare('SELECT id, label, tax_line FROM categories ORDER BY sort, id'),
+  ])
+  return shapeBusinessYear({
+    year: q.year, from, to,
+    lineRows: lines.results.map((r) => ({ key: strOrNull(r.key), netCents: Number(r.net), count: Number(r.n) })),
+    categories: categories.results.map((r) => ({ id: str(r.id), label: str(r.label), taxLine: strOrNull(r.tax_line) })),
+    grossReceiptsCents: Number((receipts.results[0] as Row | undefined)?.cents ?? 0),
+    moveRows: moves.results.map((r) => ({
+      id: str(r.id), date: str(r.posted_date), amountCents: Number(r.amount_cents), label: str(r.label), accountId: str(r.account_id),
+      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose),
+    })),
+  })
 }
 
 // ---------- rule safety: does a rule on a merchant key reach only the merchant the row names? -----

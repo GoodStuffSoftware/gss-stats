@@ -41,6 +41,8 @@ const PATHS = [
   '/api/budget/transactions?from=2026-11-01&to=2026-12-31&facets=1', // the facets flag adds no way around the gate
   '/api/budget/transactions?from=2026-11-01&to=2026-11-30&purpose=business', // the Business page's reads: the same gate
   '/api/budget/summary?from=2026-11-01&to=2026-11-30&purpose=business&category=sc-office&sub=sc-office',
+  '/api/budget/business?year=2026', // the Business page's year to date: the same gate (real handler: business.test.ts)
+  '/api/budget/business?year=2026&person=alex',
   '/api/budget/prefs',
   '/api/budget/assets', // Budget Assets summary: the same gate (real handler covered in assets/index.test.ts)
   '/api/budget/assets?person=alex',

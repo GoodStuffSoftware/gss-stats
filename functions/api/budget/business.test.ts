@@ -1,0 +1,150 @@
+// GET /api/budget/business on the node:sqlite D1 fake (synthetic data plus two made-up business accounts).
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { BusinessYearResponse, SummaryResponse } from '../../../src/lib/budget/types'
+import { buildBusinessYear, buildSummary, parseBusinessQuery } from '../../_lib/budgetDb'
+import { callRoute, createBudgetDb, insertTxn, json, type FakeBudgetDb, type TxnSeed } from '../../_lib/testing/budgetDb'
+import { onRequest } from './business'
+import { onRequest as summary } from './summary'
+
+let db: FakeBudgetDb
+const get = (query: Record<string, string | undefined> = {}) => callRoute(onRequest, db, '/api/budget/business', { query: { year: '2026', ...query } })
+const read = async (query: Record<string, string | undefined> = {}) => json<BusinessYearResponse>(await get(query))
+const line = (y: BusinessYearResponse, id: string) => y.lines.find((l) => l.id === id)
+
+const biz = (cents: number, extra: TxnSeed = {}): string =>
+  insertTxn(db, { account_id: 'biz-a', amount_cents: cents, posted_date: '2026-11-10', ...extra })
+const filed = (cents: number, category: string, extra: TxnSeed = {}): string =>
+  biz(cents, { category_id: category, category_source: 'manual', ...extra })
+const transfer = (account: string, cents: number, extra: TxnSeed = {}): string =>
+  insertTxn(db, { account_id: account, amount_cents: cents, kind: 'transfer', merchant_name: 'Owner Move', posted_date: '2026-11-10', ...extra })
+const pair = (a: string, b: string): void => {
+  db.exec(`UPDATE transactions SET pair_id = '${b}' WHERE id = '${a}'`)
+  db.exec(`UPDATE transactions SET pair_id = '${a}' WHERE id = '${b}'`)
+}
+
+beforeEach(async () => {
+  db = await createBudgetDb()
+  db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, purpose) VALUES
+    ('biz-a', 'Example Business', 'checking', 'pa', '0006', 20, 'business'), ('biz-s', 'Example Reserve', 'savings', 'pa', '0007', 21, 'business')`)
+  db.exec(`INSERT INTO categories (id, label, sort, parent_id) VALUES ('bu-flyers', 'Flyers', 3000, 'sc-advertising')`)
+})
+
+describe('GET /api/budget/business', () => {
+  it('403 without an identity; only GET; private, no-store', async () => {
+    const denied = await callRoute(onRequest, db, '/api/budget/business', { query: { year: '2026' }, email: null })
+    expect(denied.status).toBe(403)
+    expect((await callRoute(onRequest, db, '/api/budget/business', { query: { year: '2026' }, method: 'POST' })).status).toBe(405)
+    const ok = await get()
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('Cache-Control')).toBe('private, no-store')
+  })
+
+  it('year is required, from 2000 to this one; an unknown person is 400', async () => {
+    const next = String(new Date().getUTCFullYear() + 1)
+    for (const year of ['', '26', '1999', 'abcd', next]) expect((await get({ year })).status, year).toBe(400)
+    expect((await callRoute(onRequest, db, '/api/budget/business')).status).toBe(400)
+    expect((await get({ person: 'nobody' })).status).toBe(400)
+    const now = new URLSearchParams({ year: '2027', person: 'pa' })
+    expect(parseBusinessQuery(now, '2027-01-02')).toEqual({ year: 2027, person: 'pa' })
+    expect(() => parseBusinessQuery(now, '2026-12-31')).toThrow(/year/)
+  })
+
+  it('sums only business accounts, by Schedule C line, every line with zero', async () => {
+    const empty = await read()
+    expect(empty).toMatchObject({ year: 2026, from: '2026-01-01', to: '2026-12-31', note: 'An estimate, not tax advice.', totalCents: 0, grossReceiptsCents: 0, moves: [], movesCount: 0, drawsCents: 0, contributionsCents: 0 })
+    expect(empty.lines).toHaveLength(27) // 26 seeded lines and Uncategorized; household categories with nothing on business are not rows
+    expect(empty.lines.every((l) => l.netCents === 0 && l.count === 0)).toBe(true)
+
+    filed(-5_000, 'bu-flyers') // a category under a line counts in it
+    filed(-1_000, 'sc-advertising')
+    filed(-2_000, 'sc-office')
+    filed(300, 'sc-office', { kind: 'refund' }) // nets against the line
+    filed(-150, 'sc-other', { kind: 'fee' })
+    biz(-400)
+    filed(-9_999, 'sc-office', { posted_date: '2025-12-31' })
+    filed(-9_999, 'sc-office', { posted_date: '2027-01-01' })
+    db.exec(`UPDATE transactions SET included = 0 WHERE id = '${filed(-8_888, 'sc-office')}'`)
+    biz(80_000, { kind: 'income' })
+    biz(20_000, { kind: 'income', account_id: 'biz-s' })
+    biz(12, { kind: 'interest_earned' }) // not a receipt
+    insertTxn(db, { kind: 'income', amount_cents: 500_000, posted_date: '2026-11-10' }) // household income
+
+    const y = await read()
+    expect(line(y, 'sc-advertising')).toEqual({ id: 'sc-advertising', label: 'Advertising', taxLine: '8', netCents: 6_000, count: 2 })
+    expect(line(y, 'sc-office')).toMatchObject({ netCents: 1_700, count: 2 })
+    expect(line(y, 'sc-other')).toMatchObject({ netCents: 150, count: 1 })
+    expect(line(y, '__none__')).toMatchObject({ netCents: 400, count: 1 })
+    expect(y.totalCents).toBe(8_250)
+    expect(y.grossReceiptsCents).toBe(100_000)
+    // the same spending the Business pie shows for the year
+    const pie = await json<SummaryResponse>(await callRoute(summary, db, '/api/budget/summary', { query: { from: '2026-01-01', to: '2026-12-31', purpose: 'business' } }))
+    expect(pie.totalCents).toBe(y.totalCents)
+    expect(pie.slices.map((s) => [s.key, s.netCents]).sort()).toEqual(y.lines.filter((l) => l.count).map((l) => [l.id, l.netCents]).sort())
+  })
+
+  it('lists draws, contributions and moves between business accounts, newest first', async () => {
+    const draw = transfer('biz-a', -50_000, { posted_date: '2026-11-03' })
+    pair(draw, transfer('chk-a', 50_000, { posted_date: '2026-11-03' }))
+    const back = transfer('biz-a', 25_000, { posted_date: '2026-11-04', kind: 'transfer_external' }) // no pair
+    const out = transfer('biz-a', -7_000, { posted_date: '2026-11-05' })
+    const into = transfer('biz-s', 7_000, { posted_date: '2026-11-05' })
+    pair(out, into)
+    transfer('biz-a', -111, { posted_date: '2025-11-05' }) // another year
+    biz(-222, { kind: 'card_payment' }) // not a transfer kind
+
+    const y = await read()
+    expect(y.moves.map((m) => [m.date, m.type, m.amountCents])).toEqual([
+      ['2026-11-05', 'between_business', expect.any(Number)], ['2026-11-05', 'between_business', expect.any(Number)],
+      ['2026-11-04', 'contribution', 25_000], ['2026-11-03', 'draw', -50_000],
+    ])
+    expect(y.moves.find((m) => m.id === draw)).toEqual({ id: draw, date: '2026-11-03', accountId: 'biz-a', pairAccountId: 'chk-a', label: 'Owner Move', amountCents: -50_000, type: 'draw' })
+    expect(y.moves.find((m) => m.id === back)!.pairAccountId).toBeNull()
+    expect([y.drawsCents, y.contributionsCents, y.movesCount]).toEqual([50_000, 25_000, 4])
+    expect(y.totalCents).toBe(0) // none of it is spending
+  })
+
+  it('personal transfers never listed', async () => {
+    const a = transfer('chk-a', -30_000)
+    pair(a, transfer('sav-a', 30_000))
+    transfer('chk-a', -1_000, { kind: 'transfer_external' })
+    expect((await read()).moves).toEqual([])
+  })
+
+  it('a person filter reads that person\'s business accounts; a merchant with no name shows its description', async () => {
+    db.exec("UPDATE accounts SET person_id = 'pb' WHERE id = 'biz-s'")
+    transfer('biz-a', -100, { merchant_name: '', description: 'TRANSFER OUT' })
+    transfer('biz-s', -900)
+    filed(-40, 'sc-office')
+    filed(-60, 'sc-office', { account_id: 'biz-s' })
+    const pa = await read({ person: 'pa' })
+    expect(pa.moves.map((m) => [m.label, m.amountCents])).toEqual([['TRANSFER OUT', -100]])
+    expect(pa.totalCents).toBe(40)
+    expect((await read({ person: 'pb' })).totalCents).toBe(60)
+  })
+
+  it('one view: the account ids and one batch of three transactions reads and the category names', async () => {
+    const from = db.statements.length
+    await read()
+    const ran = db.statements.slice(from)
+    const built = buildBusinessYear('2026-01-01', '2026-12-31', '[]')
+    expect(ran).toEqual([
+      expect.stringContaining('FROM accounts WHERE purpose'),
+      built.lines.sql, built.receipts.sql, built.moves.sql,
+      'SELECT id, label, tax_line FROM categories ORDER BY sort, id',
+    ])
+    // the lines read is the Business pie's own statement
+    expect(built.lines.sql).toBe(buildSummary({ from: '2026-01-01', to: '2026-12-31', person: 'all', purpose: 'business' }, '[]').main.sql)
+  })
+
+  it('the three reads are index-backed: the account or date index, and key lookups for the pair', () => {
+    const built = buildBusinessYear('2026-01-01', '2026-12-31', JSON.stringify(['biz-a', 'biz-s']))
+    for (const [name, b] of Object.entries(built)) {
+      const plan = db.explain(b.sql, b.params).join('\n')
+      expect(plan, `${name}\n${plan}`).toMatch(/idx_txn_account|idx_txn_date/)
+      expect(plan, `${name}\n${plan}`).not.toMatch(/SCAN (transactions|t\b|p\b|pa\b|c\b)|idx_txn_kind/)
+    }
+    const moves = db.explain(built.moves.sql, built.moves.params).join('\n')
+    expect(moves, moves).toMatch(/SEARCH p USING INDEX sqlite_autoindex_transactions_1/)
+    expect(moves, moves).toMatch(/SEARCH pa USING INDEX sqlite_autoindex_accounts_1/)
+  })
+})

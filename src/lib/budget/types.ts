@@ -103,6 +103,20 @@ export interface TxnQuery { from: IsoDate; to: IsoDate; person: PersonFilter; ca
 /** The table's Merchant and Category filter choices over the whole range (not just the loaded pages): stores by merchant key
  *  (the value the filter keeps) with a display name, and category ids ('__none__' = uncategorized). */
 export interface TxnFacets { merchants: { key: string; label: string }[]; categories: string[] }
+/** One row of the year-to-date table: a Schedule C line (`taxLine` as printed on the form), or, with no `taxLine`, a category
+ *  that is on no line ('__none__' = uncategorized). */
+export interface BusinessLine { id: string; label: string; taxLine: string | null; netCents: Cents; count: number }
+export type BusinessMoveType = 'draw' | 'contribution' | 'between_business'
+/** A transfer on a business account; `amountCents` is the business row's (negative = out of it). */
+export interface BusinessMove { id: string; date: IsoDate; accountId: string; pairAccountId: string | null; label: string
+  amountCents: Cents; type: BusinessMoveType }
+/** GET /api/budget/business?year=&person=. `drawsCents` and `contributionsCents` are positive and cover every move, also past the
+ *  ones listed (`movesCount` > `moves.length`). `note` goes with every tax figure. */
+export interface BusinessYearResponse { year: number; from: IsoDate; to: IsoDate; note: string
+  lines: BusinessLine[]; totalCents: Cents
+  /** Money received on business accounts (Schedule C line 1). */
+  grossReceiptsCents: Cents
+  moves: BusinessMove[]; movesCount: number; drawsCents: Cents; contributionsCents: Cents }
 export interface TxnPage { rows: Txn[]; nextCursor: string | null; facets?: TxnFacets }
 export interface TxnPatch { categoryId?: string | null; kind?: TxnKind; note?: string | null; included?: boolean; expectedUpdatedAt: string }
 export interface TxnPatchResponse { txn: Txn }

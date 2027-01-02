@@ -1,0 +1,61 @@
+// The Business page's year to date (ADR 0015): totals per Schedule C line, and owner draws and contributions read off the
+// business side of each transfer. Pure shaping; the reads are functions/_lib/budgetDb.ts runBusinessYear.
+import { isLineId } from './business'
+import { UNCATEGORIZED, type BusinessLine, type BusinessMove, type BusinessMoveType, type BusinessYearResponse, type IsoDate } from './types'
+
+/** Goes with every tax figure this page shows. */
+export const ESTIMATE_NOTE = 'An estimate, not tax advice.'
+/** The most moves one answer lists; the totals always cover all of them. */
+export const MAX_MOVES = 500
+
+/** January 1 of the year to its end, or to today while the year is running. */
+export function yearRange(year: number, today: IsoDate): { from: IsoDate; to: IsoDate } {
+  const end = `${year}-12-31`
+  return { from: `${year}-01-01`, to: end < today ? end : today }
+}
+
+/** A transfer on a business account: to or from another business account (its pair is there), else money out of the business
+ *  (a draw) or into it (a contribution). An unpaired row counts as one of the last two. */
+export const moveType = (amountCents: number, pairPurpose: string | null): BusinessMoveType =>
+  pairPurpose === 'business' ? 'between_business' : amountCents < 0 ? 'draw' : 'contribution'
+
+export interface YearLineRow { key: string | null; netCents: number; count: number }
+export interface YearCategory { id: string; label: string; taxLine: string | null }
+export interface YearMoveRow { id: string; date: IsoDate; amountCents: number; label: string; accountId: string; pairAccountId: string | null; pairPurpose: string | null }
+
+/**
+ * Every Schedule C line in the order the categories are given, zero when none; then any category that is not a line but holds
+ * business spending (a household category filed by hand on a business row, so the total agrees with the pie); Uncategorized last.
+ * `rows` is spending grouped by line (a category under a line already counts in its line).
+ */
+export function yearLines(rows: readonly YearLineRow[], categories: readonly YearCategory[]): BusinessLine[] {
+  const byKey = new Map(rows.map((r) => [r.key ?? UNCATEGORIZED, r]))
+  const line = (id: string, label: string, taxLine: string | null): BusinessLine =>
+    ({ id, label, taxLine, netCents: byKey.get(id)?.netCents ?? 0, count: byKey.get(id)?.count ?? 0 })
+  const lines = categories.filter((c) => isLineId(c.id)).map((c) => line(c.id, c.label, c.taxLine))
+  const others = categories.filter((c) => !isLineId(c.id) && byKey.has(c.id)).map((c) => line(c.id, c.label, null))
+  return [...lines, ...others, line(UNCATEGORIZED, 'Uncategorized', null)]
+}
+
+export function shapeBusinessYear(input: {
+  year: number
+  from: IsoDate
+  to: IsoDate
+  lineRows: readonly YearLineRow[]
+  categories: readonly YearCategory[]
+  grossReceiptsCents: number
+  /** Every transfer of the range on a business account, newest first. */
+  moveRows: readonly YearMoveRow[]
+}): BusinessYearResponse {
+  const lines = yearLines(input.lineRows, input.categories)
+  const moves: BusinessMove[] = input.moveRows.map((r) => ({
+    id: r.id, date: r.date, accountId: r.accountId, pairAccountId: r.pairAccountId, label: r.label, amountCents: r.amountCents,
+    type: moveType(r.amountCents, r.pairPurpose),
+  }))
+  const total = (type: BusinessMoveType) => moves.reduce((s, m) => (m.type === type ? s + Math.abs(m.amountCents) : s), 0)
+  return {
+    year: input.year, from: input.from, to: input.to, note: ESTIMATE_NOTE,
+    lines, totalCents: lines.reduce((s, l) => s + l.netCents, 0), grossReceiptsCents: input.grossReceiptsCents,
+    moves: moves.slice(0, MAX_MOVES), movesCount: moves.length, drawsCents: total('draw'), contributionsCents: total('contribution'),
+  }
+}

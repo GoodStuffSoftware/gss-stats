@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 vi.mock('../../session', () => ({ checkSessionExpired: vi.fn(async () => {}) }))
 import { checkSessionExpired } from '../../session'
 import {
-  BudgetApiError, fetchAssets, fetchAssetTrend, fetchDebtDetail, fetchDebts, fetchLoans, fetchMeta, fetchSummary, probeAccess, putManualBalance, resetAccessProbe,
+  BudgetApiError, fetchAssets, fetchAssetTrend, fetchBusinessYear, fetchDebtDetail, fetchDebts, fetchLoans, fetchMeta, fetchSummary, probeAccess, putManualBalance, resetAccessProbe,
 } from './clientRead'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -71,6 +71,12 @@ describe('reads', () => {
     await fetchLoans('p1')
     await fetchLoans(null)
     expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/budget/meta', '/api/budget/debts?person=p1', '/api/budget/debts/a%2Fb%20c', '/api/budget/loans?person=p1', '/api/budget/loans?person=all'])
+  })
+  it('fetchBusinessYear asks for a year and a person', async () => {
+    fetchMock.mockImplementation(async () => json({}))
+    await fetchBusinessYear(2026, 'all')
+    await fetchBusinessYear(2025, 'p1')
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['/api/budget/business?year=2026&person=all', '/api/budget/business?year=2025&person=p1'])
   })
   it('assets and the trend hit their routes; unset trend bounds stay out of the URL', async () => {
     fetchMock.mockImplementation(async () => json({}))

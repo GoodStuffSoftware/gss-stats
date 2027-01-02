@@ -10,7 +10,7 @@
 //     section editable (a listed viewer has full Budget rights; the server still checks every write).
 import { checkSessionExpired } from '../../session'
 import type {
-  AccessResponse, ApiError, AssetsResponse, AssetTrendResponse, BudgetErrorCode, DebtDetail, DebtsResponse, LoansResponse, ManualBalance, MetaResponse, PersonFilter,
+  AccessResponse, ApiError, AssetsResponse, AssetTrendResponse, BudgetErrorCode, BusinessYearResponse, DebtDetail, DebtsResponse, LoansResponse, ManualBalance, MetaResponse, PersonFilter,
   SummaryQuery, SummaryResponse,
 } from './types'
 
@@ -88,6 +88,11 @@ export function fetchSummary(q: SummaryQuery): Promise<SummaryResponse> {
   return request<SummaryResponse>(
     `/api/budget/summary${qs({ from: q.from, to: q.to, person: q.person, category: q.category, merchant: q.merchant, account: q.account, groupBy: q.groupBy, purpose: q.purpose, sub: q.sub })}`,
   )
+}
+
+/** GET /api/budget/business: a year's Schedule C line totals, gross receipts and owner draws and contributions. */
+export function fetchBusinessYear(year: number, person: PersonFilter): Promise<BusinessYearResponse> {
+  return request<BusinessYearResponse>(`/api/budget/business${qs({ year, person })}`)
 }
 
 export function fetchDebts(person: PersonFilter): Promise<DebtsResponse> {
