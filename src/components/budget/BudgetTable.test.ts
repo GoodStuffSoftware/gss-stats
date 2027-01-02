@@ -857,6 +857,39 @@ describe('BudgetTable search and "Add category"', () => {
   })
 })
 
+describe('BudgetTable business rows (ADR 0015)', () => {
+  const cat = (id: string, label: string, sort: number, taxLine: string | null = null): Category => ({ id, label, color: null, sort, parentId: null, taxLine })
+  const categories = [...CATS, cat('sc-office', 'Office expense', 2020, '18')]
+  const accounts: Account[] = [...ACCOUNTS, { ...ACCOUNTS[0], id: 'b1', label: 'Example Business', purpose: 'business' }]
+
+  it('shows the household category chip', async () => {
+    mockFetch(() => json({ rows: [
+      txn('t1', { accountId: 'b1', categorySource: 'manual', purposeMismatch: true }),
+      txn('t2', { accountId: 'b1', categoryId: 'sc-office' }),
+      txn('t3'),
+    ], nextCursor: null }))
+    const w = await mountTable({ categories, accounts })
+    const chip = rowEl(w, 't1').get('[data-testid="household-category"]')
+    expect(chip.text()).toBe('Household category')
+    expect(chip.attributes('title')).toBe('Filed by hand with a household category. It stays as filed until you change it.')
+    for (const id of ['t2', 't3']) expect(rowEl(w, id).find('[data-testid="household-category"]').exists()).toBe(false)
+    expect(comboValue(w, 't2')).toBe('Line 18 · Office expense')
+  })
+
+  it('each row lists the categories of its account purpose', async () => {
+    mockFetch(() => json({ rows: [txn('t1', { accountId: 'b1', categoryId: null }), txn('t3')], nextCursor: null }))
+    const w = await mountTable({ categories, accounts })
+    const shown = async (id: string) => {
+      await comboOf(w, id).trigger('click')
+      const labels = optionsShown(w).map((o) => o.text())
+      await comboOf(w, id).trigger('keydown', { key: 'Escape' })
+      return labels.slice(0, labels.indexOf('Uncategorized'))
+    }
+    expect(await shown('t1')).toEqual(['Line 18 · Office expense'])
+    expect(await shown('t3')).toEqual(['Groceries', 'Fuel', 'Dining'])
+  })
+})
+
 describe('BudgetTable Included switch', () => {
   const toggleOf = (w: VueWrapper, id: string) => rowEl(w, id).get('[data-testid="included-toggle"]')
   const checked = (w: VueWrapper, id: string) => (toggleOf(w, id).element as HTMLInputElement).checked

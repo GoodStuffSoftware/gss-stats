@@ -6,6 +6,14 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Business categories.** Business purchases can be filed under the 2026 Schedule C lines, each with finer categories you add.
+
+### Changed
+
+- **Business rows filed with a household category are flagged.** They show in Needs review with a note and keep the category they were given.
+
 ### Fixed
 
 - **Apply to similar and business purchases.** A merchant you buy from for both home and business can still get a rule when each side has its own categories.

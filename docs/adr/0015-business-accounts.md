@@ -18,7 +18,7 @@ all accounts.
 2. Household spending, its pies, list and review count, and the Compare panel use personal accounts only. Net worth counts
    business balances in a separate Business group. A row's purpose is its account's, so changing an account rewrites no row.
 3. Business categories have two levels in the `categories` table (migration 0018): a parent is a federal Schedule C expense
-   line (`sc-` ids, seeded, with `tax_line`), a child is a person's finer category (`bu-` ids, `parent_id` set). The id prefix
+   line of the 2026 form (26 lines, `sc-` ids, seeded, with `tax_line`), a child is a person's finer category (`bu-` ids, `parent_id` set). The id prefix
    is the purpose. No state names or rates.
 4. Automatic categorizing is partitioned by purpose: history evidence comes only from accounts of the row's purpose, a rule
    whose category is the other purpose does not match, and an automatic category of the wrong purpose becomes Needs review.
@@ -31,15 +31,18 @@ all accounts.
    decision 4).
 7. The key index behind history evidence holds the account (migration 0017), so decision 4 stays within the statement pass's read
    bound ([ADR 0009](0009-bank-links-plaid.md)).
+8. The synced re-categorize read skips business rows (migration 0018), so an uncategorized business row is filed when it
+   arrives, by a rule, by Apply to similar or by hand.
 
 ## Consequences
 
 - Business rows no longer appear in the Overview list; their review happens on the Business page.
-- Until business categories exist, every business row waits uncategorized.
+- Only a person, a rule or Apply to similar files the uncategorized business backlog.
 - Business accounts are visible to every Budget person until a business allowlist is added.
 
-Built so far (stage 1): the purpose column, the owner's control, and the household and Assets reads. The Business page, business categories and migration 0018 are not built yet.
+Built so far: the purpose column, the owner's control, the household and Assets reads, purpose-partitioned categorizing, and
+business categories (migration 0018). The Business page is not built yet.
 
 ## Rollback
 
-Revert the code first (banks Worker before Pages), then the comment block at the end of 0017, then of 0016.
+Revert the code first (banks Worker before Pages), then the comment block at the end of 0018, 0017, then 0016.

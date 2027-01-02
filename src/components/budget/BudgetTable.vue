@@ -28,7 +28,7 @@ import TxnToolbar from './TxnToolbar.vue'
 import { applySimilar, createCategory, createRule, fetchSimilar, fetchTxnPage, patchTxn } from '../../lib/budget/clientEdit'
 import { applyReceipts, fetchReceiptData, type ReceiptLink, type ReceiptSuggestion } from '../../lib/budget/receiptsClient'
 import { buildReceiptViews, receiptHeadline, receiptItemsLine, singleReceiptView, type ReceiptView } from '../../lib/budget/receiptView'
-import { PHONE_TABLE_MIN_WIDTH, budgetColumns, categoryOptions, createTxnTable, loadTxnView, saveTxnView, type TxnView, receiptSummary, reviewReasonText, rowDotColor, selectValueFor, type TableDeps } from '../../lib/budget/tableModel'
+import { PHONE_TABLE_MIN_WIDTH, budgetColumns, categoryLabel, categoryOptions, createTxnTable, hasHouseholdCategory, rowPurpose, loadTxnView, saveTxnView, type TxnView, receiptSummary, reviewReasonText, rowDotColor, selectValueFor, type TableDeps } from '../../lib/budget/tableModel'
 import { createFillRunner } from '../../lib/budget/txnFill'
 import { moveColumnBefore, sameColumns, withShownOrder } from '../../lib/budget/txnColumns'
 import { applyTxnView, anythingActive, defaultTxnViewPrefs, fitPrefs, samePrefs, withSameAmount, type TxnViewPrefs } from '../../lib/budget/txnView'
@@ -38,6 +38,7 @@ import { SPENDING_KINDS, type BudgetEditedEvent, type BudgetTableProps, type Cat
 const props = defineProps<BudgetTableProps>()
 const emit = defineEmits<{ edited: [e: BudgetEditedEvent]; 'category-added': [c: Category] }>()
 
+const HOUSEHOLD_TITLE = 'Filed by hand with a household category. It stays as filed until you change it.'
 const MAX_HIGHLIGHT_PAGES = 5
 const deps: TableDeps = { fetchPage: fetchTxnPage, patch: patchTxn, createRule, createCategory, fetchSimilar, applySimilar, fetchReceipts: fetchReceiptData, applyReceipts }
 
@@ -527,20 +528,25 @@ const canExclude = (t: Txn) => SPENDING_KINDS.includes(t.kind) || t.included ===
       <template #cell-category="{ row }">
         <span class="bt-cat">
           <span class="bt-dot" :style="{ background: rowDotColor(categories, row) }" aria-hidden="true" />
-          {{ categoryOptions(categories, row).find((o) => o.value === selectValueFor(row))?.label }}
+          {{ categoryLabel(categories, row) }}
+          <span v-if="hasHouseholdCategory(accounts, row)" class="bt-badge" :title="HOUSEHOLD_TITLE" data-testid="household-category">Household category</span>
         </span>
       </template>
       <template #editor-category="{ row, disabled, label, commit }">
-        <CategorySelect
-          :value="selectValueFor(row)"
-          :options="categoryOptions(categories, row)"
-          :color="rowDotColor(categories, row)"
-          :label="label"
-          :disabled="disabled"
-          allow-add
-          @change="commit"
-          @add="(name: string) => model.addCategoryTo(row.id, name)"
-        />
+        <span class="bt-cat-edit">
+          <CategorySelect
+            :value="selectValueFor(row)"
+            :options="categoryOptions(categories, row, rowPurpose(accounts, row))"
+            :purpose="rowPurpose(accounts, row)"
+            :color="rowDotColor(categories, row)"
+            :label="label"
+            :disabled="disabled"
+            allow-add
+            @change="commit"
+            @add="(name: string, parentId?: string) => model.addCategoryTo(row.id, name, parentId)"
+          />
+          <span v-if="hasHouseholdCategory(accounts, row)" class="bt-badge" :title="HOUSEHOLD_TITLE" data-testid="household-category">Household category</span>
+        </span>
       </template>
       <template #cell-included="{ row }">
         <!-- Only spend, refund and fee rows are in the spending totals, so only they get the switch (a row already
@@ -930,8 +936,23 @@ tr:hover .bt-note-empty,
 }
 .bt-cat {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+.bt-cat-edit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.bt-cat-edit > .cs {
+  align-self: stretch;
+}
+.bt-cat .bt-badge,
+.bt-cat-edit .bt-badge {
+  margin-left: 0;
 }
 /* The Included switch: a 44px touch target (a 24px box) that fits beside the amount at 320px; off reads as an empty box. */
 .bt-included {

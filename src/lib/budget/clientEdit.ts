@@ -64,9 +64,10 @@ export function patchTxn(id: string, patch: TxnPatch): Promise<TxnPatchResponse>
   return call<TxnPatchResponse>(`/transactions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
 }
 
-/** POST /categories: make a category (or get the one of that name, any letter case: `created` is false). */
-export function createCategory(name: string): Promise<CategoryCreateResponse> {
-  return call<CategoryCreateResponse>('/categories', { method: 'POST', body: JSON.stringify({ name } satisfies CategoryCreateRequest) })
+/** POST /categories: make a category (or get the one of that name, any letter case: `created` is false). `parentId` (a
+ *  Schedule C line) makes a business category under it. */
+export function createCategory(name: string, parentId?: string): Promise<CategoryCreateResponse> {
+  return call<CategoryCreateResponse>('/categories', { method: 'POST', body: JSON.stringify({ name, ...(parentId ? { parentId } : {}) } satisfies CategoryCreateRequest) })
 }
 
 export function createRule(req: RuleFromEdit): Promise<RuleResponse> {

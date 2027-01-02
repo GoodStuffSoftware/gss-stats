@@ -321,6 +321,13 @@ describe('Suggested rows: both categories, the picker and the default', () => {
     expect(all('rr-cat-current')[1].text()).toContain('Home')
   })
 
+  it('the picker lists no business category', async () => {
+    await mountList([receipt(1, [bankHome()])])
+    await wrapper!.setProps({ categories: [...META.categories, { id: 'sc-office', label: 'Office expense', sort: 3 }, { id: 'bu-web-hosting', label: 'Web hosting', sort: 4 }] } as never)
+    await combo().trigger('click')
+    expect(wrapper!.findAll('[role="option"]').map((o) => o.text())).toEqual(['Keep current category', 'Groceries', 'Home'])
+  })
+
   it('an unprotected row defaults to the suggested category and sends it', async () => {
     await mountList([receipt(1, [bankHome()])])
     expect((combo().element as HTMLInputElement).value).toBe('Groceries')

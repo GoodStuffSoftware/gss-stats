@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import CategorySelect from './CategorySelect.vue'
 import type { SelectOption } from '../table/EditableTable.vue'
+import { categoryOptions } from '../../lib/budget/tableModel'
+import type { Category, Txn } from '../../lib/budget/types'
 
 const OPTIONS: SelectOption[] = [
   { value: 'groceries', label: 'Groceries' },
@@ -203,5 +205,75 @@ describe('CategorySelect "Add category"', () => {
     await type('x'.repeat(41))
     expect(labels()).toEqual([])
     expect(w!.text()).toContain('at most 40 characters')
+  })
+})
+
+// Business categories (ADR 0015): the list a business row gets, as tableModel's categoryOptions builds it.
+const category = (id: string, label: string, sort: number, parentId: string | null = null, taxLine: string | null = null): Category => ({ id, label, sort, color: null, parentId, taxLine })
+const CATEGORIES = [
+  category('shopping', 'Shopping', 10),
+  category('travel', 'Travel', 20),
+  category('sc-advertising', 'Advertising', 2008, null, '8'),
+  category('sc-office', 'Office expense', 2020, null, '18'),
+  category('bu-web-hosting', 'Web hosting', 2040, 'sc-advertising'),
+]
+const businessRow = (categoryId: string | null) => ({ kind: 'spend', categoryId }) as Txn
+const business = (value: string) =>
+  make({ purpose: 'business', value, options: categoryOptions(CATEGORIES, businessRow(value || null), 'business') })
+const categoryLabels = () => labels().slice(0, labels().indexOf('Uncategorized'))
+
+describe('CategorySelect purpose', () => {
+  it('personal list is unchanged', async () => {
+    // Business ids are dropped even from a caller that passes every category.
+    make({ options: [...OPTIONS, { value: 'sc-office', label: 'Office expense' }, { value: 'bu-web-hosting', label: 'Web hosting' }] })
+    await input().trigger('click')
+    expect(labels()).toEqual(['Groceries', 'Fuel', 'Dining out', 'Pet food', 'Uncategorized', 'Transfer', 'Income'])
+    expect(categoryOptions(CATEGORIES).slice(0, 3).map((o) => o.label)).toEqual(['Shopping', 'Travel', 'Uncategorized'])
+  })
+
+  it('business list shows lines then children', async () => {
+    business('')
+    await input().trigger('click')
+    expect(categoryLabels()).toEqual(['Line 8 · Advertising', 'Advertising › Web hosting', 'Line 18 · Office expense'])
+    expect(labels().filter((l) => l === 'Shopping' || l === 'Travel')).toEqual([])
+  })
+
+  it('a business row filed with a household category still shows it, with no other household category', async () => {
+    business('shopping')
+    expect((input().element as HTMLInputElement).value).toBe('Shopping')
+    await input().trigger('click')
+    expect(categoryLabels()).toEqual(['Line 8 · Advertising', 'Advertising › Web hosting', 'Line 18 · Office expense', 'Shopping'])
+  })
+
+  it('business add sends parentId', async () => {
+    business('')
+    await input().trigger('click')
+    await type('Domain names')
+    await w!.findAll('[role="option"]').find((o) => o.text() === 'Add category "Domain names"')!.trigger('click')
+    expect(w!.emitted('add')).toBeUndefined()
+    const form = w!.get('form[aria-label="Add a category"]')
+    expect((form.get('input').element as HTMLInputElement).value).toBe('Domain names')
+    const line = form.get('select')
+    expect((line.element as HTMLSelectElement).value).toBe('') // no current line: one must be picked
+    expect(form.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    await form.trigger('submit')
+    expect(w!.emitted('add')).toBeUndefined()
+    await line.setValue('sc-office')
+    await form.trigger('submit')
+    expect(w!.emitted('add')).toEqual([['Domain names', 'sc-office']])
+    expect(w!.find('form').exists()).toBe(false)
+  })
+
+  it('the line starts on the line of the current category, and Cancel adds nothing', async () => {
+    business('bu-web-hosting')
+    await input().trigger('click')
+    await type('Banner ads')
+    await key('ArrowUp') // the Add choice is last
+    await key('Enter')
+    const form = w!.get('form[aria-label="Add a category"]')
+    expect((form.get('select').element as HTMLSelectElement).value).toBe('sc-advertising')
+    await form.findAll('button')[1].trigger('click')
+    expect(w!.find('form').exists()).toBe(false)
+    expect(w!.emitted('add')).toBeUndefined()
   })
 })

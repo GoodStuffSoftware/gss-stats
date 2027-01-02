@@ -6,10 +6,11 @@ import type { EditableColumn, RowStatus, SelectOption } from '../../components/t
 import { BudgetApiError } from './clientEdit'
 import { skipText, type ApplyResponse, type ApplyItem, type ReceiptData, type ReceiptLink, type ReceiptSuggestion } from './receiptsClient'
 import { arrangeColumns, defaultColumnPrefs, isDefaultColumns, type TxnColumnPrefs } from './txnColumns'
+import { isBusinessCategory } from './business'
 import { categoryColor, NONE_COLOR } from './colors'
 import {
   SPENDING_KINDS, UNCATEGORIZED,
-  type Account, type BudgetEditedEvent, type Category, type CategoryCreateResponse, type RuleFromEdit, type RuleResponse, type Txn, type TxnKind,
+  type Account, type AccountPurpose, type BudgetEditedEvent, type Category, type CategoryCreateResponse, type RuleFromEdit, type RuleResponse, type Txn, type TxnKind,
   type TxnFacets, type TxnPage, type TxnPatch, type TxnPatchResponse, type TxnQuery,
   type SimilarApply, type SimilarApplyResponse, type SimilarResponse,
 } from './types'
@@ -53,12 +54,26 @@ export function selectValueFor(t: Txn): string {
   return KIND_CHOICE[t.kind] ?? `kind:${t.kind}`
 }
 
-/** Choices for one row: every category, "Uncategorized", then the "Not spending" group (plus the row's own kind when it is
- *  another non-spending one, e.g. a card payment, so the select can show it). */
-export function categoryOptions(categories: Category[], row?: Txn): SelectOption[] {
+/** A Schedule C line as a picker shows it, with the line number printed on the form. */
+const lineLabel = (c: Category) => (c.taxLine ? `Line ${c.taxLine} · ${c.label}` : c.label)
+
+/** Choices for one row: the categories of `purpose` (ADR 0015), "Uncategorized", then the "Not spending" group (plus the
+ *  row's own kind when it is another non-spending one, e.g. a card payment, so the select can show it). A business list is
+ *  each Schedule C line followed by its children (CategorySelect reads that order). The row's current category is listed
+ *  even when it is of the other purpose, so the select can name it. */
+export function categoryOptions(categories: Category[], row?: Txn, purpose: AccountPurpose = 'personal'): SelectOption[] {
   const cats = [...categories].sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label))
+  const choice = (c: Category) => ({ value: c.id, label: c.label })
+  const listed: SelectOption[] = purpose === 'business'
+    ? cats.filter((c) => c.id.startsWith('sc-')).flatMap((line) => [
+        { value: line.id, label: lineLabel(line) },
+        ...cats.filter((c) => c.parentId === line.id).map((c) => ({ value: c.id, label: `${line.label} › ${c.label}` })),
+      ])
+    : cats.filter((c) => !isBusinessCategory(c.id)).map(choice)
+  const current = cats.find((c) => c.id === row?.categoryId)
+  if (current && !listed.some((o) => o.value === current.id)) listed.push(choice(current))
   const out: SelectOption[] = [
-    ...cats.map((c) => ({ value: c.id, label: c.label })),
+    ...listed,
     { value: UNCATEGORIZED_VALUE, label: 'Uncategorized' },
     ...NOT_SPENDING.map((n) => ({ value: n.value, label: n.label, group: NOT_SPENDING_GROUP })),
   ]
@@ -89,8 +104,17 @@ export function rowDotColor(categories: Category[], t: Txn): string {
 
 export function categoryLabel(categories: Category[], t: Txn): string {
   const v = selectValueFor(t)
-  return categoryOptions(categories, t).find((o) => o.value === v)?.label ?? v
+  const purpose = isBusinessCategory(t.categoryId) ? 'business' : 'personal'
+  return categoryOptions(categories, t, purpose).find((o) => o.value === v)?.label ?? v
 }
+
+/** The purpose of the row's account; an account that is not in the list counts as personal. */
+export const rowPurpose = (accounts: Account[], t: Txn): AccountPurpose => accounts.find((a) => a.id === t.accountId)?.purpose ?? 'personal'
+
+/** A business row filed with a household category: it keeps it, and the table says so. Worked out from the row as it is
+ *  now, so the chip goes when a business category is picked and stays after a note edit. */
+export const hasHouseholdCategory = (accounts: Account[], t: Txn): boolean =>
+  !!t.categoryId && !isBusinessCategory(t.categoryId) && rowPurpose(accounts, t) === 'business'
 
 /** Why a row is flagged, as words: the engine's codes read plainly, and free text (a rule's own reason) shows as it is. */
 const REVIEW_WORDS: Record<string, string> = {
@@ -184,7 +208,7 @@ export function budgetColumns(
     // The receipts of the row (applied, or suggested and waiting for Accept): BudgetTable.vue draws the cell.
     { key: 'receipts', label: 'Receipts', editor: null, minWidth: 190, value: () => '', cardLine: 2 },
     { key: 'account', label: 'Account', editor: null, minWidth: 100, value: accountLabel, cardLine: 2 },
-    { key: 'category', label: 'Category', editor: 'select', minWidth: 150, value: selectValueFor, options: (t) => categoryOptions(categories, t) },
+    { key: 'category', label: 'Category', editor: 'select', minWidth: 150, value: selectValueFor, options: (t) => categoryOptions(categories, t, rowPurpose(accounts, t)) },
     { key: 'amountCents', label: 'Amount', editor: null, align: 'end', minWidth: 90, value: (t) => formatAmount(t.amountCents), cardLine: 1 },
     // Included is an on/off switch right of the amount (BudgetTable.vue draws it), not a category. On (the default) = the
     // purchase counts in every spending total, pie and trend.
@@ -217,7 +241,7 @@ export interface TableDeps {
   patch(id: string, p: TxnPatch): Promise<TxnPatchResponse>
   createRule(r: RuleFromEdit): Promise<RuleResponse>
   /** Makes a category (the server answers with the existing one when the name is taken). Absent = the table cannot add. */
-  createCategory?(name: string): Promise<CategoryCreateResponse>
+  createCategory?(name: string, parentId?: string): Promise<CategoryCreateResponse>
   /** GET similar: the same merchant's other purchases (the dialog after a category change). Absent = no dialog. */
   fetchSimilar?(id: string): Promise<SimilarResponse>
   applySimilar?(req: SimilarApply): Promise<SimilarApplyResponse>
@@ -589,12 +613,12 @@ export function createTxnTable(
 
   /** `Add category "<name>"` on a row: make the category, show it in every list, then give it to the row as any other
    *  category edit (same PATCH, manual source, audit row). If making it fails the row is left as it was, with the reason. */
-  async function addCategoryTo(id: string, name: string) {
+  async function addCategoryTo(id: string, name: string, parentId?: string) {
     if (!deps.createCategory || indexOf(id) < 0 || rowState[id]?.pending) return
     setState(id, { pending: true })
     let made: CategoryCreateResponse
     try {
-      made = await deps.createCategory(name)
+      made = await (parentId ? deps.createCategory(name, parentId) : deps.createCategory(name))
     } catch (e) {
       const msg = e instanceof BudgetApiError ? `Couldn’t add the category (${e.status}).` : NETWORK_MESSAGE
       setState(id, { error: msg })

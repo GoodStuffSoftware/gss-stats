@@ -283,11 +283,12 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   account) and 12 x 125 per name lookup (each entry's table row, for the account), cursor write 2, batch 240. 24 runs a day is 88,416 rows,
   1.77% of the 5M daily budget. Counting the table rows the window and the guarded UPDATEs touch and the evidence-index writes for rule-filed
   rows (one more per write while both key indexes exist), the pessimistic figure is 4,044 (97,056 a day, 1.94%). Once a day, at the daily slot
-  tick (10:50 UTC), the synced pass also reads every row of a business account to find household categories to take back, 2 rows each: about
-  2,000 rows a day (0.04%) per 1,000 business-account rows. At the other runs it reads only the rows of an account marked Business in the last
-  24 hours, and one run writes at most 500 rows, so a larger account finishes at the following hourly slots. A synced business row with no
-  category is an unsettled row like any other: every run of the synced pass reads it again (about 6 rows, so 2.9% of the budget a day per
-  1,000 such rows at 24 runs, plus their history read) until it has a category. Business categories are what will settle them. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
+  tick (10:50 UTC), the synced pass also reads the business-account rows posted in the last 45 days
+  to find household categories to take back, 2 rows each (about 0.2% a day at 5,000 such rows). An account marked Business in
+  the last 24 hours is read whole at each run, so a large account finishes at the following hourly slots. The synced candidate
+  read walks `idx_txn_recat_sync_acct (account_id, posted_date)` (migration 0018) for personal accounts only, so an uncategorized
+  business row costs the pass nothing: it is filed when it arrives, by a rule, by Apply to similar or by hand. The sweep therefore
+  stays at 1.77% plus the 45-day misfiled figure however many business rows there are. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
   searches) is pinned before and after `ANALYZE`.
 - **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
   made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,
@@ -303,7 +304,8 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   round from a cursor, not on a short window from the start.
 - **Synced ticks no longer walk statement rows.** Migration 0010 adds `idx_txn_recat_sync` (the unsettled rows with `statement_end IS
   NULL`) and `idx_txn_recat_stmt` (`statement_end IS NOT NULL`) next to the unchanged `idx_txn_recat`; the synced candidate read names the
-  first, returns the rows 0.93.0 returned in the same order, and reads about 5 fewer rows per statement row per pass.
+  first, returns the rows 0.93.0 returned in the same order, and reads about 5 fewer rows per statement row per pass. From 0018 the synced read names
+  `idx_txn_recat_sync_acct`; `idx_txn_recat_sync` stays for a rolled-back Worker.
 - **Cost of the indexes.** Each of the four builds reads every `transactions` row once (the migration says so). After that, every unsettled
   row keeps an entry in `idx_txn_recat` and in one of the sync/stmt indexes, and every history-evidence row keeps one in each of the two
   evidence indexes, written on insert and delete and on an update that changes `category_id`, `category_source`, `kind`, `merchant_key` or
