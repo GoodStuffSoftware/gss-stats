@@ -93,25 +93,27 @@ export function debtTotals(debts: DebtInput[]): { totalCents: number; cosignedCe
 
 /**
  * Totals and net worth. Only `counted` assets with a balance add up; an overdraft (negative cash) counts negative.
- * byType lists the types that have at least one counted row, in ASSET_TYPES order; byTax puts property in its own bucket.
+ * byType lists the types that have at least one counted personal row, in ASSET_TYPES order, then one 'business' entry for counted
+ * business rows (ADR 0015); byTax puts property in its own bucket and includes business rows.
  */
 export function computeTotals(assets: AssetRow[], debts: DebtInput[]): AssetTotals {
   const by = new Map<AssetType, { cents: number; count: number }>()
   const byTax = { taxable: 0, retirement: 0, property: 0 }
   let assetsCents = 0
+  const biz = { cents: 0, count: 0 }
   for (const a of assets) {
     if (!a.counted || a.balanceCents == null) continue
     assetsCents += a.balanceCents
-    const e = by.get(a.assetType) ?? { cents: 0, count: 0 }
+    const e = a.business ? biz : (by.get(a.assetType) ?? { cents: 0, count: 0 })
     e.cents += a.balanceCents; e.count++
-    by.set(a.assetType, e)
+    if (!a.business) by.set(a.assetType, e)
     if (a.assetType === 'property' || a.taxType == null) byTax.property += a.balanceCents
     else byTax[a.taxType] += a.balanceCents
   }
   const { totalCents, cosignedCents } = debtTotals(debts)
   return {
     assetsCents, debtsCents: totalCents, netWorthCents: assetsCents - totalCents, cosignedCents,
-    byType: ASSET_TYPES.filter(t => by.has(t)).map(t => ({ type: t, ...by.get(t)! })),
+    byType: [...ASSET_TYPES.filter(t => by.has(t)).map(t => ({ type: t, ...by.get(t)! })), ...(biz.count ? [{ type: 'business' as const, ...biz }] : [])],
     byTax,
   }
 }

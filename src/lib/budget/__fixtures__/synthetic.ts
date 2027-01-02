@@ -10,7 +10,7 @@ export const PEOPLE = [
 ]
 
 const acct = (id: string, label: string, kind: Account['kind'], last4: string, over: Partial<Account> = {}): Account => ({
-  id, label, kind, personId: 'pa', last4, isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, ...over,
+  id, label, kind, personId: 'pa', last4, isDebt: false, inSpending: true, creditLimitCents: null, aprBp: null, purpose: 'personal', ...over,
 })
 
 export const ACCOUNTS: Account[] = [

@@ -1,7 +1,10 @@
 /// <reference types="@cloudflare/workers-types" />
 //
 // PATCH /api/budget/banks/accounts/:id: set up or stop the feed for one bank account (plan 3.1). Owner of the account's Item only.
-// Body (at most 2 KB) `{ sync: 'on' | 'off', accountId?, newAccount?: { name, kind, personId } }`.
+// Body (at most 2 KB) `{ sync: 'on' | 'off', accountId?, newAccount?: { name, kind, personId, purpose? }, purpose? }`.
+//   purpose ('personal' | 'business', ADR 0015): written with the mapping; a body with `purpose` and no `sync` changes the
+//        mapped Budget account's purpose only (the feed is left as it is). A debt account cannot be business (400 purpose_debt).
+//        An equal value writes nothing.
 //   on:  exactly one of `accountId` (an existing Budget account) or `newAccount` (made here). The kind must fit the bank's account
 //        type (depository: checking or savings; credit: card or line_of_credit; loan: loan or line_of_credit), else 400 kind_mismatch. A Budget
 //        account that already has another bank feed on is 409 account_taken. `sync_from` is the day after the newest row the
@@ -10,7 +13,7 @@
 //   off: the feed stops; every row stays.
 // D1 only. One batch, so the account, the mapping and the cursor reset land together or not at all.
 
-import type { AccountKind } from '../../../../../src/lib/budget/types'
+import type { AccountKind, AccountPurpose } from '../../../../../src/lib/budget/types'
 import { BANK_TYPE_FITS } from '../../../../../src/lib/budget/bankAutomatch'
 import { budgetJson } from '../../../../_lib/budgetAccess'
 import { BudgetHttpError, badRequest, defineRoute, isAccountId, notFound, readJsonObject } from '../../../../_lib/budgetDb'
@@ -20,13 +23,21 @@ export const MAX_BODY_ACCOUNT = 2048
 const PERSON_RE = /^[a-z0-9]{1,24}$/
 
 // The reads and the mapping update, named so a test can EXPLAIN them (every one is index-backed).
-export const TARGET_SQL = `SELECT a.type, a.sync, a.item_id, a.mask, i.owner_email, i.status FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE a.id = ?`
+export const TARGET_SQL = `SELECT a.type, a.sync, a.item_id, a.mask, a.account_id, i.owner_email, i.status FROM bank_accounts a JOIN bank_items i ON i.id = a.item_id WHERE a.id = ?`
 export const TAKEN_SQL = "SELECT 1 AS x FROM bank_accounts WHERE account_id = ? AND sync = 'on' AND id <> ?"
 export const MAP_SQL = `UPDATE bank_accounts SET account_id = ?1, sync = 'on', updated_at = ?2,
            sync_from = (SELECT date(MAX(posted_date), '+1 day') FROM transactions WHERE account_id = ?1) WHERE id = ?3`
 
 /** Budget account kinds a Plaid account type may feed: one definition (bankAutomatch.ts), shared with the Banks page. */
 const FITS = BANK_TYPE_FITS
+/** Owner-checked write of a Budget account's purpose; an equal value writes nothing. */
+export const PURPOSE_SQL = `UPDATE accounts SET purpose = ?1, purpose_by = ?2, purpose_at = ?3 WHERE id = ?4 AND purpose <> ?1`
+const PURPOSE_DEBT = (): BudgetHttpError => new BudgetHttpError(400, 'bad_request', 'purpose_debt')
+const parsePurposeField = (v: unknown, field: string): AccountPurpose | undefined => {
+  if (v === undefined) return undefined
+  if (v !== 'personal' && v !== 'business') throw badRequest(`${field}: expected 'personal' or 'business'`)
+  return v
+}
 const DEBT_KINDS: readonly string[] = ['card', 'line_of_credit', 'loan']
 /** Cards count in spending; a line of credit or loan only shows under debts (the convention of the synthetic and real accounts). */
 const IN_SPENDING_KINDS: readonly string[] = ['checking', 'savings', 'card']
@@ -51,14 +62,25 @@ export const onRequest = defineRoute({
     const email = ctx.data.budgetEmail!.trim().toLowerCase()
     const body = await readJsonObject(ctx.request, MAX_BODY_ACCOUNT)
     const sync = body.sync
-    if (sync !== 'on' && sync !== 'off') throw badRequest("sync: expected 'on' or 'off'")
+    const wanted = parsePurposeField(body.purpose, 'purpose')
+    const purposeOnly = sync === undefined && wanted !== undefined
+    if (!purposeOnly && sync !== 'on' && sync !== 'off') throw badRequest("sync: expected 'on' or 'off'")
     if (!BANK_ACCOUNT_ID_RE.test(id)) throw notFound()
 
-    const row = await db.prepare(TARGET_SQL).bind(id).first<{ type: string; sync: string; item_id: string; mask: string | null; owner_email: string; status: string }>()
+    const row = await db.prepare(TARGET_SQL).bind(id).first<{ type: string; sync: string; item_id: string; mask: string | null; account_id: string | null; owner_email: string; status: string }>()
     if (!row) throw notFound()
     const t: Target = { type: row.type, sync: row.sync, itemId: row.item_id, owner: row.owner_email, status: row.status, mask: row.mask }
     if (t.owner !== email) throw new BudgetHttpError(403, 'not_owner', 'Only the person who linked this bank can do that.')
     const now = new Date().toISOString()
+
+    if (purposeOnly) {
+      if (!row.account_id) throw badRequest('purpose: this bank account has no Budget account yet')
+      const acct = await db.prepare('SELECT is_debt FROM accounts WHERE id = ? AND archived = 0').bind(row.account_id).first<{ is_debt: number }>()
+      if (!acct) throw notFound('accountId: no such account')
+      if (wanted === 'business' && Number(acct.is_debt) === 1) throw PURPOSE_DEBT()
+      await db.prepare(PURPOSE_SQL).bind(wanted, email, now, row.account_id).run()
+      return budgetJson(200, { ok: true, accountId: row.account_id })
+    }
 
     if (sync === 'off') {
       await db.prepare("UPDATE bank_accounts SET sync = 'off', updated_at = ? WHERE id = ?").bind(now, id).run()
@@ -77,15 +99,17 @@ export const onRequest = defineRoute({
     if (hasExisting) {
       if (!isAccountId(body.accountId)) throw badRequest('accountId: not an account id')
       accountId = body.accountId
-      const acct = await db.prepare('SELECT kind FROM accounts WHERE id = ? AND archived = 0').bind(accountId).first<{ kind: string }>()
+      const acct = await db.prepare('SELECT kind, is_debt FROM accounts WHERE id = ? AND archived = 0').bind(accountId).first<{ kind: string; is_debt: number }>()
       if (!acct) throw notFound('accountId: no such account')
       if (!fits(t.type, acct.kind)) throw mismatch()
+      if (wanted === 'business' && Number(acct.is_debt) === 1) throw PURPOSE_DEBT()
       const taken = await db.prepare(TAKEN_SQL).bind(accountId, id).first()
       if (taken) throw new BudgetHttpError(409, 'account_taken', 'Another bank account already feeds that account.')
     } else {
       const na = body.newAccount
       if (typeof na !== 'object' || na === null || Array.isArray(na)) throw badRequest('newAccount: expected an object')
-      const { name, kind, personId } = na as Record<string, unknown>
+      const { name, kind, personId, purpose: naPurpose } = na as Record<string, unknown>
+      const newPurpose = parsePurposeField(naPurpose, 'newAccount.purpose') ?? wanted ?? 'personal'
       if (typeof name !== 'string' || name.trim().length < 1 || name.trim().length > 40 || name.includes('\u0000')) throw badRequest('newAccount.name: 1 to 40 characters')
       if (typeof kind !== 'string') throw badRequest('newAccount.kind: required')
       if (!fits(t.type, kind)) throw mismatch()
@@ -93,15 +117,19 @@ export const onRequest = defineRoute({
         if (typeof personId !== 'string' || !PERSON_RE.test(personId)) throw badRequest('newAccount.personId: not a person id')
         if (!(await db.prepare('SELECT 1 AS x FROM people WHERE id = ?').bind(personId).first())) throw badRequest('newAccount.personId: no such person')
       }
+      if (newPurpose === 'business' && DEBT_KINDS.includes(kind)) throw PURPOSE_DEBT()
       isNew = true
       accountId = `bk-${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
       stmts.push(
         db.prepare(
-          `INSERT INTO accounts (id, label, kind, person_id, last4, is_debt, in_spending, sort)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, (SELECT COALESCE(MAX(sort), 0) + 10 FROM accounts))`,
-        ).bind(accountId, name.trim(), kind, typeof personId === 'string' ? personId : null, t.mask, DEBT_KINDS.includes(kind) ? 1 : 0, IN_SPENDING_KINDS.includes(kind) ? 1 : 0),
+          `INSERT INTO accounts (id, label, kind, person_id, last4, is_debt, in_spending, purpose, purpose_by, purpose_at, sort)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, (SELECT COALESCE(MAX(sort), 0) + 10 FROM accounts))`,
+        ).bind(accountId, name.trim(), kind, typeof personId === 'string' ? personId : null, t.mask, DEBT_KINDS.includes(kind) ? 1 : 0, IN_SPENDING_KINDS.includes(kind) ? 1 : 0,
+          newPurpose, newPurpose === 'business' ? email : null, newPurpose === 'business' ? now : null),
       )
     }
+
+    if (hasExisting && wanted !== undefined) stmts.push(db.prepare(PURPOSE_SQL).bind(wanted, email, now, accountId))
 
     // sync_from: the day after the newest row the Budget account holds (NULL for none; idx_txn_account serves MAX).
     stmts.push(

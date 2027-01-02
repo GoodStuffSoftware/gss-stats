@@ -122,7 +122,7 @@ export function nextStamp(prev: string | null, now: number): string {
 
 export const SQL = {
   bankAccounts: `SELECT id, plaid_account_id, account_id, sync, sync_from FROM bank_accounts WHERE item_id = ?1`,
-  accounts: `SELECT id, label, kind, person_id, last4, is_debt, in_spending, credit_limit_cents, apr_bp FROM accounts`,
+  accounts: `SELECT id, label, kind, person_id, last4, is_debt, in_spending, credit_limit_cents, apr_bp, purpose FROM accounts`,
   rules: RULES_SQL,
   mapped: (n: number) => `SELECT b.plaid_txn_id, b.bank_account_id, b.txn_id, b.role, b.state, t.updated_at, t.posted_date, t.txn_date,
     t.amount_cents, t.description, t.pending, t.bank_ref, b.pfc_primary, b.pfc_detailed, b.pfc_confidence, b.pfc_version FROM bank_txns b JOIN transactions t ON t.id = b.txn_id WHERE b.plaid_txn_id IN (${marks(n)})`,
@@ -162,6 +162,7 @@ const samePfc = (a: Pfc | null, b: Pfc | null): boolean =>
 export const accountsOf = (rows: Row[]): Account[] => rows.map((r) => ({
   id: s(r.id), label: s(r.label), kind: s(r.kind) as Account['kind'], personId: sn(r.person_id), last4: sn(r.last4),
   isDebt: Number(r.is_debt) === 1, inSpending: Number(r.in_spending) === 1, creditLimitCents: nn(r.credit_limit_cents), aprBp: nn(r.apr_bp),
+  purpose: r.purpose === 'business' ? 'business' : 'personal',
 }))
 export { rulesOf } // moved to historyRead.ts; re-exported for the re-categorize pass
 

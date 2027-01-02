@@ -30,7 +30,7 @@ import { fetchAssets } from '../../lib/budget/clientRead'
 import { assetDefaults } from '../../lib/budget/assets'
 import { searchWithSection } from '../../lib/budget/sectionLink'
 import { BANK_TYPE_FITS, accountOptionLabel } from '../../lib/budget/bankAutomatch'
-import type { Account, AccountKind, AssetRow, AssetType, BankAccountView, BankDroppedRow, BankItemView, BanksStatus, Person, TaxType } from '../../lib/budget/types'
+import type { Account, AccountKind, AccountPurpose, AssetRow, AssetType, BankAccountView, BankDroppedRow, BankItemView, BanksStatus, Person, TaxType } from '../../lib/budget/types'
 import ModalPanel from '../ui/ModalPanel.vue'
 import SegmentedControl from '../ui/SegmentedControl.vue'
 import EditableTable, { type EditableColumn, type RowStatus, type SelectOption } from '../table/EditableTable.vue'
@@ -53,6 +53,9 @@ const rowState = reactive<Record<string, { pending?: boolean; error?: string }>>
 const droppedBusy = reactive<Record<string, boolean>>({})
 
 const NEW_ACCOUNT = '__new'
+/** The purpose picked for a row that is not mapped to it yet (ADR 0015). */
+const purposeChoice = reactive<Record<string, AccountPurpose>>({})
+const PURPOSE_OPTIONS = [{ value: 'personal', label: 'Personal', testid: 'banks-purpose-personal' }, { value: 'business', label: 'Business', testid: 'banks-purpose-business' }]
 const LIVE = ['active', 'needs_reconnect', 'pending_disconnect']
 const STATUS_WORDS: Record<string, string> = {
   active: 'Connected',
@@ -254,8 +257,40 @@ function rowStatus(item: BankItemView): Record<string, RowStatus> {
 const defaultKind = (a: BankAccountView): string =>
   a.type === 'credit' ? ((a.subtype ?? '').includes('line') ? 'line_of_credit' : 'card') : a.type === 'loan' ? 'loan' : a.subtype === 'savings' ? 'savings' : 'checking'
 
+const picked = (a: BankAccountView) => choice[a.id] ?? a.accountId ?? ''
+/** What the row's Budget account is (or will be once it is synced): the pick here, else the account's own. */
+function purposeOf(a: BankAccountView): AccountPurpose {
+  const chosen = picked(a)
+  if (purposeChoice[a.id]) return purposeChoice[a.id]
+  if (chosen === a.accountId && a.purpose) return a.purpose
+  return props.accounts.find((x) => x.id === chosen)?.purpose ?? 'personal'
+}
+/** A debt stays personal (the server's rule), so no control there. */
+function isDebtRow(a: BankAccountView): boolean {
+  const chosen = picked(a)
+  if (chosen === NEW_ACCOUNT) return ['card', 'line_of_credit', 'loan'].includes(defaultKind(a))
+  return !!props.accounts.find((x) => x.id === chosen)?.isDebt
+}
+async function setPurpose(a: BankAccountView, value: string) {
+  const p = value as AccountPurpose
+  if (rowState[a.id]?.pending || p === purposeOf(a)) return
+  // Not yet mapped to the picked account: the purpose rides with the Sync switch.
+  if (picked(a) !== a.accountId || !a.accountId) {
+    purposeChoice[a.id] = p
+    return
+  }
+  rowState[a.id] = { pending: true }
+  try {
+    await setBankAccount(a.id, { purpose: p })
+    delete rowState[a.id]
+    await load()
+  } catch (e) {
+    rowState[a.id] = { error: errText(e) }
+  }
+}
 function pick(a: BankAccountView, value: string) {
   choice[a.id] = value
+  delete purposeChoice[a.id]
   delete rowState[a.id]
 }
 async function setSync(a: BankAccountView, value: string) {
@@ -272,16 +307,17 @@ async function setSync(a: BankAccountView, value: string) {
     const body = !on
       ? { sync: 'off' as const }
       : chosen === NEW_ACCOUNT
-        ? { sync: 'on' as const, newAccount: { name: a.name.trim().slice(0, 40) || 'Bank account', kind: defaultKind(a), personId: null } }
-        : { sync: 'on' as const, accountId: chosen }
+        ? { sync: 'on' as const, newAccount: { name: a.name.trim().slice(0, 40) || 'Bank account', kind: defaultKind(a), personId: null, ...(purposeChoice[a.id] ? { purpose: purposeChoice[a.id] } : {}) } }
+        : { sync: 'on' as const, accountId: chosen, ...(purposeChoice[a.id] ? { purpose: purposeChoice[a.id] } : {}) }
     const r = await setBankAccount(a.id, body)
     const made = 'newAccount' in body ? body.newAccount : undefined
     if (r.created && r.accountId && made) {
       const kind = made.kind as AccountKind
       const debt = kind === 'card' || kind === 'line_of_credit' || kind === 'loan'
-      emit('account-added', { id: r.accountId, label: made.name, kind, personId: null, last4: a.mask, isDebt: debt, inSpending: kind === 'checking' || kind === 'savings' || kind === 'card', creditLimitCents: null, aprBp: null })
+      emit('account-added', { id: r.accountId, label: made.name, kind, personId: null, last4: a.mask, isDebt: debt, inSpending: kind === 'checking' || kind === 'savings' || kind === 'card', creditLimitCents: null, aprBp: null, purpose: made.purpose ?? 'personal' })
     }
     delete choice[a.id]
+    delete purposeChoice[a.id]
     delete rowState[a.id]
     await load()
   } catch (e) {
@@ -484,6 +520,7 @@ onMounted(async () => {
           @edit="(k: string, f: string, v: string) => onEdit(item, k, f, v)"
         >
           <template #editor-budgetAccount="{ row, disabled, label, cardLayout }">
+            <div class="bp-account">
             <span v-if="row.sync === 'on'" class="bp-static">{{ accounts.find((a) => a.id === row.accountId)?.label ?? 'Budget account' }}</span>
             <select
               v-else
@@ -497,6 +534,20 @@ onMounted(async () => {
             >
               <option v-for="o in accountOptions(row)" :key="o.value" :value="o.value" :disabled="o.disabled">{{ o.label }}</option>
             </select>
+            <template v-if="picked(row) && !isDebtRow(row)">
+              <SegmentedControl
+                v-if="item.mine && isLive(item)"
+                :model-value="purposeOf(row)"
+                :options="PURPOSE_OPTIONS"
+                :label="`Purpose of ${row.name}`"
+                :size="cardLayout ? 'default' : 'compact'"
+                data-testid="banks-purpose"
+                @update:model-value="(v: string) => setPurpose(row, v)"
+              />
+              <span v-else-if="purposeOf(row) === 'business'" class="bp-muted" data-testid="banks-purpose-text">Business</span>
+              <span v-if="purposeOf(row) === 'business'" class="bp-muted" data-testid="banks-purpose-help">Business accounts are left out of household spending.</span>
+            </template>
+            </div>
           </template>
           <template #editor-sync="{ row, disabled, cardLayout }">
             <SegmentedControl
@@ -697,6 +748,16 @@ onMounted(async () => {
 }
 .bp-static {
   overflow-wrap: anywhere;
+}
+.bp-account {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+.bp-account > .bp-select-card {
+  align-self: stretch;
 }
 .bp-assets {
   display: flex;

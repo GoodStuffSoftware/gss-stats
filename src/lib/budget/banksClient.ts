@@ -104,10 +104,12 @@ export function exchangeLink(r: LinkResult): Promise<{ itemId: string }> {
   return call('/exchange', post({ consent: BANKS_CONSENT_VERSION, publicToken: r.publicToken, institution: r.institution, accounts: r.accounts }))
 }
 
+/**  alone (no ) changes the mapped account's purpose (ADR 0015). */
 export interface SetAccountBody {
-  sync: 'on' | 'off'
+  sync?: 'on' | 'off'
   accountId?: string
-  newAccount?: { name: string; kind: string; personId?: string | null }
+  newAccount?: { name: string; kind: string; personId?: string | null; purpose?: 'personal' | 'business' }
+  purpose?: 'personal' | 'business'
 }
 export function setBankAccount(bankAccountId: string, body: SetAccountBody): Promise<{ ok: true; accountId?: string; created?: boolean; syncFrom?: string | null }> {
   return call(`/accounts/${id(bankAccountId)}`, { method: 'PATCH', body: JSON.stringify(body) })
