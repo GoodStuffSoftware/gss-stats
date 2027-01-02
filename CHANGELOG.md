@@ -6,8 +6,13 @@ All notable changes to **gss-stats** are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.111.0] — 2027-01-02
+
 ### Added
 - **Year to date and owner draws.** The Business page totals each Schedule C line with spending for the year and lists money moved between business and household accounts, including debt, card and loan payments made from a business account and any that came back.
+
+### Fixed
+- **Drill kept between pie pages.** Going back to a pie page from the menu shows the drill you left it on.
 
 ## [0.110.0] — 2027-01-02
 
