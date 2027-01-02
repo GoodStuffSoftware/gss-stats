@@ -33,7 +33,8 @@ all accounts.
    within 30 days (a bounce or a refund) comes off the draw or contribution it reverses, marked returned. Otherwise a loan
    advance or overdraft move into a business account is in no bucket: it is borrowing or bank cover, not a transfer the
    owner made or money the business earned. Gross receipts, draws and contributions leave out rows
-   switched off.
+   switched off. Only payments are matched, so a transfer contribution that is sent back stays both a contribution and a
+   draw, as gross flows, and a card refund with no matching payment and no household account behind it is not listed.
 6. A Business page shows business spending by month (drill pie by Schedule C line, then category, then purchase), the
    transactions table, year-to-date totals per Schedule C line and draws and contributions, built from the existing pie,
    table and range parts. Tax figures carry "An estimate, not tax advice." The page uses facts-only wording (ADR 0012
