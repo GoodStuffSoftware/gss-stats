@@ -29,7 +29,8 @@ all accounts.
    payment paired between the two purposes counts the same way. A debt account is never business, so a debt payment from a
    business account is a draw, as is a card or loan payment from one with no linked other side. An outside transfer into a
    business account with no linked other side is a contribution, marked in the list; re-kinded Income it counts as gross
-   receipts. A payment that bounces or is refunded comes off the draw or contribution it reverses, marked returned. A loan
+   receipts. A payment of the same amount going back the other way on the same account
+   within 30 days (a bounce or a refund) comes off the draw or contribution it reverses, marked returned. Otherwise a loan
    advance or overdraft move into a business account is in no bucket: it is borrowing or bank cover, not a transfer the
    owner made or money the business earned. Gross receipts, draws and contributions leave out rows
    switched off.

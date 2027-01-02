@@ -18,7 +18,7 @@ import type {
 } from '../../src/lib/budget/types'
 import { SPENDING_KINDS, TXN_KINDS, UNCATEGORIZED } from '../../src/lib/budget/types'
 import { BUSINESS_CAT_SQL, ON_LINE_LABEL, isBusinessCategory, isLineId, lineLabel, purposeFits } from '../../src/lib/budget/business'
-import { shapeBusinessYear, yearRange } from '../../src/lib/budget/businessYtd'
+import { shapeBusinessYear, returnLookbackFrom, yearRange } from '../../src/lib/budget/businessYtd'
 import { categorize, ruleIdFor } from '../../src/lib/budget/rules'
 import { debtAprChoice, scheduledMonthlyCents, type AprSource, type PaymentEvery } from '../../src/lib/budget/loanMath'
 import { debtTypeOf } from '../../src/lib/budget/debtType'
@@ -655,11 +655,9 @@ export async function runTxnList(db: D1Database, q: TxnQuery & { limit: number }
 
 const onAccountIndex = (b: Built): Built => ({ sql: b.sql.replace('t.kind IN', '+t.kind IN'), params: b.params })
 
-const PAYMENT_SQL = "'card_payment','loan_payment','debt_payment'"
-/** A payment that came back (bounced or refunded), so it reverses the payment's usual direction. On a business checking or
- *  savings account a payment goes out, so money in is a return (unless a household checking or savings account sent it); on a
- *  debt account a payment comes in, so money out is a return. */
-const RETURNED_SQL = `(t.kind IN (${PAYMENT_SQL}) AND ((a.is_debt = 0 AND t.amount_cents > 0 AND (p.id IS NULL OR pa.is_debt = 1)) OR (a.is_debt = 1 AND t.amount_cents < 0)))`
+/** The kinds a debt, card or loan payment, or its return, arrives as (src/lib/budget/kind.ts: money in from an own loan, line
+ *  or outside debt is `loan_advance`). Which rows count is decided by shapeBusinessYear. */
+const PAYMENT_SQL = "'card_payment','loan_payment','debt_payment','loan_advance'"
 
 /** `year` (required, 2000 to this year, or the next: a browser east of UTC reaches January first) and `person`. */
 export function parseBusinessQuery(sp: URLSearchParams, today: IsoDate): { year: number; person: string } {
@@ -684,8 +682,9 @@ export function buildBusinessYear(from: IsoDate, to: IsoDate, idsJson: string): 
       params,
     },
     moves: {
-      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, (p.id IS NULL AND ((t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) OR (t.kind = 'transfer_external' AND t.amount_cents > 0))) AS unlinked, ${RETURNED_SQL} AS returned FROM transactions t LEFT JOIN accounts a ON a.id = t.account_id LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN (${PAYMENT_SQL}) AND COALESCE(pa.purpose, 'personal') = 'personal' AND NOT (a.is_debt = 1 AND p.id IS NULL AND t.amount_cents > 0))) AND t.included = 1 AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
-      params,
+      sql: `SELECT t.id, t.posted_date, t.amount_cents, COALESCE(NULLIF(t.merchant_name, ''), t.description) AS label, t.account_id, p.account_id AS pair_account, pa.purpose AS pair_purpose, t.kind, t.debt_account_id, (p.id IS NULL AND ((t.debt_account_id IS NULL AND t.kind IN ('card_payment','loan_payment')) OR (t.kind = 'transfer_external' AND t.amount_cents > 0))) AS unlinked FROM transactions t LEFT JOIN transactions p ON p.id = t.pair_id LEFT JOIN accounts pa ON pa.id = p.account_id WHERE (+t.kind IN ('transfer','transfer_external') OR (+t.kind IN (${PAYMENT_SQL}) AND COALESCE(pa.purpose, 'personal') = 'personal')) AND t.included = 1 AND t.posted_date BETWEEN ? AND ? AND t.${IN_ACCOUNTS} ORDER BY t.posted_date DESC, t.id DESC`,
+      // From before January 1, so a return early in the year finds the payment it reverses.
+      params: [returnLookbackFrom(from), to, idsJson],
     },
   }
 }
@@ -706,7 +705,7 @@ export async function runBusinessYear(db: D1Database, q: { year: number; person:
     grossReceiptsCents: Number((receipts.results[0] as Row | undefined)?.cents ?? 0),
     moveRows: moves.results.map((r) => ({
       id: str(r.id), date: str(r.posted_date), amountCents: Number(r.amount_cents), label: str(r.label), accountId: str(r.account_id),
-      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose), unlinked: Number(r.unlinked) === 1, returned: Number(r.returned) === 1,
+      pairAccountId: strOrNull(r.pair_account), pairPurpose: strOrNull(r.pair_purpose), unlinked: Number(r.unlinked) === 1, kind: str(r.kind), debtAccountId: strOrNull(r.debt_account_id),
     })),
   })
 }

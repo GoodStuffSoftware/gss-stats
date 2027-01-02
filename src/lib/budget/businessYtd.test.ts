@@ -8,7 +8,7 @@ const CATEGORIES = [
   { id: 'bu-flyers', label: 'Flyers', taxLine: null },
 ]
 const move = (n: number, amountCents: number, pairPurpose: string | null): YearMoveRow => ({
-  id: String(n), date: '2026-11-01', amountCents, label: 'Move', accountId: 'biz-a', pairAccountId: pairPurpose ? 'other' : null, pairPurpose, unlinked: false, returned: false,
+  id: String(n), date: '2026-11-01', amountCents, label: 'Move', accountId: 'biz-a', pairAccountId: pairPurpose ? 'other' : null, pairPurpose, unlinked: false, kind: 'transfer', debtAccountId: null,
 })
 const shape = (moveRows: YearMoveRow[]) => shapeBusinessYear({
   year: 2026, from: '2026-01-01', to: '2026-12-31', lineRows: [], categories: CATEGORIES, grossReceiptsCents: 0, moveRows,
@@ -31,12 +31,30 @@ describe('business year to date', () => {
     expect([y.drawsCents, y.contributionsCents]).toEqual([250, 125])
   })
 
-  it('a returned payment comes off the side it reverses', () => {
-    expect(moveType(500, null, true)).toBe('draw')
-    expect(moveType(-500, null, true)).toBe('contribution')
-    const y = shape([move(1, -900, null), { ...move(2, 400, null), returned: true }, move(3, 700, 'personal'), { ...move(4, -100, null), returned: true }])
-    expect(y.moves.map((m) => [m.type, m.returned])).toEqual([['draw', false], ['draw', true], ['contribution', false], ['contribution', true]])
-    expect([y.drawsCents, y.contributionsCents]).toEqual([500, 600])
+  it('a payment back comes off the side it reverses, once, within the window', () => {
+    const pay = (n: number, date: string, amountCents: number, extra: Partial<YearMoveRow> = {}): YearMoveRow =>
+      ({ ...move(n, amountCents, null), date, kind: 'loan_payment', ...extra })
+    const y = shape([
+      pay(1, '2026-03-01', -400, { debtAccountId: 'loan-a' }), pay(2, '2026-03-03', 400, { kind: 'loan_advance' }), // bounced
+      pay(3, '2026-03-04', 400, { kind: 'loan_advance' }), // the payment is already reversed: a plain advance
+      pay(4, '2026-04-01', -400), pay(5, '2026-05-15', 400, { kind: 'loan_advance' }), // too late
+      pay(6, '2026-06-01', -70, { debtAccountId: 'loan-a' }), pay(7, '2026-06-02', 70, { kind: 'loan_advance', debtAccountId: 'loan-b' }), // another debt
+      pay(8, '2026-07-01', 900, { kind: 'card_payment', pairAccountId: 'card', pairPurpose: 'personal' }), // advance from a household card
+      pay(9, '2026-07-02', 55, { kind: 'card_payment' }), // money in with no source
+    ])
+    expect(y.moves.map((m) => [m.id, m.type, m.returned])).toEqual([
+      ['1', 'draw', false], ['2', 'draw', true], ['4', 'draw', false], ['6', 'draw', false], ['8', 'contribution', false],
+    ])
+    expect([y.drawsCents, y.contributionsCents]).toEqual([470, 900])
+  })
+
+  it('a return early in the year finds last year\'s payment, which is not listed', () => {
+    const y = shape([
+      { ...move(2, 400, null), date: '2026-01-03', kind: 'loan_advance' },
+      { ...move(1, -400, null), date: '2025-12-29', kind: 'loan_payment' },
+    ])
+    expect(y.moves.map((m) => [m.id, m.type, m.returned])).toEqual([['2', 'draw', true]])
+    expect(y.drawsCents).toBe(-400)
   })
 
   it('carries the unlinked mark onto the move', () => {

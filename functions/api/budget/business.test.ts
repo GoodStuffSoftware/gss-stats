@@ -164,28 +164,31 @@ describe('GET /api/budget/business', () => {
     expect(await months()).toEqual(before)
   })
 
-  it('a payment that comes back comes off draws; on a business debt it comes off contributions', async () => {
+  it('a payment that comes back comes off draws, whichever kind the money back has', async () => {
     db.exec(`INSERT INTO accounts (id, label, kind, person_id, last4, sort, is_debt, purpose) VALUES
-      ('home-card', 'Example Card', 'card', 'pa', '0008', 22, 1, 'personal'),
-      ('biz-loan', 'Example Business Loan', 'loan', 'pa', '0009', 23, 1, 'business')`)
-    const pay = (account: string, cents: number, kind: 'card_payment' | 'loan_payment' | 'debt_payment', date: string): string =>
+      ('home-card', 'Example Card', 'card', 'pa', '0008', 22, 1, 'personal')`)
+    const pay = (account: string, cents: number, kind: 'card_payment' | 'loan_payment' | 'debt_payment' | 'loan_advance', date: string): string =>
       insertTxn(db, { account_id: account, amount_cents: cents, kind, merchant_name: 'Payment', posted_date: date })
     const out = pay('biz-a', -40_000, 'card_payment', '2026-11-01')
     const bounced = pay('biz-a', 40_000, 'card_payment', '2026-11-02') // no pair
-    const debtBack = pay('biz-a', 3_000, 'debt_payment', '2026-11-03')
+    const owed = pay('biz-a', -3_000, 'debt_payment', '2026-10-31')
+    const debtBack = pay('biz-a', 3_000, 'loan_advance', '2026-11-03') // what the classifier calls money back from a lender
+    const paid = pay('biz-a', -500, 'loan_payment', '2026-11-03')
     const refunded = pay('biz-a', 500, 'loan_payment', '2026-11-04') // sent back by the household card
     pair(refunded, pay('home-card', -500, 'loan_payment', '2026-11-04'))
-    const given = pay('biz-loan', 15_000, 'loan_payment', '2026-11-05') // household money pays a business debt
-    pair(given, pay('chk-a', -15_000, 'loan_payment', '2026-11-05'))
-    const takenBack = pay('biz-loan', -15_000, 'loan_payment', '2026-11-06') // and it bounces
-    pay('biz-loan', 77, 'loan_payment', '2026-11-07') // paid from nowhere known: in neither
+    const given = pay('biz-a', 15_000, 'card_payment', '2026-11-05') // advance from the household card
+    pair(given, pay('home-card', -15_000, 'card_payment', '2026-11-05'))
+    const takenBack = pay('biz-a', -15_000, 'card_payment', '2026-11-06') // and it is sent back
+    pay('biz-a', 77, 'loan_advance', '2026-11-07') // borrowed: in neither
+    pay('biz-a', 88, 'card_payment', '2026-11-08') // money in from nowhere known: in neither
 
     const y = await read()
     expect(y.moves.map((m) => [m.id, m.type, m.amountCents, m.returned])).toEqual([
       [takenBack, 'contribution', -15_000, true], [given, 'contribution', 15_000, false], [refunded, 'draw', 500, true],
-      [debtBack, 'draw', 3_000, true], [bounced, 'draw', 40_000, true], [out, 'draw', -40_000, false],
+      ...[[paid, 'draw', -500, false], [debtBack, 'draw', 3_000, true]].sort((a, b) => (a[0] < b[0] ? 1 : -1)),
+      [bounced, 'draw', 40_000, true], [out, 'draw', -40_000, false], [owed, 'draw', -3_000, false],
     ])
-    expect([y.drawsCents, y.contributionsCents, y.totalCents, y.grossReceiptsCents]).toEqual([-3_500, 0, 0, 0])
+    expect([y.drawsCents, y.contributionsCents, y.totalCents, y.grossReceiptsCents]).toEqual([0, 0, 0, 0])
   })
 
   it('a move switched off is in no total and not listed', async () => {
@@ -253,6 +256,5 @@ describe('GET /api/budget/business', () => {
     const moves = db.explain(built.moves.sql, built.moves.params).join('\n')
     expect(moves, moves).toMatch(/SEARCH p USING INDEX sqlite_autoindex_transactions_1/)
     expect(moves, moves).toMatch(/SEARCH pa USING INDEX sqlite_autoindex_accounts_1/)
-    expect(moves, moves).toMatch(/SEARCH a USING INDEX sqlite_autoindex_accounts_1/)
   })
 })
