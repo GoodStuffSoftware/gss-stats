@@ -275,13 +275,14 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   overridden is not said, a rule still files, the log counts it) and pins EDGE-N with a made-up rule whose display name is
   double-spaced (the folded form agrees, the double-spaced form files nothing, a keyword is not said, the row's own key evidence and an own-key
   rule still decide).
-- **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 5,916 rows read a run
+- **The bound.** At most 7 queries (cursor, window, accounts and rules, evidence, cursor write, batch) and 4,428 rows read a run
   (`STMT_ROWS_READ_MAX`, computed from the caps by `stmtRowsReadMax`: index entry 1, table row 1, an empty probe 1): cursor 2, window 281,
-  accounts 101, rules 802, evidence 12 x 187 per key lookup and per name lookup (1 + 2 x 31 x 3: each entry reads its index entry, its table row
-  for the account and the account for its purpose), cursor write 2, batch 240. 24 runs a day is 141,984 rows, 2.84% of the 5M daily budget.
-  The evidence indexes are no longer covering since the purpose rule, so a run reads about what the bound says; counting the table rows the
-  window and the guarded UPDATEs touch and the evidence-index writes for rule-filed rows, the pessimistic figure is 6,236 (149,664 a day,
-  2.99%). The synced read also walks every row of a business account to find household categories to take back. Every cap is a
+  accounts 101, rules 802, evidence 24 x 125 per run (per key or name lookup 1 + 2 x 31 x 2: each entry reads its index entry and its table
+  row for the account; the purpose comes from the accounts already read), cursor write 2, batch 240. 24 runs a day is 106,272 rows, 2.13% of
+  the 5M daily budget. The key evidence index is no longer covering since the purpose rule (it has no account column); counting the table rows
+  the window and the guarded UPDATEs touch and the evidence-index writes for rule-filed rows, the pessimistic figure is 4,748 (113,952 a day,
+  2.28%). In the hourly slot the synced pass also reads every row of a business account to find household categories to take back, 2 rows
+  each, uncapped: about 48,000 rows a day (1% of the budget) per 1,000 business-account rows. Every cap is a
   constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence searches) is pinned
   before and after `ANALYZE`.
 - **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800

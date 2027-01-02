@@ -3040,7 +3040,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     Plaid reports HIGH or VERY_HIGH confidence and the category maps to a Budget category (never for income, transfers or loans);
     then the keyword map; otherwise it waits in Needs review. Each step only uses evidence from accounts of the
     row's purpose; on a business account only a business category is accepted, else the row waits in Needs review (no automatic step,
-    including receipts and apply to similar, gives it a household one). A statement row never uses Plaid's category (not even one a bank
+    including receipts, gives it a household one; apply to similar only touches rows of the source row's purpose). A statement row never uses Plaid's category (not even one a bank
     row later matched). A statement load reads your rules and past purchases once, at build time (`--context`), so a new statement row
     is categorized by the same order. Plaid's `merchant_name` is tried as a second wording of the merchant; the stored
     description is unchanged. Plaid's category (primary, detailed, confidence, taxonomy version) is stored with each synced
@@ -3056,7 +3056,7 @@ the privacy decisions are in [ADR 0007](docs/adr/0007-budget-section.md); this i
     same holds for a merchant whose shown name a rule of another merchant displays in an unusual form (odd or edge spacing, a non-ASCII
     character, a very long name): only a rule or the merchant's own past filings file it, never past purchases under the name or a keyword
     guess; otherwise it stays as it is. A full cycle over U statement rows still stuck takes about U/40 hours at best and U/12 at worst (formula in
-    ADR 0009), not one run. One run reads at most 5,916 rows, so about 142,000 rows a day at most, 2.84% of the
+    ADR 0009), not one run. One run reads at most 4,428 rows, so about 106,000 rows a day at most, 2.13% of the
     5 million daily read budget; the synced pass no longer walks statement rows at all. Either kind: it never changes a category set by
     hand, nor touches a row with a note, a receipt match, or a possible duplicate (nor a transfer to an unknown account).
     Rows synced before 0.93.0 get Plaid's category once per bank link by a read-only fetch, so the pass can re-categorize them.
