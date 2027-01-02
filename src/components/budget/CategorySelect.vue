@@ -404,6 +404,10 @@ function onKeydown(e: KeyboardEvent) {
   flex-wrap: wrap;
   gap: 8px;
 }
+.cs-actions .btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .cs-caret {
   position: absolute;
   right: 8px;

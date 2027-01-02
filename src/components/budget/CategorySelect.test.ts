@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // The searchable category list: filtering, keyboard, the Add choice and its roles. Made-up categories.
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import CategorySelect from './CategorySelect.vue'
@@ -310,6 +311,11 @@ describe('CategorySelect taken business name', () => {
     return form
   }
   const disabled = (form: ReturnType<VueWrapper['get']>) => form.get('button[type="submit"]').attributes('disabled')
+
+  it('the disabled Add button is styled as disabled', () => {
+    const sfc = readFileSync('src/components/budget/CategorySelect.vue', 'utf8')
+    expect(sfc).toMatch(/\.cs-actions \.btn:disabled \{\s*opacity: 0\.5;\s*cursor: default;\s*\}/)
+  })
 
   it('business add refuses a name already used under another line', async () => {
     const form = await openForm()

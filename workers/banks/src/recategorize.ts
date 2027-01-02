@@ -30,7 +30,7 @@
 // The cursor also passes the rows the walk may not touch and the rows left unfiled, so each is read once. A row synced later is classified
 // at insert, so the walk ends. Its rows join the synced candidates, ahead of them so RECAT_MAX_WRITES never drops one, and share the
 // accounts, rules, history and categories reads. Besides those it reads at most BACKLOG_ROWS_READ_MAX rows a day; once every account is
-// done, only the cursor read (2 rows per business account).
+// done, only the cursor read, which reads every business account (about 4 rows each) and sorts only those.
 //
 // Same order for both kinds (rules, then unambiguous manual/rule-filed history, then keywords, then Needs review).
 // Never: possible_duplicate, transfer_to_unknown_account or any other review reason (those wait for a person), and never a row a
@@ -69,13 +69,21 @@ export const RECAT_MAX_QUERIES = 1 + 2 + 1 + 1 + 3 + RECAT_MAX_WRITES / RECAT_BA
 
 /** Backlog walk caps (see the header and docs/adr/0009); each is test-pinned. */
 export const BACKLOG_WINDOW = 50 // rows a day
-export const BACKLOG_ACCOUNTS_MAX = 5 // business accounts the cost figure counts; the walk has no limit, each one more adds 2 rows a day
+export const BACKLOG_ACCOUNTS_MAX = 5 // business accounts the cost figure counts; the walk has no limit, each one more adds 4 rows a day
+export const BACKLOG_ITEMS_COUNTED = 10 // linked banks the figure counts: Plaid's free plan allows 10 production Items (ADR 0009)
+export const BACKLOG_BANK_ACCOUNTS_COUNTED = 40 // bank accounts under them the figure counts; nothing caps them, each one more adds 2 rows a day
 export const BACKLOG_PREFIX = 'business_backlog:' // + accounts.id = the recat_state name (migration 0019's CHECK)
 /** The (posted_date, rid) of a finished account: 0019 allows a backlog row no NULL position and no rid 0. */
 export const BACKLOG_DONE: readonly [string, number] = ['0000-00-00', 1]
-/** Rows read per day, worst case, beyond the shared reads: cursor read 2 per account; window 2 x (BACKLOG_WINDOW + 1) index entries, each with its table row (the index does not cover the unsettled terms), 5 per row; cursor write 2; 3 per guarded UPDATE. */
-export const backlogRowsReadMax = (): number => 2 * BACKLOG_ACCOUNTS_MAX + 4 * (BACKLOG_WINDOW + 1) + 5 * BACKLOG_WINDOW + 2 + 3 * BACKLOG_WINDOW
-export const BACKLOG_ROWS_READ_MAX = 616
+/**
+ * Rows read per day at the counted sizes, beyond the shared reads. Cursor read: 4 per business account (index entry, account row, cursor
+ * index entry, cursor row). Window: 2 x (BACKLOG_WINDOW + 1) index entries, each with its table row (the index does not cover the
+ * unsettled terms), and 5 per row; its list of the environment's bank accounts: 1 per linked bank, 2 per bank account. Cursor write 2.
+ * 3 per guarded UPDATE.
+ */
+export const backlogRowsReadMax = (): number => 4 * BACKLOG_ACCOUNTS_MAX + 4 * (BACKLOG_WINDOW + 1) + 5 * BACKLOG_WINDOW
+  + (BACKLOG_ITEMS_COUNTED + 2 * BACKLOG_BANK_ACCOUNTS_COUNTED) + 2 + 3 * BACKLOG_WINDOW
+export const BACKLOG_ROWS_READ_MAX = 716
 
 /** Statement part caps (see the header and docs/adr/0009 "Amended 0.94.0"); each is test-pinned. */
 export const STMT_WINDOW = 40 // statement candidates per run
@@ -205,7 +213,7 @@ export const STMT_EVIDENCE_SQL = `SELECT 1 AS by_key, k.value AS v, ${ENDS('idx_
     ${ENDS('idx_txn_evid_name', 'lower(x.merchant_name) = m.value', ' DESC', false)} FROM json_each(?2) m`
 
 // ---- the backlog walk's queries ------------------------------------------------------------------------------------------------------
-/** The first business account (by id) not finished, and its cursor (NULLs = not started). Finished accounts drop out before the LIMIT. */
+/** The first business account (by id) not finished, and its cursor (NULLs = not started). Finished accounts drop out before the LIMIT. It reads every business account and sorts only those. */
 export const BACKLOG_CURSOR_SQL = `SELECT p.id AS account_id, s.posted_date, s.rid FROM accounts p INDEXED BY idx_accounts_purpose LEFT JOIN recat_state s ON s.name = '${BACKLOG_PREFIX}' || p.id
   WHERE p.purpose = 'business' AND s.posted_date IS NOT '${BACKLOG_DONE[0]}' ORDER BY p.id LIMIT 1`
 /** STMT_CURSOR_WRITE with the name bound (?1). */
@@ -305,7 +313,8 @@ interface Backlog { rows: Row[]; rowsRead: number; save: () => Promise<void> }
 
 const backlogCode = (e: unknown): string => {
   const m = e instanceof Error ? e.message : String(e)
-  return /CHECK constraint failed/.test(m) ? 'state_check' : /no such table/i.test(m) ? 'no_state' : 'error' // state_check: 0019 not applied
+  // state_check: 0019 not applied; no_index: an index the walk names (INDEXED BY) is gone
+  return /CHECK constraint failed/.test(m) ? 'state_check' : /no such table/i.test(m) ? 'no_state' : /no such index/i.test(m) ? 'no_index' : 'error'
 }
 
 /** The next window of the backlog walk (see the header). Never throws: a failed read or cursor write is logged and the synced part goes on. */
@@ -329,10 +338,11 @@ async function readBacklog(db: D1Database, environment: string, now: Date, budge
     out.save = async () => {
       try {
         budget.used += 1
-        await db.prepare(BACKLOG_CURSOR_WRITE).bind(BACKLOG_PREFIX + str(at.account_id), date, rid, now.toISOString()).run()
-        log('recategorize_backlog', counts)
+        const res = await db.prepare(BACKLOG_CURSOR_WRITE).bind(BACKLOG_PREFIX + str(at.account_id), date, rid, now.toISOString()).run()
+        // rows_read: the walk's own three queries (the guarded UPDATEs and shared reads are in the pass's figure)
+        log('recategorize_backlog', { ...counts, rows_read: out.rowsRead + readsOf(res) })
       } catch (e) {
-        log('recategorize_backlog', counts, backlogCode(e))
+        log('recategorize_backlog', { ...counts, rows_read: out.rowsRead }, backlogCode(e))
       }
     }
   } catch (e) {

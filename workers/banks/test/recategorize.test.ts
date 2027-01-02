@@ -16,7 +16,7 @@ import {
   CANDIDATES, MISFILED_DAYS, RECAT_BATCH, RECAT_GUARD, RECAT_MAX_QUERIES, RECAT_MAX_WRITES, RECAT_READ_LIMIT, RECAT_STMT_ENV, RECAT_UPDATE, STMT_ACCOUNTS_MAX, STMT_ACCOUNTS_SQL, STMT_CURSOR_SQL, STMT_CURSOR_WRITE,
   EVIDENCE, STMT_EVIDENCE_ENDS, STMT_EVIDENCE_SQL, STMT_KEY_LOOKUPS_MAX, STMT_MAX_QUERIES, STMT_NAME_LOOKUPS_MAX, STMT_RULES_MAX, STMT_RULES_SQL, STMT_ROWS_READ_MAX, STMT_START, STMT_WINDOW,
   STMT_WINDOW_SQL, recategorize, recategorizeStatements,
-  BACKLOG_ACCOUNTS_MAX, BACKLOG_CURSOR_SQL, BACKLOG_DONE, BACKLOG_PREFIX, BACKLOG_ROWS_READ_MAX, BACKLOG_WALK_SQL, BACKLOG_WINDOW, backlogRowsReadMax, statementsDue, stmtRowsReadMax,
+  BACKLOG_ACCOUNTS_MAX, BACKLOG_BANK_ACCOUNTS_COUNTED, BACKLOG_CURSOR_SQL, BACKLOG_ITEMS_COUNTED, BACKLOG_DONE, BACKLOG_PREFIX, BACKLOG_ROWS_READ_MAX, BACKLOG_WALK_SQL, BACKLOG_WINDOW, backlogRowsReadMax, statementsDue, stmtRowsReadMax,
 } from '../src/recategorize'
 
 const NOW = new Date('2026-11-27T12:30:00Z')
@@ -323,6 +323,7 @@ describe('what it costs', () => {
     expect(RECAT_MAX_QUERIES).toBe(1 + 2 + 1 + 1 + 3 + RECAT_MAX_WRITES / RECAT_BATCH) // 3: the backlog walk
     expect(RECAT_MAX_QUERIES).toBeLessThanOrEqual(13)
     expect(TICK_QUERY_BUDGET + RECAT_MAX_QUERIES + OTHER_TICK_QUERIES).toBeLessThan(1000)
+    expect(RECAT_MAX_QUERIES + 120).toBeLessThanOrEqual(OTHER_TICK_QUERIES) // 120: reconnect check and liabilities, in the same reserve
     expect(RECAT_BATCH).toBeLessThanOrEqual(100) // D1 batches this size comfortably; each statement has 10 params (limit 100)
   })
 })
@@ -1205,7 +1206,7 @@ describe('business accounts', () => {
     expect(pessimisticRun).toBe(4_044)
     expect(Math.floor((0.02 * 5_000_000 - 24 * pessimisticRun) / 2)).toBe(1_472)
     // while the backlog walk runs, its daily bound comes out of the same 2%
-    expect(Math.floor((0.02 * 5_000_000 - 24 * pessimisticRun - BACKLOG_ROWS_READ_MAX) / 2)).toBe(1_164)
+    expect(Math.floor((0.02 * 5_000_000 - 24 * pessimisticRun - BACKLOG_ROWS_READ_MAX) / 2)).toBe(1_114)
     expect(MISFILED_DAYS).toBe(45)
   })
 
@@ -1287,7 +1288,8 @@ describe('the business backlog walk', () => {
     expect(row(id)).toMatchObject({ category_id: 'sc-utilities', category_source: 'auto', confidence: 50, needs_review: 0, review_reason: null })
     expect(cursors()).toEqual([done('crd')])
     expect(budget.used).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
-    expect(logs()).toEqual([{ event: 'recategorize_backlog', window: 1, eligible: 1, done: 1 }])
+    // the stand-in reports the rows a query returns: 1 cursor row, 1 window row, none for the write
+    expect(logs()).toEqual([{ event: 'recategorize_backlog', window: 1, eligible: 1, done: 1, rows_read: 2 }])
   })
 
   it('business filings beat the Plaid code', async () => {
@@ -1396,6 +1398,15 @@ describe('the business backlog walk', () => {
     expect(budget.used).toBeLessThanOrEqual(RECAT_MAX_QUERIES)
   })
 
+  it('a missing idx_accounts_purpose logs no_index and the synced part still runs', async () => {
+    run('DROP INDEX idx_accounts_purpose')
+    evidence(ZEBRA, 'shopping', 'manual', 2)
+    const home = bankRow(ZEBRA)
+    await expect(walk()).resolves.toBe(1)
+    expect(row(home).category_id).toBe('shopping')
+    expect(logs()).toEqual([{ event: 'recategorize_backlog', code: 'no_index' }])
+  })
+
   it('without migration 0019 it logs state_check, keeps no cursor, and the synced part still runs', async () => {
     run('DROP TABLE recat_state')
     ;(db.sqlite as any).exec(readFileSync(fileURLToPath(new URL('../../../migrations/gss-budget/0010_recat_state.sql', import.meta.url).href), 'utf8'))
@@ -1419,8 +1430,8 @@ describe('the business backlog walk', () => {
   })
 
   it('its caps and rows-read bound are pinned', () => {
-    expect({ BACKLOG_WINDOW, BACKLOG_ACCOUNTS_MAX, BACKLOG_PREFIX, BACKLOG_DONE, BACKLOG_ROWS_READ_MAX })
-      .toEqual({ BACKLOG_WINDOW: 50, BACKLOG_ACCOUNTS_MAX: 5, BACKLOG_PREFIX: 'business_backlog:', BACKLOG_DONE: ['0000-00-00', 1], BACKLOG_ROWS_READ_MAX: 616 })
+    expect({ BACKLOG_WINDOW, BACKLOG_ACCOUNTS_MAX, BACKLOG_ITEMS_COUNTED, BACKLOG_BANK_ACCOUNTS_COUNTED, BACKLOG_PREFIX, BACKLOG_DONE, BACKLOG_ROWS_READ_MAX })
+      .toEqual({ BACKLOG_WINDOW: 50, BACKLOG_ACCOUNTS_MAX: 5, BACKLOG_ITEMS_COUNTED: 10, BACKLOG_BANK_ACCOUNTS_COUNTED: 40, BACKLOG_PREFIX: 'business_backlog:', BACKLOG_DONE: ['0000-00-00', 1], BACKLOG_ROWS_READ_MAX: 716 })
     expect(backlogRowsReadMax()).toBe(BACKLOG_ROWS_READ_MAX)
   })
 
@@ -1432,6 +1443,10 @@ describe('the business backlog walk', () => {
       expect(w, label).toContain('SEARCH t USING INDEX idx_txn_recat_sync_acct (account_id=? AND posted_date<?)')
       expect(w, label).toContain('SEARCH t USING INTEGER PRIMARY KEY (rowid=?)')
       expect(w, label).not.toMatch(/SCAN (t|b|m|e|transactions|bank_txns|receipt_matches|category_edits)\b/)
+      // the list of the environment's bank accounts, which the cost figure counts: every linked bank, then its accounts
+      expect(w, label).toContain('SCAN i')
+      // after ANALYZE SQLite may scan the accounts once instead: fewer rows than the 2 per account counted
+      expect(w, label).toMatch(/SEARCH a USING INDEX idx_bank_acct_item \(item_id=\?\)|SCAN a\b/)
       expect(plan(BACKLOG_CURSOR_SQL), label).toEqual([
         expect.stringMatching(/^SEARCH p USING INDEX idx_accounts_purpose \(purpose=\?\)/),
         'SEARCH s USING INDEX sqlite_autoindex_recat_state_1 (name=?) LEFT-JOIN',

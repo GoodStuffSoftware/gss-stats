@@ -293,9 +293,11 @@ capped, so one run reads a fixed worst case however many rows are stuck:
   row older than 45 days adds no daily reads, and one posted within them adds 2, categorized or not. The exception is a
   one-time walk of the business rows that were already waiting (migration 0019, applied by hand at landing): at the daily slot, in
   production, one business account's next 50, newest first, from a cursor per account in `recat_state`. While it runs it reads at
-  most 616 more rows a day, which lowers the 2% point to about 1,160 business rows in 45 days; after every account is done it
-  reads 2 rows per business account a day. Every cap is a constant pinned by a test, and every query's plan (index named, no sort, no scan of `transactions`, four evidence
-  searches) is pinned before and after `ANALYZE`.
+  most 716 more rows a day at the counted sizes (5 business accounts, 10 linked banks, 40 bank accounts; the walk itself has no
+  account limit), which lowers the 2% point to about 1,110 business rows in 45 days; after every account is done it reads about 4
+  rows per business account a day, all of them. Every cap is a constant pinned by a test, and the query plans are pinned before and
+  after `ANALYZE`: index named and no scan of `transactions`, with four evidence searches and no sort in the statement part. The walk
+  sorts only the business accounts (cursor read) and at most 100 window rows.
 - **Measured locally (not on production).** `STMT_EVIDENCE_SQL` on a local D1 (`wrangler d1 execute --local`, migrations 0001-0010 applied, 10,800
   made-up rows: 12 keys and 12 names with 200 evidence rows each, plus 6,000 other rows): 24 result rows, every `lo` and `hi` exactly 30 entries,
   and the plan was the pinned one of that time (four `SEARCH x USING COVERING INDEX idx_txn_evid_*`, no sort, no scan of `transactions`). Local D1 reports no
